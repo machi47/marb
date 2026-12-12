@@ -1,0 +1,181 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:marb_api/marb_api.dart';
+import 'package:marb_ui/marb_ui.dart';
+import 'connection_port.dart';
+import 'pairing_panel.dart';
+import 'shell_controller.dart';
+import 'composition.dart';
+
+void main(){WidgetsFlutterBinding.ensureInitialized();runApp(MarbApp(port:createConnectionPort()));}
+typedef MarbFeatureBuilder=Widget Function(MarbFeatureContext context);
+class MarbApp extends StatefulWidget {
+  const MarbApp({super.key,this.port=const UnavailableConnectionPort(),this.features=const {}});
+  final ConnectionPort port;
+  final Map<String,MarbFeatureBuilder> features;
+  @override State<MarbApp> createState()=>_MarbAppState();
+}
+class _MarbAppState extends State<MarbApp>{
+  ThemeMode theme=ThemeMode.system;
+  @override Widget build(BuildContext context)=>MaterialApp(title:'Marb',debugShowCheckedModeBanner:false,
+    theme:marbTheme(Brightness.light),darkTheme:marbTheme(Brightness.dark),themeMode:theme,
+    home:MarbShell(port:widget.port,features:widget.features,themeMode:theme,onThemeChanged:(value)=>setState(()=>theme=value)));
+}
+const _labels=['Home','Photos','Drive','Media','Transfers','Settings'];
+const _icons=[Icons.home_outlined,Icons.photo_library_outlined,Icons.folder_outlined,Icons.play_circle_outline,Icons.swap_vert,Icons.settings_outlined];
+class MarbShell extends StatefulWidget {
+  const MarbShell({super.key,required this.port,required this.features,required this.themeMode,required this.onThemeChanged});
+  final ConnectionPort port;
+  final Map<String,MarbFeatureBuilder> features;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeChanged;
+  @override State<MarbShell> createState()=>_MarbShellState();
+}
+class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
+  late final ShellController controller;
+  int _route=0;
+  bool _suspended=false;
+  @override void initState(){
+    super.initState();controller=ShellController(widget.port);WidgetsBinding.instance.addObserver(this);
+    unawaited(controller.initialize());
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    if(state==AppLifecycleState.paused||state==AppLifecycleState.hidden){
+      if(!_suspended){_suspended=true;widget.port.cancelPairing();controller.lock(retainSelection:true,message:'Private views cleared while the app is in the background.');}
+    }else if(state==AppLifecycleState.resumed&&_suspended){
+      _suspended=false;unawaited(controller.refresh());
+    }
+  }
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);controller.dispose();super.dispose();}
+  void _navigate(int index){if(index!=_route)setState(()=>_route=index);}
+  Widget _feature(String id,String title){
+    final context=controller.context,server=controller.server,builder=widget.features[id];
+    final capability=server?.stateFor(id)??CapabilityState.unavailable;
+    if(context!=null&&builder!=null&&(capability==CapabilityState.available||capability==CapabilityState.degraded)){
+      return KeyedSubtree(key:ValueKey('$id:${controller.epoch}'),child:builder(context));
+    }
+    return MarbPanel(title:'$title unavailable',child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('Gateway capability: ${capability.name}.'),
+      const Text('A verified session and connected feature implementation are required.'),
+      TextButton(onPressed:controller.selected==null||controller.busy?null:controller.refresh,child:const Text('Check availability')),
+    ]));
+  }
+  Widget _read<T>(ReadState<T> state,Widget Function(T) content,String idle){
+    return switch(state.kind){
+      ReadKind.idle=>Text(idle),
+      ReadKind.loading=>const LinearProgressIndicator(semanticsLabel:'Loading'),
+      ReadKind.error=>MarbNotice(state.error??'Request failed.',error:true,retry:controller.selected==null||controller.busy?null:controller.refresh),
+      ReadKind.ready=>content(state.data as T),
+    };
+  }
+  Widget _scope(){
+    return DropdownButtonFormField<StorageScope>(key:ValueKey(controller.scope),initialValue:controller.scope,
+      decoration:const InputDecoration(labelText:'Storage and job scope'),
+      isExpanded:true,items:StorageScope.values.map((s)=>DropdownMenuItem(value:s,child:Text(s.label))).toList(),
+      onChanged:controller.busy||controller.server==null?null:(s){if(s!=null)unawaited(controller.changeScope(s));});
+  }
+  Widget _metric(String label,String value)=>Padding(padding:const EdgeInsets.only(bottom:12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(label),Text(value,style:Theme.of(context).textTheme.titleLarge)]));
+  List<Widget> _home(){
+    final s=controller.server;
+    return [
+      MarbPanel(title:s?.displayName??'Your household, your data',child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(s==null?'Select a trusted account or pair this device.':'Gateway authenticated. Storage and jobs are reported by this server.'),
+        if(controller.user!=null)Text('Signed in as ${controller.user!.displayName}'),
+        if(s==null)TextButton(onPressed:()=>_navigate(5),child:const Text('Connection settings')),
+      ])),
+      MarbPanel(title:'Storage',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        _scope(),const SizedBox(height:16),
+        _read(controller.storage,(data)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          _metric('Catalog logical usage',marbBytes(data.logicalBytes)),Text('${data.assetCount} catalogued assets'),
+          const Divider(),_metric('Scope quota',data.limitBytes==null?'Not reported':marbBytes(data.limitBytes!)),
+          Text(data.enforcementAvailable?'Quota enforcement reported available':'Quota enforcement not available'),
+          _metric('Physical free space',data.physicalFreeBytes==null?'Not reported':marbBytes(data.physicalFreeBytes!)),
+          if(data.originalBytes!=null)...[
+            const Divider(),_metric('Originals',marbBytes(data.originalBytes!)),_metric('Derivatives',marbBytes(data.derivativeBytes!)),
+            _metric('Temporary',marbBytes(data.temporaryBytes!)),_metric('Reserved',marbBytes(data.reservedBytes!)),
+          ],
+        ]),'Connect to see storage.'),
+      ])),
+      MarbPanel(title:'Services',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        for(final item in [(1,'photos'),(2,'files'),(3,'media')]) ListTile(
+          leading:Icon(_icons[item.$1]),title:Text(_labels[item.$1]),subtitle:Text((s?.stateFor(item.$2)??CapabilityState.unavailable).name),onTap:()=>_navigate(item.$1))
+      ])),
+    ];
+  }
+  List<Widget> _transfers()=>[
+    MarbPanel(title:'Gateway jobs',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      _scope(),const SizedBox(height:12),
+      const Text('Device-local resumable transfers are not connected. These are actual gateway jobs.'),
+      _read(controller.jobs,(data)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        if(data.isEmpty)const Text('No jobs in this scope.'),
+        for(final job in data) Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          const Divider(),Text(job.type,style:Theme.of(context).textTheme.titleMedium),
+          Text('${job.state} · Attempt ${job.attempt}'),
+          if(job.progress!=null)Text('Reported progress: ${job.progress}'),
+          if(job.safeErrorCode!=null)Text(job.safeErrorCode!),
+        ])),
+        if(controller.cursor!=null)OutlinedButton(onPressed:controller.moreBusy?null:controller.loadMore,child:Text(controller.moreBusy?'Loading…':'Load more')),
+        if(controller.moreError!=null)MarbNotice(controller.moreError!,error:true),
+      ]),'Connect to see jobs.'),
+    ]))
+  ];
+  Future<void> _confirmRemove(TrustedAccount account,bool local)async{
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(local?'Remove local account?':'Sign out of this server?'),
+      content:Text(local?'Local credentials will be removed. This will not revoke the server session.':'Marb will request session revocation and remove local credentials. Other devices and data are unaffected.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(local?'Remove':'Sign out'))]));
+    if(confirmed==true&&mounted)await controller.signOut(account,localOnly:local);
+  }
+  List<Widget> _settings()=>[
+    MarbPanel(title:'Appearance',child:DropdownButtonFormField<ThemeMode>(
+      key:ValueKey(widget.themeMode),initialValue:widget.themeMode,decoration:const InputDecoration(labelText:'Theme'),
+      items:ThemeMode.values.map((v)=>DropdownMenuItem(value:v,child:Text(v.name))).toList(),onChanged:(v){if(v!=null)widget.onThemeChanged(v);})),
+    MarbPanel(title:'Trusted servers and accounts',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      if(controller.accounts.isEmpty)const Text('No trusted accounts are stored.'),
+      for(final account in controller.accounts)Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        const Divider(),Text(account.label,style:Theme.of(context).textTheme.titleMedium),Text(account.origin.toString()),
+        if(controller.selected?.key==account.key)const Text('Selected'),
+        Wrap(spacing:8,runSpacing:8,children:[
+          FilledButton.tonal(onPressed:controller.busy?null:()=>controller.select(account),child:const Text('Select')),
+          OutlinedButton(onPressed:controller.busy?null:()=>_confirmRemove(account,false),child:const Text('Sign out')),
+          TextButton(onPressed:controller.busy?null:()=>_confirmRemove(account,true),child:const Text('Remove locally')),
+        ]),
+      ]),
+      if(controller.selected!=null)TextButton(onPressed:()=>controller.lock(),child:const Text('Lock local view')),
+    ])),
+    PairingPanel(port:widget.port,onEnrolled:controller.enrolled),
+    if(controller.user?.role=='admin')MarbPanel(title:'Household members',child:_read(controller.users,(data)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      const Text('Read-only list authorized by the gateway.'),
+      if(data.isEmpty)const Text('No members returned.'),
+      for(final u in data)ListTile(title:Text(u.displayName),subtitle:Text('${u.username} · ${u.role} · ${u.disabled?'Disabled':'Enabled'}')),
+    ]),'Member list unavailable.')),
+    _feature('identity','Household administration'),_feature('compression','Compression preferences'),_feature('backups','Protection and recovery'),_feature('host','Host and diagnostics'),_feature('networking','Devices and connections'),
+  ];
+  @override Widget build(BuildContext context)=>ListenableBuilder(listenable:controller,builder:(context,child){
+    return LayoutBuilder(builder:(context,constraints){
+      final wide=constraints.maxWidth>=900&&MediaQuery.textScalerOf(context).scale(1)<1.6;
+      final contents=switch(_route){0=>_home(),1=>[_feature('photos','Photos')],2=>[_feature('files','Drive')],3=>[_feature('media','Media')],4=>_transfers(),_=>_settings()};
+      // Feature modules may provide a full screen widget; the shell's list is
+      // intended for bounded panels. Register full screen features separately.
+      final body=ListView(key:PageStorageKey(_route),padding:const EdgeInsets.all(16),children:[
+        if(controller.notice!=null)Padding(padding:const EdgeInsets.only(bottom:12),child:MarbNotice(controller.notice!)),
+        if(controller.busy)const Padding(padding:EdgeInsets.only(bottom:12),child:LinearProgressIndicator(semanticsLabel:'Connecting to gateway')),
+        for(final content in contents)Padding(padding:const EdgeInsets.only(bottom:16),child:content),
+      ]);
+      return Scaffold(appBar:AppBar(title:Text('Marb · ${_labels[_route]}'),actions:[
+        IconButton(tooltip:'Refresh gateway data',onPressed:controller.busy||controller.selected==null?null:controller.refresh,icon:const Icon(Icons.refresh)),
+      ]),
+      body:SafeArea(child:wide?Row(children:[
+        NavigationRail(selectedIndex:_route,onDestinationSelected:_navigate,labelType:NavigationRailLabelType.all,
+          destinations:List.generate(_labels.length,(i)=>NavigationRailDestination(icon:Icon(_icons[i]),label:Text(_labels[i])))),
+        const VerticalDivider(width:1),Expanded(child:body),
+      ]):body),
+      bottomNavigationBar:wide?null:SafeArea(top:false,child:Material(color:Theme.of(context).colorScheme.surfaceContainer,
+        child:SingleChildScrollView(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:6),child:Row(children:[
+          for(var i=0;i<_labels.length;i++)Semantics(selected:_route==i,child:TextButton.icon(
+            onPressed:()=>_navigate(i),icon:Icon(_icons[i]),label:Text(_labels[i]),
+            style:TextButton.styleFrom(minimumSize:const Size(48,48),backgroundColor:_route==i?Theme.of(context).colorScheme.secondaryContainer:null))),
+        ])))));
+    });
+  });
+}

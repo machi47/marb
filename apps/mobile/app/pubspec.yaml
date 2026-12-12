@@ -1,0 +1,19 @@
+name: marb_app
+description: Marb household cloud client.
+version: 0.1.0+1
+publish_to: none
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.38.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  marb_api:
+    path: ../packages/marb_api
+  marb_ui:
+    path: ../packages/marb_ui
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
