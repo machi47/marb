@@ -1,9 +1,5 @@
 # Lane 11 — Unified mobile and web experience
-
-Status: NOT_STARTED (seed only; no code or validation).
-
-Branch: lane/11-experience
-
-Assignment: engineering/prompts/11-experience.md
-
-Replace this with the current implementation evidence and next steps per engineering/PROTOCOL.md.
+Status: IN_PROGRESS. Branch lane/11-experience; target integration/v0.1. Baseline bab2e8a679e5b41adda58900e9521a31b8d61d56.
+Read normative charter, protocol, contracts, ownership, assignments; all peer branches except core at seed on initial inspection. Core compiled DTO source at 8ed7f7591788b37b010fa828b2acfc2218b54ca0.
+Published design/feature-seam.md, web typed JSON client and mobile shared API package: same-origin/HTTPS, no redirect, bounded JSON, cancellation, explicit HTTP errors, no provider access. IMPLEMENTED_UNVERIFIED at this checkpoint. Pairing/session issuance/logout/pins and actual OpenAPI pending lanes 08/09/01; no fabricated endpoint or production credentials. Feature modules pending 04/05/06/07/09/10. No excluded paths touched.
+Environment: Node v22.16.0/npm 10.9.2, Java available, Flutter/Dart/Gradle absent; git ls-remote failed DNS. No build/test yet. Next: shell, UI theme, secure session lifecycle, real read-only dashboard and job listing where contracted, tests, draft PR, CI with 12. No distribution license selected.
