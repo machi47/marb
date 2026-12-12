@@ -74,7 +74,7 @@ function Initialize-MarbDirectory([string]$Path,[string]$Marker = '.marb-owned')
     Assert-MarbPrivateDirectory $Path
     [IO.File]::WriteAllText((Join-Path $Path $Marker),"Marb v1")
 }
-function Assert-MarbDataRoot([string]$Path) {
+function Assert-MarbDataRoot([string]$Path,[switch]$SkipMinimum) {
     if (-not $Path -or $Path -notmatch '^[A-Za-z]:\\[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$' -or
         $Path.EndsWith('.') -or $Path.EndsWith(' ')) {
         throw 'Select one dedicated top-level directory on a local fixed NTFS volume, e.g. D:\MarbData.'
@@ -87,7 +87,7 @@ function Assert-MarbDataRoot([string]$Path) {
     if (-not $drive.IsReady -or $drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') {
         throw 'Data volume must be ready, fixed, local NTFS.'
     }
-    if ($drive.AvailableFreeSpace -lt 10GB) { throw 'At least 10 GiB of free capacity is required for install.' }
+    if (-not $SkipMinimum -and $drive.AvailableFreeSpace -lt 10GB) { throw 'At least 10 GiB of free capacity is required for install.' }
     $drive
 }
 function Write-MarbJson([string]$Path,$Value) {

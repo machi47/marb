@@ -1,0 +1,44 @@
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$deployment = Join-Path $root 'deployment\windows'
+foreach ($file in Get-ChildItem -LiteralPath $deployment -File | Where-Object Extension -in '.ps1','.psm1') {
+    $tokens = $null
+    $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors)
+    if ($errors.Count -gt 0) { throw ($file.Name + ': ' + ($errors | Out-String)) }
+}
+Import-Module (Join-Path $deployment 'Marb.Install.psm1') -Force
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('marb-test-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($fixture)
+try {
+    $zero = '0' * 64
+    $manifest = @{ schemaVersion=1; hostConfigSchema=1; dataSchema=1; runtime='win-x64'; version='test-1'
+        files=@(@{path='Marb.Host.Windows.exe';sha256=$zero;length=0},@{path='Marb.Wsl.Worker.ps1';sha256=$zero;length=0}) }
+    $path = Join-Path $fixture 'release.json'
+    Write-MarbJson $path $manifest
+    [void](Get-MarbManifest $fixture (Get-MarbSha $path))
+    $rejected=$false
+    try { [void](Get-MarbManifest $fixture $zero) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Incorrect manifest digest accepted.' }
+    foreach ($bad in @('../outside','a/../outside','CON.exe','a:b','x.','Marb.Host.Windows.exe')) {
+        $manifest.files[1].path=$bad
+        Write-MarbJson $path $manifest
+        $rejected=$false
+        try { [void](Get-MarbManifest $fixture (Get-MarbSha $path)) } catch { $rejected=$true }
+        if (-not $rejected) { throw "Unsafe manifest path accepted: $bad" }
+    }
+    $src=Join-Path $fixture 'source.bin'
+    $dst=Join-Path $fixture 'copy.bin'
+    [IO.File]::WriteAllBytes($src,[byte[]]@(1,2,3))
+    Copy-MarbCheckedFile $src $dst (Get-MarbSha $src) 3
+    if ((Get-MarbSha $src) -ne (Get-MarbSha $dst)) { throw 'Payload mismatch' }
+    $rejected=$false
+    try { Copy-MarbCheckedFile $src $dst (Get-MarbSha $src) 3 } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Existing file overwritten.' }
+    Write-Output 'PowerShell syntax and isolated manifest/copy fixtures passed.'
+} finally {
+    # Only the freshly generated test fixture, not an installation or user data.
+    Remove-Item -LiteralPath $fixture -Recurse -Force
+}

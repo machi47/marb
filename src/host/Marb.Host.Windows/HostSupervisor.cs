@@ -86,7 +86,10 @@ public sealed class HostSupervisor : BackgroundService, IHostPlatform
             var current = Volatile.Read(ref snapshot);
             // Re-evaluate before returning so a successful override is observable immediately.
             var (game, available) = DetectGames();
-            var next = current with { Policy = evaluator.Evaluate(mode, game, available, current.Disk.Available && !current.Disk.LowSpace) };
+            var age = clock.GetUtcNow() - current.ObservedAt;
+            var fresh = current.Initialized && age >= TimeSpan.FromSeconds(-5) && age <= TimeSpan.FromSeconds(30);
+            var next = current with { Ready = fresh && current.Ready, Policy = evaluator.Evaluate(mode, game, available,
+                fresh && current.Disk.Available && !current.Disk.LowSpace) };
             Volatile.Write(ref snapshot, next);
             log.LogInformation("Host profile changed to {Profile}", requested);
             Signal();

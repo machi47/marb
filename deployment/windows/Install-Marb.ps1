@@ -56,11 +56,14 @@ try {
         Initialize-MarbDirectory $DataRoot '.marb-data'
         $state = [pscustomobject]@{ schemaVersion=1; dataRoot=$DataRoot; installed=$false; active=$null; previous=$null; pending=$null }
         if (Test-Path -LiteralPath $paths.Config) { throw 'Unexpected host configuration without install journal.' }
+        Write-MarbJson $paths.Journal $state
+    }
+    if (-not (Test-Path -LiteralPath $paths.Config -PathType Leaf)) {
+        if ($Action -ne 'Install' -or $state.installed -or $null -ne $state.pending) { throw 'Host configuration missing; restore from a trusted backup.' }
         Write-MarbJson $paths.Config @{
-            schemaVersion=1; dataRoot=$DataRoot; minimumFreeBytes=10GB; gameProcessNames=@()
+            schemaVersion=1; dataRoot=$state.dataRoot; minimumFreeBytes=10GB; gameProcessNames=@()
             balancedConcurrency=2; nativeServices=@(); healthProbes=@(); wslEnabled=$false; gatewaySid=$null
         }
-        Write-MarbJson $paths.Journal $state
     }
     if ($null -ne $state.pending) {
         if ($Action -notin @('Repair','Rollback')) { throw 'Interrupted activation. Run Repair to restore the prior known slot first.' }
@@ -76,7 +79,7 @@ try {
         Write-Output 'Supervisor removed; data, config, WSL registration/VHD, versions, and unrelated native services retained.'
         return
     }
-    [void](Assert-MarbDataRoot $state.dataRoot)
+    [void](Assert-MarbDataRoot $state.dataRoot -SkipMinimum:($Action -in @('Repair','Rollback')))
     Assert-MarbPrivateDirectory $state.dataRoot
     if (-not (Test-Path -LiteralPath (Join-Path $state.dataRoot '.marb-data') -PathType Leaf)) { throw 'Data marker missing.' }
     $config = Read-MarbJson $paths.Config
