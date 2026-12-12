@@ -25,14 +25,22 @@ export class GatewayClient implements JsonReader {
   private bearer: string | undefined;
   constructor(private readonly fetcher: typeof fetch = fetch, bearer?: string) { this.bearer = bearer; }
   close(): void { this.bearer = undefined; this.controller.abort(); }
-  async get(path: string, signal?: AbortSignal): Promise<unknown> {
+  get(path: string, signal?: AbortSignal): Promise<unknown> { return this.request('GET', path, undefined, signal); }
+  post(path: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    return this.request('POST',path,body,signal);
+  }
+  private async request(method:'GET'|'POST',path:string,body?:Record<string,unknown>,signal?:AbortSignal):Promise<unknown> {
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), 15000);
     const combined = AbortSignal.any([this.controller.signal, timeout.signal, ...(signal ? [signal] : [])]);
     try {
-      const response = await this.fetcher(gatewayPath(path), {method:'GET', credentials:'same-origin', redirect:'error', cache:'no-store', signal:combined,
-        headers: { Accept:'application/json, application/problem+json', ...(this.bearer ? {Authorization:'Bearer ' + this.bearer} : {}) }});
+      const encoded=body===undefined?undefined:JSON.stringify(body);
+      if(encoded!==undefined && new TextEncoder().encode(encoded).byteLength>16384) throw new GatewayError(0,'Request exceeds the client limit.');
+      const response = await this.fetcher(gatewayPath(path), {method, credentials:'omit', redirect:'error', cache:'no-store', signal:combined, body:encoded,
+        headers: { Accept:'application/json, application/problem+json', ...(encoded!==undefined?{'Content-Type':'application/json'}:{}), ...(this.bearer ? {Authorization:'Bearer ' + this.bearer} : {}) }});
+      if(combined.aborted) { await response.body?.cancel(); throw new GatewayError(0,'Request cancelled.'); }
       if (!response.ok) { await response.body?.cancel(); throw new GatewayError(response.status, statusMessage(response.status)); }
+      if(response.status===204 && method==='POST') return null;
       const mime = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
       if (mime !== 'application/json' && !mime?.endsWith('+json')) { await response.body?.cancel(); throw new GatewayError(0,'Unexpected gateway response.'); }
       if (Number(response.headers.get('content-length')) > MAX_JSON_BYTES) { await response.body?.cancel(); throw new GatewayError(0,'Gateway response exceeds the client limit.'); }
@@ -50,6 +58,7 @@ export class GatewayClient implements JsonReader {
           parts.push(decoder.decode(value,{stream:true}));
         }
         parts.push(decoder.decode());
+        if(combined.aborted) throw new GatewayError(0,'Request cancelled.');
         return JSON.parse(parts.join(''));
       } finally {
         if (!complete) await reader.cancel().catch(() => {});

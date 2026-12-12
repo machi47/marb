@@ -3,6 +3,8 @@
   import { Dashboard, type DashboardState } from '$lib/shell/dashboard';
   import { navigation, routeFromHash, type RouteId } from '$lib/shell/navigation';
   import { features, type FeatureId } from '$lib/shell/features';
+  import { BrowserSession, secureWebOrigin } from '$lib/api/identity';
+  import { GatewayError } from '$lib/api/transport';
   import { capabilityState } from '$lib/api/types';
   import { formatBytes, type StorageScope } from '$lib/api/storage';
   import '../theme.css';
@@ -11,13 +13,15 @@
   let theme:'system'|'light'|'dark'='system';
   let offline=false;
   let mounted=false;
+  let signedIn=false, busy=false, authMessage='', username='', password='';
+  const session=new BrowserSession();
   let main:HTMLElement;
-  let state:DashboardState={server:{kind:'idle'},storage:{kind:'idle'},jobs:{kind:'idle'},scope:'PrivateUser',nextCursor:null,moreLoading:false,moreError:null,locked:true};
-  const dashboard=new Dashboard(value=>state=value);
+  let state:DashboardState={server:{kind:'idle'},storage:{kind:'idle'},jobs:{kind:'idle'},user:null,users:{kind:'idle'},scope:'PrivateUser',nextCursor:null,moreLoading:false,moreError:null,locked:true};
+  const dashboard=new Dashboard(value=>state=value,()=>session.client(),()=>{session.clear();signedIn=false;authMessage='Session ended. Sign in again.';});
   $: server=state.server.kind==='ready'?state.server.data:null;
   $: featureId=(route==='photos'?'photos':route==='drive'?'files':route==='media'?'media':null) as FeatureId|null;
   $: feature=featureId?features[featureId]:undefined;
-  $: context=state.server.kind==='ready'&&state.storage.kind==='ready'?dashboard.context:null;
+  $: context=state.server.kind==='ready'&&state.user?dashboard.context:null;
   $: heading=navigation.find(item=>item.id===route)?.label??'Home';
   const settings: {id:FeatureId,label:string,description:string}[]=[
     {id:'identity',label:'Household and accounts',description:'Family users, invitations, permissions and quotas'},
@@ -31,22 +35,25 @@
     if(next&&next!==route){route=next;void tick().then(()=>main?.focus());}
   }
   function setTheme(value:typeof theme){theme=value;try{localStorage.setItem('marb.theme',value)}catch{}}
-  function updateOffline(){offline=!navigator.onLine;if(offline)dashboard.lock('Offline. Private information has been cleared from this view.');}
-  function lock(){dashboard.lock();}
-  function refresh(scope:StorageScope=state.scope){if(!offline)void dashboard.refresh(scope);}
+  function updateOffline(){offline=!navigator.onLine;if(offline){lock();authMessage='Offline. Private information was cleared. Sign in again when connected.';}}
+  function lock(){session.clear();signedIn=false;dashboard.lock();password='';}
+  function safeMessage(error:unknown){return error instanceof GatewayError?error.message:'Unable to validate the gateway response.';}
+  async function refresh(scope:StorageScope=state.scope){if(offline||!signedIn||busy)return;busy=true;try{await session.ensureFresh();await dashboard.refresh(scope);}catch(e){lock();authMessage=safeMessage(e);}finally{busy=false;}}
+  async function signIn(event:SubmitEvent){event.preventDefault();if(busy||offline)return;authMessage='';if(!secureWebOrigin(location.origin)){authMessage='Use your trusted HTTPS Marb address before signing in.';password='';return;}busy=true;const secret=password;password='';try{await session.signIn(username,secret);signedIn=true;await dashboard.refresh('PrivateUser');}catch(e){lock();authMessage=safeMessage(e);}finally{busy=false;}}
+  async function signOut(){if(busy)return;busy=true;authMessage='';dashboard.lock();try{await session.logout();authMessage='Signed out. Server confirmed session revocation.';}catch{authMessage='Local credentials cleared. Server revocation could not be confirmed; revoke this device from a trusted session.';}finally{lock();busy=false;}}
   onMount(()=>{
     mounted=true;
     const saved=(()=>{try{return localStorage.getItem('marb.theme')}catch{return null}})();
     if(saved==='light'||saved==='dark'||saved==='system')theme=saved;
     updateRoute();updateOffline();
-    const hide=()=>dashboard.lock();
+    const hide=()=>lock();
     const online=()=>{offline=false;};
     window.addEventListener('hashchange',updateRoute);
     window.addEventListener('offline',updateOffline);
     window.addEventListener('online',online);
     window.addEventListener('pagehide',hide);
-    if(!offline)refresh();
-    return ()=>{dashboard.lock();window.removeEventListener('hashchange',updateRoute);window.removeEventListener('offline',updateOffline);window.removeEventListener('online',online);window.removeEventListener('pagehide',hide);};
+    // No persisted credentials or automatic ambient-cookie sign-in.
+    return ()=>{lock();window.removeEventListener('hashchange',updateRoute);window.removeEventListener('offline',updateOffline);window.removeEventListener('online',online);window.removeEventListener('pagehide',hide);};
   });
 </script>
 <svelte:head><title>{heading} · Marb</title><meta name="description" content="Your household cloud." /></svelte:head>
@@ -63,16 +70,23 @@
   </aside>
   <div class="body">
     <header class="topbar"><div class="mobile-brand"><img src="/marb.svg" alt="" width="32" height="32"/><strong>Marb</strong></div><span class="status" role="status">{offline?'Offline':server?'Gateway authenticated':state.server.kind==='loading'?'Connecting…':'Not connected'}</span>
-      <button onclick={()=>refresh()} disabled={offline||state.server.kind==='loading'}>Refresh</button>
+      <button onclick={()=>refresh()} disabled={offline||busy||!signedIn||state.server.kind==='loading'}>Refresh</button>
     </header>
     <main id="main" tabindex="-1" bind:this={main}>
       <div class="page-title"><div><span class="eyebrow">Your cloud</span><h1>{heading}</h1></div></div>
       {#if offline}<div class="notice" role="status">You are offline. Cached private content is not available. Reconnect, then refresh.</div>{/if}
       {#if state.server.kind==='error'}<div class="notice" role="alert">{state.server.message} <button onclick={()=>refresh()} disabled={offline}>Retry</button></div>{/if}
       {#if state.server.kind==='loading'}<p role="status">Connecting to the gateway…</p>{/if}
+      {#if authMessage}<p class="notice" role="status">{authMessage}</p>{/if}
+      {#if !signedIn}
+        <section class="panel signin"><h2>Sign in to Marb</h2><p>Use an existing account on this trusted HTTPS server. Setup and account invitations are administered by your household.</p>
+          <form onsubmit={signIn}><label>Username<input required autocomplete="username" maxlength="64" bind:value={username}/></label><label>Password<input required type="password" autocomplete="current-password" maxlength="1024" bind:value={password}/></label><button type="submit" disabled={busy||offline}>{busy?'Signing in…':'Sign in'}</button></form>
+          <p class="muted">Credentials stay in this browser tab’s memory. No password or token is stored by Marb in browser storage.</p>
+        </section>
+      {/if}
       {#if route==='home'}
         <section class="panel intro"><span class="eyebrow">Your household, your data</span><h2>{server?server.displayName:'Connect to your Marb server'}</h2>
-          <p>{server?'Storage and service availability are reported by your gateway.':'Open Marb from your trusted server’s HTTPS address. An enrolled account is required.'}</p>
+          <p>{server?'Storage and service availability are reported by your gateway.':'Open Marb from your trusted server’s HTTPS address. An existing account is required.'}</p>
           {#if !server}<a class="action" href="#settings">Connection settings</a>{/if}
         </section>
         <section aria-labelledby="storage-title">
@@ -111,9 +125,13 @@
         <section class="panel"><h2>Appearance</h2><label>Theme <select value={theme} onchange={e=>setTheme(e.currentTarget.value as typeof theme)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label></section>
         <section class="panel"><h2>Connection and privacy</h2><p>Web access is scoped to the current trusted HTTPS origin. To use another server, open its Marb HTTPS address in a separate browser tab.</p>
           {#if mounted}<p class="break">{location.origin}</p>{/if}
-          <p>Pairing, sign-in and remote session revocation require the identity and networking adapters. Locking this view clears displayed private data and cancels requests; it does not revoke a server session.</p>
-          <button onclick={lock} disabled={state.locked}>Lock this view</button>
+          {#if state.user}<p>Signed in as <strong>{state.user.displayName}</strong> ({state.user.role}).</p>{/if}
+          <p>Sign out revokes the current server session when the gateway confirms it. Lock clears local data and credentials without server revocation.</p>
+          <div class="actions"><button onclick={signOut} disabled={!signedIn||busy||offline}>Sign out</button><button onclick={lock} disabled={!signedIn||busy}>Lock this view</button></div>
         </section>
+        {#if state.user?.role==='admin'}<section class="panel"><h2>Household members</h2><p>Read-only list authorized by the gateway.</p>
+          {#if state.users.kind==='loading'}<p role="status">Loading members…</p>{:else if state.users.kind==='error'}<p role="alert">{state.users.message}</p>{:else if state.users.kind==='ready'}{#if state.users.data.length===0}<p>No members returned.</p>{/if}<ul class="jobs">{#each state.users.data as user (user.userId)}<li><div><strong>{user.displayName}</strong><small>{user.username}</small></div><span>{user.role} · {user.disabled?'Disabled':'Enabled'}</span></li>{/each}</ul>{/if}
+        </section>{/if}
         {#each settings as item}
           <section class="panel"><div class="section-title"><h2>{item.label}</h2><span class="status">{server?capabilityState(server.capabilities,item.id):'unavailable'}</span></div><p>{item.description}</p>
             {#if features[item.id] && context && server && ['available','degraded'].includes(capabilityState(server.capabilities,item.id))}

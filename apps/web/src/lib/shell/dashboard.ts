@@ -1,18 +1,20 @@
+import { decodeUser, decodeUsers, type UserInfo } from '../api/identity';
 import { GatewayClient, GatewayError } from '../api/transport';
 import { decodeJobs, decodeServer, type Job, type Server, type ViewState, type FeatureContext } from '../api/types';
 import { decodeStorage, type StorageScope, type StorageSummary } from '../api/storage';
 export interface DashboardState {
   server: ViewState<Server>; storage: ViewState<StorageSummary>; jobs: ViewState<Job[]>;
+  user: UserInfo | null; users: ViewState<UserInfo[]>;
   scope: StorageScope; nextCursor: string | null; moreLoading: boolean; moreError: string | null; locked: boolean;
 }
-const empty = (scope: StorageScope, locked: boolean): DashboardState => ({server:{kind:'idle'},storage:{kind:'idle'},jobs:{kind:'idle'},scope,nextCursor:null,moreLoading:false,moreError:null,locked});
+const empty = (scope: StorageScope, locked: boolean): DashboardState => ({server:{kind:'idle'},storage:{kind:'idle'},jobs:{kind:'idle'},user:null,users:{kind:'idle'},scope,nextCursor:null,moreLoading:false,moreError:null,locked});
 const message = (e: unknown) => e instanceof GatewayError ? e.message : 'The gateway returned an unexpected response.';
 export class Dashboard {
   private api: GatewayClient | null = null;
   private sessionSignal = new AbortController();
   private epoch=0;
   private state=empty('PrivateUser',true);
-  constructor(private readonly emit: (state:DashboardState)=>void, private readonly createClient=()=>new GatewayClient()) {}
+  constructor(private readonly emit: (state:DashboardState)=>void, private readonly createClient=()=>new GatewayClient(),private readonly onAuthLost:()=>void=()=>{}) {}
   private set(change:Partial<DashboardState>) { this.state={...this.state,...change}; this.emit(this.state); }
   lock(error?: string): void {
     this.epoch++;
@@ -24,23 +26,28 @@ export class Dashboard {
   }
   private handle401(e:unknown, epoch:number): boolean {
     if(epoch!==this.epoch) return true;
-    if(e instanceof GatewayError && e.status===401) { this.lock(e.message); return true; }
+    if(e instanceof GatewayError && e.status===401) { this.onAuthLost();this.lock(e.message); return true; }
     return false;
   }
   get context(): FeatureContext | null {
-    if (!this.api || this.state.server.kind!=='ready' || this.state.storage.kind!=='ready' || this.state.scope!=='PrivateUser') return null;
-    return {api:this.api,serverId:this.state.server.data.id,userId:this.state.storage.data.scope.scopeId,signal:this.sessionSignal.signal};
+    if (!this.api || this.state.server.kind!=='ready' || !this.state.user) return null;
+    return {api:this.api,serverId:this.state.server.data.id,userId:this.state.user.userId,signal:this.sessionSignal.signal};
   }
   async refresh(scope:StorageScope=this.state.scope): Promise<void> {
     this.lock();
     const epoch=this.epoch;
     this.sessionSignal=new AbortController();
-    const client=this.createClient(); this.api=client;
+    let client:GatewayClient;
+    let user:UserInfo;
     this.set({locked:false,scope,server:{kind:'loading'},storage:{kind:'loading'},jobs:{kind:'loading'}});
     try {
+      client=this.createClient();this.api=client;
+      user=decodeUser(await client.get('/api/v1/auth/me',this.sessionSignal.signal));
+      if(epoch!==this.epoch)return;
+      if(user.disabled)throw new GatewayError(401,'Account disabled.');
       const server=decodeServer(await client.get('/api/v1/server',this.sessionSignal.signal));
       if(epoch!==this.epoch)return;
-      this.set({server:{kind:'ready',data:server}});
+      this.set({server:{kind:'ready',data:server},user,users:{kind:user.role==='admin'?'loading':'idle'}});
     } catch(e) {
       if(!this.handle401(e,epoch)) { this.lock(message(e)); }
       return;
@@ -48,13 +55,19 @@ export class Dashboard {
     const query='?scopeKind='+scope;
     await Promise.all([
       client.get('/api/v1/storage'+query,this.sessionSignal.signal).then(raw=>{
-        if(epoch===this.epoch)this.set({storage:{kind:'ready',data:decodeStorage(raw,scope)}});
+        if(epoch!==this.epoch)return;
+        const data=decodeStorage(raw,scope);
+        if(data.scope.householdId!==user.householdId||(scope==='PrivateUser'&&data.scope.scopeId!==user.userId))throw new Error('Storage identity mismatch');
+        this.set({storage:{kind:'ready',data}});
       }).catch(e=>{if(!this.handle401(e,epoch))this.set({storage:{kind:'error',message:message(e)}})}),
       client.get('/api/v1/jobs'+query+'&limit=50',this.sessionSignal.signal).then(raw=>{
         if(epoch!==this.epoch)return;
         const page=decodeJobs(raw);
         this.set({jobs:{kind:'ready',data:page.items},nextCursor:page.nextCursor});
-      }).catch(e=>{if(!this.handle401(e,epoch))this.set({jobs:{kind:'error',message:message(e)}})})
+      }).catch(e=>{if(!this.handle401(e,epoch))this.set({jobs:{kind:'error',message:message(e)}})}),
+      ...(user.role==='admin'?[client.get('/api/v1/users',this.sessionSignal.signal).then(raw=>{
+        if(epoch===this.epoch)this.set({users:{kind:'ready',data:decodeUsers(raw,user.householdId)}});
+      }).catch(e=>{if(!this.handle401(e,epoch))this.set({users:{kind:'error',message:message(e)}})})]:[])
     ]);
   }
   async loadMore(): Promise<void> {
