@@ -1,0 +1,174 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Marb.Contracts;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Marb.Persistence;
+
+public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue
+{
+    private static Job Read(NpgsqlDataReader r) => new(r.Uuid("id"),r.Text("type"),r.ReadScope(),
+        Enum.Parse<JobState>(r.Text("state")),r.Int("attempt"),
+        r.IsDBNull(r.GetOrdinal("progress")) ? null : r.GetDouble(r.GetOrdinal("progress")),
+        r.Time("created_at"),r.Time("updated_at"),r.OptionalText("safe_error_code"),r.Bool("cancellation_requested"));
+
+    public async Task<Job> EnqueueAsync(JobRequest request, CancellationToken ct)
+    {
+        Sql.Token(request.Type);
+        Sql.Token(request.IdempotencyKey);
+        if (request.MaxAttempts is < 1 or > 20 || request.Payload.ValueKind == JsonValueKind.Undefined)
+            throw new MarbException(400,"invalid_job","Invalid job request.");
+        var payload = request.Payload.GetRawText();
+        if (Encoding.UTF8.GetByteCount(payload)>65536)
+            throw new MarbException(413,"job_payload_too_large","Job metadata exceeds 64 KiB.");
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            request.MaxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture)+"\n"+payload)));
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using (var insert = new NpgsqlCommand("""
+            INSERT INTO marb_core.jobs(id,household_id,scope_kind,scope_id,type,payload,idempotency_key,request_hash,max_attempts)
+            VALUES(@id,@household,@kind,@scope,@type,@payload,@key,@hash,@max)
+            ON CONFLICT(household_id,scope_kind,scope_id,type,idempotency_key) DO NOTHING
+            RETURNING *
+            """,conn))
+        {
+            insert.AddScope(request.OwnerScope);
+            insert.Parameters.AddWithValue("id",Guid.NewGuid());
+            insert.Parameters.AddWithValue("type",request.Type);
+            insert.Add("payload",NpgsqlDbType.Jsonb,payload);
+            insert.Parameters.AddWithValue("key",request.IdempotencyKey);
+            insert.Parameters.AddWithValue("hash",hash);
+            insert.Parameters.AddWithValue("max",request.MaxAttempts);
+            var rows = await insert.ReadAsync(Read,ct);
+            if (rows.Count==1) return rows[0];
+        }
+        // Separate statement: READ COMMITTED sees the winner after unique-index contention.
+        await using var existing = new NpgsqlCommand(
+            "SELECT * FROM marb_core.jobs WHERE "+Sql.Scope+" AND type=@type AND idempotency_key=@key",conn);
+        existing.AddScope(request.OwnerScope);
+        existing.Parameters.AddWithValue("type",request.Type);
+        existing.Parameters.AddWithValue("key",request.IdempotencyKey);
+        await using var r = await existing.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct) || r.Text("request_hash")!=hash)
+            throw new MarbException(409,"idempotency_conflict","The key was used for a different job request.");
+        return Read(r);
+    }
+    public async Task<Job?> GetAsync(OwnerScope scope, Guid id, CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand("SELECT * FROM marb_core.jobs WHERE "+Sql.Scope+" AND id=@id");
+        cmd.AddScope(scope); cmd.Parameters.AddWithValue("id",id);
+        return (await cmd.ReadAsync(Read,ct)).SingleOrDefault();
+    }
+    public async Task<Page<Job>> ListAsync(OwnerScope scope,string? cursor,int limit,CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand("SELECT * FROM marb_core.jobs WHERE "+Sql.Scope+
+            " AND (@cursor IS NULL OR id>@cursor) ORDER BY id LIMIT @limit");
+        cmd.AddScope(scope); cmd.PageParams(cursor,limit);
+        return Sql.Page(await cmd.ReadAsync(Read,ct),limit,j=>j.Id);
+    }
+    public async Task<Job?> CancelAsync(OwnerScope scope,Guid id,CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand("""
+            UPDATE marb_core.jobs SET
+              state=CASE WHEN state='Queued' THEN 'Cancelled' ELSE state END,
+              cancellation_requested=CASE WHEN state IN ('Queued','Running') THEN true ELSE cancellation_requested END,
+              updated_at=CASE WHEN state IN ('Queued','Running') AND NOT cancellation_requested THEN clock_timestamp() ELSE updated_at END
+            WHERE
+            """+" "+Sql.Scope+" AND id=@id RETURNING *");
+        cmd.AddScope(scope); cmd.Parameters.AddWithValue("id",id);
+        return (await cmd.ReadAsync(Read,ct)).SingleOrDefault();
+    }
+
+    /// Expired leases are recovered in bounded batches. A crashed final attempt fails,
+    /// while cancellation wins over retry. No in-memory state is authoritative.
+    public async Task<int> RecoverExpiredAsync(CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand("""
+            WITH expired AS (
+              SELECT id FROM marb_core.jobs WHERE state='Running' AND lease_expires_at<=clock_timestamp()
+              ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT 128
+            )
+            UPDATE marb_core.jobs j SET
+              state=CASE WHEN cancellation_requested THEN 'Cancelled'
+                         WHEN attempt>=max_attempts THEN 'Failed' ELSE 'Queued' END,
+              safe_error_code=CASE WHEN cancellation_requested THEN NULL ELSE 'lease_expired' END,
+              worker_id=NULL,lease_expires_at=NULL,progress=NULL,
+              available_at=clock_timestamp(),updated_at=clock_timestamp()
+            FROM expired WHERE j.id=expired.id
+            """);
+        return await cmd.ExecuteNonQueryAsync(ct);
+    }
+    public async Task<JobLease?> TryLeaseAsync(Guid workerId,IReadOnlyCollection<string> types,TimeSpan duration,CancellationToken ct)
+    {
+        if (workerId==Guid.Empty || types.Count is < 1 or > 64)
+            throw new MarbException(400,"invalid_worker","Invalid worker or supported job types.");
+        foreach(var type in types) Sql.Token(type);
+        Sql.LeaseDuration(duration);
+        await RecoverExpiredAsync(ct);
+        await using var cmd = db.CreateCommand("""
+            WITH candidate AS (
+              SELECT id FROM marb_core.jobs
+              WHERE state='Queued' AND NOT cancellation_requested AND attempt<max_attempts
+                AND available_at<=clock_timestamp() AND type=ANY(@types)
+              ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT 1
+            )
+            UPDATE marb_core.jobs j SET state='Running',worker_id=@worker,
+              attempt=attempt+1,fence=fence+1,lease_expires_at=clock_timestamp()+@duration,
+              progress=NULL,safe_error_code=NULL,updated_at=clock_timestamp()
+            FROM candidate WHERE j.id=candidate.id RETURNING j.*
+            """);
+        cmd.Parameters.AddWithValue("worker",workerId);
+        cmd.Parameters.AddWithValue("types",types.ToArray());
+        cmd.Parameters.AddWithValue("duration",duration);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return null;
+        using var doc=JsonDocument.Parse(r.Text("payload"));
+        return new(Read(r),workerId,r.Long("fence"),r.Time("lease_expires_at"),doc.RootElement.Clone());
+    }
+    private const string ActiveLease = "id=@id AND state='Running' AND worker_id=@worker AND fence=@fence AND lease_expires_at>clock_timestamp()";
+    private static void BindLease(NpgsqlCommand cmd,JobLease lease)
+    {
+        cmd.Parameters.AddWithValue("id",lease.Job.Id);
+        cmd.Parameters.AddWithValue("worker",lease.WorkerId);
+        cmd.Parameters.AddWithValue("fence",lease.Fence);
+    }
+    public async Task<bool> RenewAsync(JobLease lease,TimeSpan duration,double? progress,CancellationToken ct)
+    {
+        Sql.LeaseDuration(duration);
+        if (progress is double p && (!double.IsFinite(p) || p<0 || p>1))
+            throw new MarbException(400,"invalid_progress","Progress must be in [0,1].");
+        await using var cmd=db.CreateCommand("""
+            UPDATE marb_core.jobs SET lease_expires_at=clock_timestamp()+@duration,
+            progress=COALESCE(@progress,progress),updated_at=clock_timestamp() WHERE
+            """+" "+ActiveLease+" AND NOT cancellation_requested");
+        BindLease(cmd,lease);
+        cmd.Parameters.AddWithValue("duration",duration);
+        cmd.Add("progress",NpgsqlDbType.Double,progress);
+        return await cmd.ExecuteNonQueryAsync(ct)==1;
+    }
+    public async Task<bool> CompleteAsync(JobLease lease,JobCompletion completion,CancellationToken ct)
+    {
+        if (!Enum.IsDefined(completion.Outcome)) throw new MarbException(400,"invalid_outcome","Invalid lease outcome.");
+        if(completion.SafeErrorCode is not null) Sql.Token(completion.SafeErrorCode);
+        var delay=completion.RetryDelay??TimeSpan.FromSeconds(30);
+        if(delay<TimeSpan.Zero || delay>TimeSpan.FromHours(24))
+            throw new MarbException(400,"invalid_retry","Invalid retry delay.");
+        await using var cmd=db.CreateCommand("""
+            UPDATE marb_core.jobs SET
+              state=CASE WHEN cancellation_requested OR @outcome='Cancelled' THEN 'Cancelled'
+                  WHEN @outcome='Succeeded' THEN 'Succeeded'
+                  WHEN @outcome='Retry' AND attempt<max_attempts THEN 'Queued' ELSE 'Failed' END,
+              safe_error_code=CASE WHEN cancellation_requested OR @outcome IN ('Succeeded','Cancelled')
+                  THEN NULL ELSE COALESCE(@error,'job_failed') END,
+              progress=CASE WHEN @outcome='Succeeded' AND NOT cancellation_requested THEN 1 ELSE NULL END,
+              available_at=clock_timestamp()+@delay,worker_id=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
+            WHERE
+            """+" "+ActiveLease+" AND (NOT cancellation_requested OR @outcome<>'Succeeded')");
+        BindLease(cmd,lease);
+        cmd.Parameters.AddWithValue("outcome",completion.Outcome.ToString());
+        cmd.Add("error",NpgsqlDbType.Text,completion.SafeErrorCode);
+        cmd.Parameters.AddWithValue("delay",delay);
+        return await cmd.ExecuteNonQueryAsync(ct)==1;
+    }
+}

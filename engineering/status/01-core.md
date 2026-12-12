@@ -1,6 +1,7 @@
 # Lane 01 — Core architecture, API and database
-Status: IN_PROGRESS — compiled-interface source published; not yet compiled or runtime verified.
-Branch: lane/01-core; target integration/v0.1. Baseline bab2e8a679e5b41adda58900e9521a31b8d61d56.
-Contract issue #1; src/server/Marb.Contracts contains shared DTOs and typed interfaces; Marb.Core supplies explicit module composition and fail-closed identity gate. Lane 08 supplies actual identity/authorization/quota adapters. Lane 12 owns root assembly and CI. Both peer branches were seed-only on initial inspection.
-Local environment: dotnet, psql and docker not found; git ls-remote failed DNS. GitHub connector is the write path. No compile/test claim.
-Next: durable PostgreSQL persistence and migration runner, gateway routes, generated OpenAPI and deterministic DB/HTTP qualification. Host interface remains 02/03 ownership.
+Status: IN_PROGRESS — interface source and durable persistence implemented, unverified.
+Branch: lane/01-core; target integration/v0.1. Baseline bab2e8a679e5b41adda58900e9521a31b8d61d56; preceding contract commit d1a05fd9d05e35ed8856d04e0e4217d95384faa7; contract issue #1.
+Marb.Contracts and Marb.Core: typed DTOs/interfaces, deterministic module registration, fail-closed identity gate. Marb.Persistence: PostgreSQL schema, transaction advisory-lock/checksum migration runner, durable job enqueue/idempotency, scoped reads/cancellation, SKIP LOCKED leases, fenced heartbeat/completion/retry/expiry recovery; asset provider reference registration and optimistic updates, atomic asset outbox with leased acknowledgement.
+Lane 08 owns real identity/authorization/quota policy and ledger; do not duplicate. Lane 12 owns root assembly and CI. Both peer branches were seed-only initially. Host interface remains 02/03 ownership.
+Dependency evidence: .NET 10.0.405 SDK (https://dotnet.microsoft.com/en-us/download), Npgsql 10.0.4 (https://www.nuget.org/packages/Npgsql/10.0.4, PostgreSQL license), PostgreSQL 18.7 (https://www.postgresql.org/docs/18/release-18-7.html, PostgreSQL license), ASP.NET OpenAPI 10.0.16 (MIT).
+Local environment: dotnet, psql, docker not found; git ls-remote failed DNS. Connector write path. No build/test claim. Next: executable gateway, safe capability discovery, dev/test fixtures, CI handoff.
