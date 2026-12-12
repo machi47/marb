@@ -8,8 +8,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
+
+if __package__:
+    from .postgres_fixture import PostgresFixture
+else:
+    from postgres_fixture import PostgresFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -83,7 +89,13 @@ def project_inventory(paths):
         xml = ET.parse(ROOT / path).getroot()
         flags = [x.text for x in xml.iter() if x.tag.split("}")[-1] == "IsTestProject"]
         is_test = path.startswith("tests/") or any((x or "").strip().lower() == "true" for x in flags)
-        projects.append({"path": path, "test": is_test})
+        packages = {x.attrib.get("Include", "").lower() for x in xml.iter()
+                    if x.tag.split("}")[-1] == "PackageReference"}
+        platform = ("windows" if path.startswith(("src/host/Marb.Host.Windows/", "tests/windows/"))
+                    else "linux" if path.startswith(("src/host/Marb.Host.Linux/", "tests/linux/"))
+                    else "any")
+        projects.append({"path": path, "test": is_test, "platform": platform,
+                         "xunitNative": "xunit.v3" in packages})
     return projects
 
 
@@ -103,7 +115,7 @@ class Evidence:
         self.report["checks"].append({"name": name, "state": state, "detail": detail, **extra})
         print(f"{state}: {name}: {detail}", flush=True)
 
-    def command(self, name, args, cwd=ROOT, timeout=600):
+    def command(self, name, args, cwd=ROOT, timeout=600, extra_env=None):
         executable = shutil.which(args[0])
         if executable is None:
             self.record(name, "FAIL", "Executable missing: " + args[0])
@@ -114,7 +126,7 @@ class Evidence:
             with log.open("wb") as f:
                 result = subprocess.run([executable, *args[1:]], cwd=cwd, stdout=f,
                                         stderr=subprocess.STDOUT, timeout=timeout, check=False,
-                                        env={**os.environ, "CI": "true", "DOTNET_CLI_TELEMETRY_OPTOUT": "1"})
+                                        env={**os.environ, "CI": "true", "DOTNET_CLI_TELEMETRY_OPTOUT": "1", **(extra_env or {})})
             code = result.returncode
         except (OSError, subprocess.TimeoutExpired) as exc:
             self.record(name, "FAIL", type(exc).__name__, log=log.name)
@@ -180,6 +192,49 @@ def preflight(evidence, paths):
     write_json(evidence.output / "source-manifest.json", {"sourceSha": evidence.report["sourceSha"], "files": source})
     evidence.command("integration-harness-tests",
                      [sys.executable, "-m", "unittest", "discover", "-s", "tests/integration", "-v"])
+    with tempfile.TemporaryDirectory() as tmp:
+        a, b = Path(tmp) / "first.zip", Path(tmp) / "second.zip"
+        sha = evidence.report["sourceSha"]
+        git("archive", "--format=zip", "-o", str(a), sha)
+        git("archive", "--format=zip", "-o", str(b), sha)
+        if digest(a) != digest(b):
+            evidence.record("source-archive", "FAIL", "Repeated git archive differed")
+        else:
+            evidence.artifact(a, "marb-development-source.zip")
+            evidence.record("source-archive", "PASS", "Repeatable within this Git runtime; not a binary release proof")
+
+
+def xunit_count(path):
+    totals = [x for x in ET.parse(path).getroot().iter() if x.tag.split("}")[-1] == "assembly"]
+    if not totals:
+        return 0
+    if any(int(x.get("failed", "0")) or int(x.get("errors", "0")) for x in totals):
+        return 0
+    return sum(int(x.get("passed", "0")) for x in totals)
+
+
+def run_dotnet_test(evidence, entry, env=None):
+    path = entry["path"]
+    results = evidence.output / "test-results" / hashlib.sha256(path.encode()).hexdigest()[:16]
+    results.mkdir(parents=True, exist_ok=True)
+    project = ROOT / path
+    if entry["xunitNative"]:
+        xml = results / "xunit.xml"
+        if evidence.command("test:" + path, ["dotnet", "run", "--project", str(project), "-c", "Release",
+                                             "--no-build", "--", "-xml", str(xml)],
+                            project.parent, 900, env):
+            passed = xunit_count(xml)
+            evidence.record("test-count:" + path, "PASS" if passed else "FAIL", f"{passed} passed")
+    else:
+        if evidence.command("test:" + path, ["dotnet", "test", str(project), "-c", "Release", "--no-build",
+                                           "--logger", "trx", "--results-directory", str(results)],
+                            project.parent, 900, env):
+            executed = 0
+            for trx in results.glob("*.trx"):
+                for node in ET.parse(trx).getroot().iter():
+                    if node.tag.split("}")[-1] == "Counters":
+                        executed += int(node.attrib.get("passed", "0"))
+            evidence.record("test-count:" + path, "PASS" if executed else "FAIL", f"{executed} passed")
 
 
 def dotnet(evidence, paths):
@@ -189,29 +244,57 @@ def dotnet(evidence, paths):
         return
     if not evidence.command("dotnet-version", ["dotnet", "--info"], timeout=60):
         return
+    platform = "windows" if sys.platform == "win32" else "linux"
+    built = set()
+    unlocked = []
     for entry in projects:
         path = entry["path"]
-        if not evidence.command("restore:" + path, ["dotnet", "restore", path]):
+        if entry["platform"] not in ("any", platform):
+            evidence.record("platform:" + path, "NOT_APPLICABLE", "Different host OS")
             continue
-        if not evidence.command("build:" + path, ["dotnet", "build", path, "-c", "Release", "--no-restore"]):
+        project = ROOT / path
+        lock = str(Path(path).parent / "packages.lock.json").replace("\\", "/")
+        restore = ["dotnet", "restore", str(project)]
+        if lock in paths:
+            restore.append("--locked-mode")
+        else:
+            unlocked.append(path)
+        if not evidence.command("restore:" + path, restore, project.parent):
             continue
-        if entry["test"]:
-            results = evidence.output / "trx" / hashlib.sha256(path.encode()).hexdigest()[:16]
-            results.mkdir(parents=True, exist_ok=True)
-            if evidence.command("test:" + path, ["dotnet", "test", path, "-c", "Release", "--no-build",
-                    "--logger", "trx", "--results-directory", str(results)], timeout=900):
-                executed = 0
-                for trx in results.glob("*.trx"):
-                    for node in ET.parse(trx).getroot().iter():
-                        if node.tag.split("}")[-1] == "Counters":
-                            executed += int(node.attrib.get("executed", "0"))
-                evidence.record("test-count:" + path, "PASS" if executed else "FAIL", f"{executed} executed")
+        if not evidence.command("build:" + path, ["dotnet", "build", str(project), "-c", "Release",
+                                                  "--no-restore"], project.parent):
+            continue
+        built.add(path)
+        evidence.command("dependencies:" + path, ["dotnet", "list", str(project), "package",
+                         "--include-transitive", "--format", "json", "--no-restore"], project.parent, 180)
+        if not entry["test"]:
+            continue
+        if path.startswith("tests/core/") and "Marb.Core.Tests" in path:
+            if platform != "linux" or os.getenv("MARB_CI_EPHEMERAL_DB") != "1":
+                evidence.record("test:" + path, "BLOCKED", "Requires opt-in disposable Linux PostgreSQL; Windows build is not DB qualification")
+                continue
+            try:
+                with PostgresFixture("marb_core_test") as db:
+                    evidence.record("postgres-fixture:" + path, "PASS", db.image, imageId=db.image_id)
+                    run_dotnet_test(evidence, entry, {"MARB_CORE_TEST_CONNECTION": db.connection,
+                                                     "MARB_CORE_TEST_DISPOSABLE": "1"})
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                evidence.record("postgres-fixture:" + path, "FAIL", type(exc).__name__ + ": " + str(exc))
+        else:
+            run_dotnet_test(evidence, entry)
     if not any(p["test"] for p in projects):
         evidence.record("dotnet-tests", "BLOCKED", "No tracked .NET test projects")
-    if not any(p["path"].endswith("/Marb.Api.csproj") for p in projects):
-        evidence.record("gateway-project", "BLOCKED", "No gateway project")
-    if not any(p.endswith("packages.lock.json") for p in paths):
-        evidence.record("nuget-locks", "BLOCKED", "No NuGet lockfiles; not a reproducible release restore")
+    gateway = "src/server/Marb.Api/Marb.Api.csproj"
+    if gateway not in built:
+        evidence.record("gateway-project", "BLOCKED", "No successfully built gateway")
+    elif platform == "linux" and os.getenv("MARB_CI_EPHEMERAL_DB") == "1":
+        evidence.command("core-process-e2e", [sys.executable, "tests/e2e/core_smoke.py",
+                         "--output", str(evidence.output / "core-e2e")], timeout=420)
+    else:
+        evidence.record("core-process-e2e", "BLOCKED", "Linux disposable DB runner required")
+    if unlocked:
+        evidence.record("nuget-locks", "BLOCKED", "No committed lock for: " + ", ".join(unlocked))
+
 
 
 def web(evidence, paths):

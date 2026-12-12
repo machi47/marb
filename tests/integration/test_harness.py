@@ -41,6 +41,18 @@ class FixtureTests(unittest.TestCase):
                 fixtures.create(a)
 
 
+class RunnerTests(unittest.TestCase):
+    def test_xunit_nonzero_success_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "xunit.xml"
+            path.write_text('<assemblies><assembly passed="3" failed="0" errors="0"/></assemblies>')
+            self.assertEqual(3, marb_ci.xunit_count(path))
+            path.write_text('<assemblies><assembly passed="3" failed="1" errors="0"/></assemblies>')
+            self.assertEqual(0, marb_ci.xunit_count(path))
+            path.write_text('<assemblies><assembly passed="0" skipped="2"/></assemblies>')
+            self.assertEqual(0, marb_ci.xunit_count(path))
+
+
 class QualificationTests(unittest.TestCase):
     def test_fail_closed(self):
         sha = "a" * 40

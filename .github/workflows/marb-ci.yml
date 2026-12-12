@@ -48,6 +48,8 @@ jobs:
         with:
           dotnet-version: '10.0.405'
       - name: Restore, build and test actual projects
+        env:
+          MARB_CI_EPHEMERAL_DB: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: python build/marb_ci.py dotnet --output "${{ runner.temp }}/marb-dotnet"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
