@@ -1,0 +1,266 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
+import 'package:marb_api/marb_api.dart';
+import 'package:photo_manager/photo_manager.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
+import 'package:workmanager/workmanager.dart';
+import 'gateway.dart';
+
+const _permission = PermissionRequestOption(
+  androidPermission:AndroidPermission(type:RequestType.common,mediaLocation:true));
+const _uuid=Uuid();
+String _scope(MarbFeatureContext c)=>sha256.convert(utf8.encode('${c.serverId}\u0000${c.userId}')).toString();
+String _revision(AssetEntity a)=>'${a.modifiedDateSecond ?? 0}:${a.createDateSecond ?? 0}:${a.width}:${a.height}:${a.duration}:${a.subtype}';
+int _now()=>DateTime.now().millisecondsSinceEpoch;
+class BackupBlocked implements Exception {
+  const BackupBlocked(this.reason);
+  final String reason;
+}
+class BackupPaused implements Exception { const BackupPaused(); }
+class BackupProgress {
+  const BackupProgress(this.localId,this.offset,this.size);
+  final String localId;
+  final int offset,size;
+}
+class PhotoQueue {
+  PhotoQueue._(this.db,this.scopeKey);
+  final Database db;
+  final String scopeKey;
+  /// protectedDirectory must be app-private and excluded from OS cloud backup by shell.
+  /// Database stores local asset IDs, digests and receipts, never credentials or original bytes.
+  static Future<PhotoQueue> open(MarbFeatureContext context,Directory protectedDirectory) async {
+    await protectedDirectory.create(recursive:true);
+    final scope=_scope(context);
+    final db=await openDatabase('${protectedDirectory.path}/marb-photo-$scope.sqlite',version:1,
+      onConfigure:(d)=>d.execute('PRAGMA foreign_keys=ON'),
+      onCreate:(d,_) async {
+        await d.execute('CREATE TABLE selected (album TEXT PRIMARY KEY, page INTEGER NOT NULL DEFAULT 0)');
+        await d.execute('CREATE TABLE queue (local TEXT NOT NULL, revision TEXT NOT NULL, key TEXT NOT NULL UNIQUE, state TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0, lease TEXT, lease_until INTEGER, upload TEXT, hash TEXT, size INTEGER, offset INTEGER NOT NULL DEFAULT 0, remote TEXT, error TEXT, PRIMARY KEY(local,revision))');
+        await d.execute('CREATE TABLE membership (local TEXT NOT NULL, revision TEXT NOT NULL, album TEXT NOT NULL, PRIMARY KEY(local,revision,album), FOREIGN KEY(local,revision) REFERENCES queue(local,revision) ON DELETE CASCADE, FOREIGN KEY(album) REFERENCES selected(album) ON DELETE CASCADE)');
+        await d.execute('CREATE INDEX queue_pending ON queue(state,next,lease_until)');
+      });
+    return PhotoQueue._(db,scope);
+  }
+  Future<Set<String>> selected() async =>(await db.query('selected')).map((r)=>r['album'] as String).toSet();
+  Future<void> select(Set<String> albums) async {
+    await db.transaction((tx)async {
+      final old=(await tx.query('selected')).map((r)=>r['album'] as String).toSet();
+      for(final a in old.difference(albums)) { await tx.delete('selected',where:'album=?',whereArgs:[a]); }
+      for(final a in albums.difference(old)) { await tx.insert('selected',{'album':a}); }
+    });
+  }
+  Future<int> cursor(String album) async {
+    final rows=await db.query('selected',where:'album=?',whereArgs:[album]);
+    return rows.isEmpty ? 0 : rows.single['page'] as int;
+  }
+  Future<void> discoverPage(String album,int page,List<AssetEntity> assets,bool end) async {
+    await db.transaction((tx)async {
+      if((await tx.query('selected',where:'album=?',whereArgs:[album])).isEmpty) return;
+      for(final a in assets) {
+        if(a.isTrashed || (a.type!=AssetType.image && a.type!=AssetType.video)) continue;
+        final r=_revision(a);
+        await tx.insert('queue',{'local':a.id,'revision':r,'key':_uuid.v4(),'state':a.isLivePhoto?'blocked':'pending',
+          if(a.isLivePhoto)'error':'Paired Live Photo is not supported yet.'},conflictAlgorithm:ConflictAlgorithm.ignore);
+        await tx.insert('membership',{'local':a.id,'revision':r,'album':album},conflictAlgorithm:ConflictAlgorithm.ignore);
+        await tx.rawUpdate("UPDATE queue SET state='superseded',lease=NULL,lease_until=NULL WHERE local=? AND revision<>? AND state IN ('pending','retry','blocked')",[a.id,r]);
+      }
+      await tx.update('selected',{'page':end?0:page+1},where:'album=?',whereArgs:[album]);
+    });
+  }
+  Future<Map<String,Object?>?> claim() async => db.transaction((tx)async {
+    final now=_now();
+    final rows=await tx.rawQuery("""SELECT q.* FROM queue q WHERE
+      ((q.state IN ('pending','retry') AND q.next<=?) OR (q.state='running' AND q.lease_until<=?))
+      AND EXISTS(SELECT 1 FROM membership m JOIN selected s ON s.album=m.album WHERE m.local=q.local AND m.revision=q.revision)
+      ORDER BY q.next,q.local LIMIT 1""",[now,now]);
+    if(rows.isEmpty)return null;
+    final row=Map<String,Object?>.of(rows.single), lease=_uuid.v4();
+    final changed=await tx.update('queue',{'state':'running','lease':lease,'lease_until':now+30*60*1000},
+      where:'local=? AND revision=?',whereArgs:[row['local'],row['revision']]);
+    if(changed!=1)throw StateError('Queue lease not acquired');
+    row['lease']=lease;
+    return row;
+  });
+  Future<void> update(Map<String,Object?> row,Map<String,Object?> values,{bool release=false}) async {
+    final update=Map<String,Object?>.of(values);
+    if(release){update['lease']=null;update['lease_until']=null;}
+    else{update['lease_until']=_now()+30*60*1000;}
+    final changed=await db.update('queue',update,where:"local=? AND revision=? AND state='running' AND lease=?",
+      whereArgs:[row['local'],row['revision'],row['lease']]);
+    if(changed!=1)throw const BackupPaused();
+  }
+  Future<bool> stillSelected(Map<String,Object?> row) async =>
+      (await db.rawQuery('SELECT 1 FROM membership m JOIN selected s ON s.album=m.album WHERE m.local=? AND m.revision=? LIMIT 1',
+        [row['local'],row['revision']])).isNotEmpty;
+  Future<Map<String,int>> counts() async {
+    final rows=await db.rawQuery('SELECT state,COUNT(*) AS n FROM queue q WHERE EXISTS(SELECT 1 FROM membership m JOIN selected s ON s.album=m.album WHERE m.local=q.local AND m.revision=q.revision) GROUP BY state');
+    return {for(final r in rows)r['state'] as String:r['n'] as int};
+  }
+  Future<void> retryBlocked()async {
+    // Paired assets and modified originals are deliberately not re-enabled without a new revision.
+    await db.rawUpdate("UPDATE queue SET state='retry',next=0,tries=0,error=NULL WHERE state='blocked' AND error IN ('Permission or source unavailable.','Session or permission required.')");
+  }
+  Future<void> close()=>db.close();
+}
+class PhotoBackup {
+  PhotoBackup(this.context,this.queue,this.api);
+  final MarbFeatureContext context;
+  final PhotoQueue queue;
+  final PhotoTransferApi api;
+  bool _running=false,_stop=false;
+  void stop()=>_stop=true;
+  Future<PermissionState> requestAccess()=>PhotoManager.requestPermissionExtend(requestOption:_permission);
+  Future<List<AssetPathEntity>> folders()async {
+    final state=await PhotoManager.getPermissionState(requestOption:_permission);
+    if(!state.hasAccess)throw const BackupBlocked('Permission or source unavailable.');
+    return PhotoManager.getAssetPathList(type:RequestType.common);
+  }
+  Future<void> _requirePermission()async {
+    if(_stop)throw const BackupPaused();
+    final p=await PhotoManager.getPermissionState(requestOption:_permission);
+    if(!p.hasAccess)throw const BackupBlocked('Permission or source unavailable.');
+  }
+  /// Fair bounded page scans. A full sweep repeats from page 0 to catch library mutations.
+  /// Previously discovered revisions are not rehashed; MediaStore timestamp granularity can miss same-second edits.
+  Future<void> discover({int pagesPerAlbum=8})async {
+    if(pagesPerAlbum<1||pagesPerAlbum>100)throw ArgumentError('Invalid discovery budget');
+    final selected=await queue.selected();
+    for(final folder in await folders()) {
+      if(!selected.contains(folder.id))continue;
+      var page=await queue.cursor(folder.id);
+      for(var i=0;i<pagesPerAlbum;i++){
+        await _requirePermission();
+        final assets=await folder.getAssetListPaged(page:page,size:100);
+        final end=assets.length<100;
+        await queue.discoverPage(folder.id,page,assets,end);
+        if(end)break;
+        page++;
+      }
+    }
+  }
+  void _checkState(PhotoUploadState s,String digest,int size,{String? id}) {
+    if(s.hash!=digest || s.size!=size || (id!=null && s.id!=id) || s.cancelled)
+      throw const BackupBlocked('Gateway upload does not match this original.');
+  }
+  Future<void> _one(Map<String,Object?> row,DateTime deadline,void Function(BackupProgress)? progress)async {
+    void checkTime(){if(_stop||DateTime.now().isAfter(deadline))throw const BackupPaused();}
+    checkTime();
+    await _requirePermission();
+    if(!await queue.stillSelected(row))throw const BackupPaused();
+    final asset=await AssetEntity.fromId(row['local'] as String);
+    if(asset==null||asset.isTrashed)throw const BackupBlocked('Permission or source unavailable.');
+    if(_revision(asset)!=row['revision'])throw const BackupBlocked('Original changed; rescan before retry.');
+    if(asset.isLivePhoto)throw const BackupBlocked('Paired Live Photo is not supported yet.');
+    // Never use .file (may be compressed), never delete plugin or device files.
+    final original=await asset.originFile;
+    if(original==null)throw const BackupBlocked('Permission or source unavailable.');
+    final size=await original.length();
+    if(size<=0||size>10*1024*1024*1024)throw const BackupBlocked('Original is empty or exceeds supported size.');
+    final mime=await asset.mimeTypeAsync;
+    if(mime==null||!(mime.startsWith('image/')||mime.startsWith('video/')))
+      throw const BackupBlocked('Unsupported original media type.');
+    final name=await asset.titleAsync;
+    if(name.isEmpty)throw const BackupBlocked('Original filename unavailable.');
+    // Hash in bounded stream chunks, with cancellation between chunks.
+    final digest=await sha256.bind(original.openRead().map((bytes){checkTime();return bytes;})).first;
+    final hash=digest.toString();
+    if(row['hash']!=null && (row['hash']!=hash||row['size']!=size))
+      throw const BackupBlocked('Original changed; rescan before retry.');
+    await queue.update(row,{'hash':hash,'size':size});
+    checkTime();
+    var state=await api.start(row['key'] as String,{'name':name,'mimeType':mime,'size':size,'sha256':hash,
+      'capturedAt':asset.createDateTime.toUtc().toIso8601String(),'modifiedAt':asset.modifiedDateTime.toUtc().toIso8601String()});
+    _checkState(state,hash,size,id:row['upload'] as String?);
+    await queue.update(row,{'upload':state.id,'offset':state.offset});
+    if(!state.verified){
+      final reader=await original.open(mode:FileMode.read);
+      try{
+        while(state.offset<size){
+          checkTime();await _requirePermission();
+          if(!await queue.stillSelected(row))throw const BackupPaused();
+          final offset=state.offset;
+          await reader.setPosition(offset);
+          final remaining=size-offset;
+          final data=await reader.read(remaining<PhotoTransferApi.chunkSize?remaining:PhotoTransferApi.chunkSize);
+          if(data.isEmpty)throw const BackupBlocked('Original changed; rescan before retry.');
+          PhotoUploadState next;
+          try{next=await api.append(state.id,offset,data);}
+          on MarbApiException catch(e){
+            if(e.status!=409&&e.status!=0)rethrow;
+            next=await api.status(state.id);
+          }
+          _checkState(next,hash,size,id:state.id);
+          if(next.offset<=offset)throw const MarbApiException(0,'Chunk was not acknowledged; retry later.');
+          state=next;
+          await queue.update(row,{'offset':state.offset});
+          progress?.call(BackupProgress(asset.id,state.offset,size));
+        }
+      }finally{await reader.close();}
+      checkTime();await _requirePermission();
+      if(!await queue.stillSelected(row))throw const BackupPaused();
+      state=await api.complete(state.id);
+      _checkState(state,hash,size,id:row['upload'] as String?);
+    }
+    if(!state.verified||state.assetId==null)throw const BackupBlocked('Gateway did not verify the original.');
+    await queue.update(row,{'state':'verified','remote':state.assetId,'offset':size,'error':null},release:true);
+  }
+  /// Returns real persisted state. No fake successful backup when session, provider or permission is missing.
+  Future<Map<String,int>> run({Duration budget=const Duration(minutes:8),int maxAssets=30,
+      void Function(BackupProgress)? onProgress,bool scan=true})async {
+    if(_running)throw StateError('Backup already running');
+    _running=true;_stop=false;
+    final end=DateTime.now().add(budget);
+    try{
+      if(scan)await discover(pagesPerAlbum:4);
+      for(var i=0;i<maxAssets&&!_stop&&DateTime.now().isBefore(end);i++){
+        final row=await queue.claim();if(row==null)break;
+        try{await _one(row,end,onProgress);}
+        on BackupPaused{await queue.update(row,{'state':'retry','next':_now()},release:true);break;}
+        on BackupBlocked catch(e){await queue.update(row,{'state':'blocked','error':e.reason},release:true);}
+        on MarbApiException catch(e){
+          if(e.status==401||e.status==403){
+            await queue.update(row,{'state':'blocked','error':'Session or permission required.'},release:true);break;
+          }
+          if(e.status==400||e.status==413||e.status==409){
+            await queue.update(row,{'state':'blocked','error':'Gateway rejected this transfer; review required.'},release:true);
+          }else{
+            await _retry(row);break;
+          }
+        }
+        catch(_){await _retry(row);break;}
+      }
+      return await queue.counts();
+    }finally{_running=false;}
+  }
+  Future<void> _retry(Map<String,Object?> row)async{
+    final tries=(row['tries'] as int)+1;
+    final delay=30*(1<<(tries>7?7:tries));
+    await queue.update(row,{'state':'retry','tries':tries,'next':_now()+delay*1000,
+      'error':'Transfer interrupted or gateway unavailable.'},release:true);
+  }
+}
+/// Shell initializes Workmanager callback once. Its headless handler obtains the currently
+/// authorized session from secure storage, verifies server/user scope and invokes PhotoBackup.run.
+/// Task payload contains only a scope digest; no credentials or media identifiers.
+class PhotoBackgroundSchedule {
+  static const task='marb.photos.backup';
+  static String uniqueName(MarbFeatureContext context)=>'$task.${_scope(context)}';
+  static Future<void> enableAndroid(MarbFeatureContext context,{bool wifiOnly=true})async {
+    if(!Platform.isAndroid)throw UnsupportedError('iOS background upload requires separately qualified native scheduling.');
+    await Workmanager().registerPeriodicTask(uniqueName(context),task,
+      frequency:const Duration(minutes:15),inputData:{'scope':_scope(context)},
+      constraints:Constraints(networkType:wifiOnly?NetworkType.unmetered:NetworkType.connected));
+  }
+  static Future<void> disable(MarbFeatureContext context)=>Workmanager().cancelByUniqueName(uniqueName(context));
+  static Future<bool> runHeadless(String taskName,Map<String,dynamic>? input,PhotoBackup? backup)async {
+    if(taskName!=task||backup==null||input?['scope']!=_scope(backup.context))return false;
+    try{
+      final counts=await backup.run(budget:const Duration(minutes:8));
+      return (counts['retry']??0)==0;
+    }catch(_){return false;}
+  }
+}
