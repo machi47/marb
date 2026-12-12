@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace Marb.Modules.Photos;
 
 // Independently implemented HTTP adapter for Immich v3.4.2 (see upstream/patches/immich).
-internal sealed class ImmichClient(HttpClient http, PhotoOptions options, ILogger<ImmichClient> logger)
+internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhotoAccountResolver accounts, ILogger<ImmichClient> logger)
 {
     public const string Version = "3.4.2";
     private Uri Origin()
@@ -18,15 +18,6 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, ILogge
             uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.AbsolutePath != "/")
             throw PhotoErrors.Unavailable("Immich internal origin is not configured.");
         return uri;
-    }
-    public PhotoMapping Mapping(OwnerScope scope)
-    {
-        var matches = options.Mappings.Where(m => m.HouseholdId == scope.HouseholdId && m.UserId == scope.ScopeId).ToArray();
-        if (matches.Length != 1 || matches[0].ProviderUserId == Guid.Empty || string.IsNullOrWhiteSpace(matches[0].ApiKey) ||
-            options.Mappings.Count(m => m.ProviderUserId == matches[0].ProviderUserId) != 1 ||
-            options.Mappings.Count(m => m.ApiKey == matches[0].ApiKey) != 1)
-            throw PhotoErrors.Unavailable("A unique private photo account is not provisioned.");
-        return matches[0];
     }
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string relative, PhotoMapping? mapping,
         HttpContent? content, CancellationToken ct, RangeHeaderValue? range = null)
@@ -72,9 +63,10 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, ILogge
             !j.TryGetProperty("patch",out var c) || a.GetInt32()!=3 || b.GetInt32()!=4 || c.GetInt32()!=2)
             throw PhotoErrors.Unavailable("Immich version is not the pinned compatible release.");
     }
-    public async Task<PhotoMapping> OpenAsync(OwnerScope scope, Guid? expected, CancellationToken ct)
+    public async Task<PhotoMapping> OpenAsync(OwnerScope scope, Guid? expected, string operation,
+        Guid? assetId,CancellationToken ct)
     {
-        var mapping = Mapping(scope);
+        var mapping = await accounts.ResolveAsync(scope,operation,assetId,ct);
         if (expected.HasValue && expected != mapping.ProviderUserId)
             throw PhotoErrors.Unavailable("Photo account mapping changed; reconciliation required.");
         await CheckVersionAsync(ct);

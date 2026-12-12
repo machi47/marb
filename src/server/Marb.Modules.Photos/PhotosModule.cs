@@ -16,16 +16,17 @@ public sealed class PhotosModule : IMarbModule
         var options = configuration.GetSection("Photos").Get<PhotoOptions>() ?? new();
         services.AddSingleton(options);
         services.AddSingleton<PhotoJournal>();
+        services.AddScoped<IPhotoAccountResolver,ProtectedPhotoAccountResolver>();
         services.AddHttpClient<ImmichClient>(client => client.Timeout = TimeSpan.FromMinutes(10))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
         services.AddScoped<PhotoService>();
         services.AddTransient<IProviderHealth,PhotoHealth>();
     }
-    private static async Task<OwnerScope> ScopeAsync(HttpContext http,string operation,Guid? id = null)
+    private static async Task<OwnerScope> ScopeAsync(HttpContext http,string operation,Guid? id = null,Guid? ownerUserId = null)
     {
         var p = await http.RequestServices.GetRequiredService<ICurrentPrincipal>().GetAsync(http.RequestAborted);
         if (p is null || !p.IsValid) throw new MarbException(401,"unauthenticated","A valid Marb session is required.");
-        var scope = new OwnerScope(p.HouseholdId,ScopeKind.PrivateUser,p.UserId);
+        var scope = new OwnerScope(p.HouseholdId,ScopeKind.PrivateUser,ownerUserId ?? p.UserId);
         await ModuleComposition.RequireScopeAsync(http,scope,operation,id);
         return scope;
     }
@@ -62,10 +63,12 @@ public sealed class PhotosModule : IMarbModule
             await svc.AlbumsAsync(await ScopeAsync(h,"photos.read"),h.RequestAborted));
         photos.MapPut("/albums/{id:guid}",async (HttpContext h,Guid id,AlbumInput input,PhotoService svc) =>
             await svc.PutAlbumAsync(await ScopeAsync(h,"photos.albums.write"),id,input,h.RequestAborted));
-        photos.MapGet("/assets/{id:guid}/{variant}",async (HttpContext h,Guid id,string variant,PhotoService svc) =>
+        photos.MapGet("/assets/{id:guid}",async (HttpContext h,Guid id,Guid? ownerUserId,PhotoService svc) =>
+            await svc.GetAsync(await ScopeAsync(h,"photos.read",id,ownerUserId),id,h.RequestAborted));
+        photos.MapGet("/assets/{id:guid}/{variant}",async (HttpContext h,Guid id,string variant,Guid? ownerUserId,PhotoService svc) =>
         {
             if (variant is not ("original" or "thumbnail" or "playback")) throw PhotoErrors.Missing();
-            var scope = await ScopeAsync(h,variant=="original" ? "photos.download" : "photos.read",id);
+            var scope = await ScopeAsync(h,variant=="original" ? "photos.download" : "photos.read",id,ownerUserId);
             RangeHeaderValue? range = null;
             if (h.Request.Headers.TryGetValue("Range",out var raw))
             {
@@ -107,8 +110,8 @@ internal sealed class PhotoHealth(ImmichClient immich,PhotoOptions options) : IP
         {
             await immich.CheckVersionAsync(ct);
             return new(CapabilityId,CapabilityState.Degraded,
-                "Provider version matched; private provisioning, quota and end-to-end qualification required.",ImmichClient.Version);
+                "photo_qualification_pending",ImmichClient.Version);
         }
-        catch (MarbException) { return new(CapabilityId,CapabilityState.Unavailable,"Immich is not configured or compatible.",ImmichClient.Version); }
+        catch (MarbException) { return new(CapabilityId,CapabilityState.Unavailable,"immich_unavailable_or_incompatible",ImmichClient.Version); }
     }
 }

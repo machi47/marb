@@ -13,19 +13,18 @@ var provider = Guid.NewGuid();
 var fixture = new byte[] { 2,4,6,8,10,12,14,16 };
 var checksum = Convert.ToHexStringLower(SHA256.HashData(fixture));
 var input = new PhotoStart("synthetic.jpg","image/jpeg",fixture.Length,checksum,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow);
-var options = new PhotoOptions { StagingRoot = dir, ImmichOrigin = "https://immich.invalid/", Mappings =
-    [new PhotoMapping { HouseholdId=scope.HouseholdId,UserId=scope.ScopeId,ProviderUserId=provider,ApiKey="synthetic-key" }] };
+var options = new PhotoOptions { StagingRoot = dir, ImmichOrigin = "https://immich.invalid/" };
 var q = new TestQuotas();
 var catalog = new TestCatalog();
 var handler = new ProviderHandler(provider,fixture);
 using var http = new HttpClient(handler);
-var client = new ImmichClient(http,options,NullLogger<ImmichClient>.Instance);
+var client = new ImmichClient(http,options,new TestAccounts(scope,provider),NullLogger<ImmichClient>.Instance);
 var id = Guid.NewGuid();
 try
 {
     using (var journal = new PhotoJournal(options))
     {
-        var service = new PhotoService(options,journal,client,q,catalog);
+        var service = new PhotoService(options,journal,client,q,catalog,catalog);
         var start = await service.StartAsync(scope,id,input,ct);
         Check(start.Offset==0 && !start.Verified,"initial state");
         await Fails(409,()=>service.AppendAsync(scope,id,0,4,new MemoryStream(fixture[..2]),ct));
@@ -37,7 +36,7 @@ try
     }
     using (var journal = new PhotoJournal(options))
     {
-        var service = new PhotoService(options,journal,client,q,catalog);
+        var service = new PhotoService(options,journal,client,q,catalog,catalog);
         Check((await service.StatusAsync(scope,id,ct)).Offset==4,"offset survives restart");
         await service.AppendAsync(scope,id,4,4,new MemoryStream(fixture[4..]),ct);
         handler.FailNextUploadResponse=true;
@@ -133,7 +132,12 @@ sealed class TestQuotas:IQuotaReservations
     public Task<StorageUsage> GetUsageAsync(OwnerScope scope,CancellationToken ct)=>
         Task.FromResult(new StorageUsage(scope,null,0,0,0,0,long.MaxValue,true));
 }
-sealed class TestCatalog:IAssetCatalog
+sealed class TestAccounts(OwnerScope allowed,Guid account):IPhotoAccountResolver
+{
+    public Task<PhotoMapping> ResolveAsync(OwnerScope scope,string operation,Guid? id,CancellationToken ct)=>
+        scope==allowed ? Task.FromResult(new PhotoMapping(account,"synthetic-key")) : throw new MarbException(403,"forbidden","Wrong scope.");
+}
+sealed class TestCatalog:IAssetCatalog,IProviderAssetResolver
 {
     private readonly Dictionary<(OwnerScope,string),Asset> rows=[];
     public Task<Asset> RegisterAsync(AssetRegistration r,CancellationToken ct)
@@ -146,6 +150,8 @@ sealed class TestCatalog:IAssetCatalog
         }
         return Task.FromResult(a);
     }
+    public Task<string?> ResolveAsync(OwnerScope scope,Guid id,string provider,CancellationToken ct)=>
+        Task.FromResult(rows.Where(x=>x.Key.Item1==scope&&x.Value.Id==id&&x.Value.Provider==provider).Select(x=>x.Key.Item2).SingleOrDefault());
     public Task<Asset?> GetAsync(OwnerScope scope,Guid id,CancellationToken ct)=>Task.FromResult(rows.Values.SingleOrDefault(x=>x.OwnerScope==scope && x.Id==id));
     public Task<Asset> UpdateAsync(OwnerScope scope,Guid id,long version,long size,string state,string? hash,CancellationToken ct)=>throw new NotSupportedException();
     public Task<Page<Asset>> ListAsync(OwnerScope scope,string? cursor,int limit,CancellationToken ct)=>throw new NotSupportedException();

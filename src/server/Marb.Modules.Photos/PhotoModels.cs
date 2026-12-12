@@ -16,14 +16,14 @@ public sealed class PhotoOptions
     public string? ImmichOrigin { get; init; }
     public long MaxAssetBytes { get; init; } = 10L * 1024 * 1024 * 1024;
     public int MaxChunkBytes { get; init; } = 4 * 1024 * 1024;
-    public PhotoMapping[] Mappings { get; init; } = [];
 }
-public sealed class PhotoMapping
+internal sealed record PhotoMapping(Guid ProviderUserId,string ApiKey)
 {
-    public Guid HouseholdId { get; init; }
-    public Guid UserId { get; init; }
-    public Guid ProviderUserId { get; init; }
-    public string? ApiKey { get; init; }
+    public override string ToString() => "[REDACTED photo account]";
+}
+internal interface IPhotoAccountResolver
+{
+    Task<PhotoMapping> ResolveAsync(OwnerScope scope,string operation,Guid? assetId,CancellationToken ct);
 }
 
 internal sealed record Transfer(Guid Id, PhotoStart Input, Guid ProviderUserId, DateTimeOffset Created,

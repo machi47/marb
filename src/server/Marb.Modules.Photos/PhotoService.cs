@@ -3,7 +3,7 @@ using Marb.Contracts;
 namespace Marb.Modules.Photos;
 
 internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, ImmichClient immich,
-    IQuotaReservations quotas, IAssetCatalog catalog)
+    IQuotaReservations quotas, IAssetCatalog catalog, IProviderAssetResolver resolver)
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromHours(24);
     private PhotoStart Validate(PhotoStart input)
@@ -26,10 +26,20 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         PhotoJournal.ReadAsync<Transfer>(PhotoJournal.TransferPath(dir,id),ct);
     private static async Task<Transfer> RequireAsync(string dir,Guid id,CancellationToken ct) =>
         await LoadAsync(dir,id,ct) ?? throw PhotoErrors.Missing();
-    private static async Task<Transfer> AssetAsync(string dir,Guid id,CancellationToken ct)
+    private async Task<Transfer> AssetAsync(OwnerScope scope,string dir,Guid id,CancellationToken ct)
     {
+        var canonical = await catalog.GetAsync(scope,id,ct);
+        if (canonical is null || canonical.OwnerScope != scope || canonical.Provider != "immich")
+            throw PhotoErrors.Missing();
+        var provider = await resolver.ResolveAsync(scope,id,"immich",ct);
         await foreach (var t in PhotoJournal.Transfers(dir,ct))
-            if (t.Verified && t.CatalogId == id) return t;
+        {
+            if (!t.Verified || t.CatalogId != id) continue;
+            if (!Guid.TryParse(provider,out var resolved) || resolved != t.ProviderId ||
+                canonical.ContentHash != t.Input.Sha256 || canonical.LogicalSizeBytes != t.Input.Size)
+                throw PhotoErrors.Unavailable("Photo catalog and journal require reconciliation.");
+            return t;
+        }
         throw PhotoErrors.Missing();
     }
     private async Task<Transfer> ReserveAsync(OwnerScope scope,string dir,Transfer t,CancellationToken ct)
@@ -94,7 +104,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             }
             if (t is null)
             {
-                var mapping = await immich.OpenAsync(scope,null,ct);
+                var mapping = await immich.OpenAsync(scope,null,"photos.upload",null,ct);
                 t = new(key,input,mapping.ProviderUserId,DateTimeOffset.UtcNow);
                 await PhotoJournal.SaveAsync(dir,t,ct);
             }
@@ -103,7 +113,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         if (t.Cancelled) return (await AbortCleanupAsync(scope,dir,t,ct)).Public;
         if (t.Verified)
         {
-            var mapping = await immich.OpenAsync(scope,t.ProviderUserId,ct);
+            var mapping = await immich.OpenAsync(scope,t.ProviderUserId,"photos.upload",null,ct);
             await immich.VerifyAsync(mapping,t.ProviderId!.Value,t.Input,ct);
             return (await CleanupAsync(scope,dir,t,ct)).Public;
         }
@@ -156,7 +166,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         var t = await RequireAsync(dir,id,ct);
         if (t.Verified)
         {
-            var existing = await immich.OpenAsync(scope,t.ProviderUserId,ct);
+            var existing = await immich.OpenAsync(scope,t.ProviderUserId,"photos.upload",null,ct);
             await immich.VerifyAsync(existing,t.ProviderId!.Value,t.Input,ct);
             return (await CleanupAsync(scope,dir,t,ct)).Public;
         }
@@ -171,7 +181,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             if (await ImmichClient.HashAsync(file,t.Input.Size,ct) != t.Input.Sha256)
                 throw PhotoErrors.Conflict("Staged original checksum differs; do not delete the device original.");
         }
-        var mapping = await immich.OpenAsync(scope,t.ProviderUserId,ct);
+        var mapping = await immich.OpenAsync(scope,t.ProviderUserId,"photos.upload",null,ct);
         if (!t.ProviderId.HasValue)
         {
             // Persist intent before sending: a lost response may have committed the provider original.
@@ -302,18 +312,24 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
     {
         using var guard = await journal.EnterAsync(scope,ct);
         var dir = journal.Scope(scope);
-        var t = await AssetAsync(dir,id,ct);
-        var mapping = await immich.OpenAsync(scope,t.ProviderUserId,ct);
+        var t = await AssetAsync(scope,dir,id,ct);
+        var mapping = await immich.OpenAsync(scope,t.ProviderUserId,"photos.favorite",id,ct);
         await immich.SetFavoriteAsync(mapping,t.ProviderId!.Value,favorite,ct);
         t = t with { Favorite = favorite };
         await PhotoJournal.SaveAsync(dir,t,ct);
         return t.Item;
     }
+    public async Task<PhotoItem> GetAsync(OwnerScope scope,Guid id,CancellationToken ct)
+    {
+        using var guard = await journal.EnterAsync(scope,ct);
+        return (await AssetAsync(scope,journal.Scope(scope),id,ct)).Item;
+    }
     public async Task<HttpResponseMessage> ReadAsync(OwnerScope scope,Guid id,string variant,RangeHeaderValue? range,CancellationToken ct)
     {
         Transfer t;
-        using (await journal.EnterAsync(scope,ct)) t = await AssetAsync(journal.Scope(scope),id,ct);
-        var mapping = await immich.OpenAsync(scope,t.ProviderUserId,ct);
+        using (await journal.EnterAsync(scope,ct)) t = await AssetAsync(scope,journal.Scope(scope),id,ct);
+        var mapping = await immich.OpenAsync(scope,t.ProviderUserId,
+            variant=="original"?"photos.download":"photos.read",id,ct);
         return await immich.ReadAsync(mapping,t.ProviderId!.Value,variant,range,ct);
     }
     public async Task<PhotoAlbum[]> AlbumsAsync(OwnerScope scope,CancellationToken ct)
