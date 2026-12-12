@@ -11,11 +11,15 @@ dependencies:
   marb_api:
     path: ../packages/marb_api
   flutter_secure_storage: 11.2.0
+  # BEGIN MARB CONNECTION DEPENDENCY
   marb_connection:
     git:
       url: https://github.com/machi47/marb.git
       ref: bbdc95bbda4dc2399f5727fbd17b19114ea0ffa8
       path: apps/mobile/packages/marb_connection
+  # END MARB CONNECTION DEPENDENCY
+  # BEGIN MARB LOCAL FEATURE DEPENDENCIES
+  # END MARB LOCAL FEATURE DEPENDENCIES
   marb_ui:
     path: ../packages/marb_ui
 dev_dependencies:

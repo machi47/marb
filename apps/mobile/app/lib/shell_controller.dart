@@ -28,19 +28,17 @@ class ShellController extends ChangeNotifier {
   String? cursor,notice,moreError;
   bool busy=false,moreBusy=false;
   MarbApi? _api;
+  MarbFeatureContext? _featureContext;
   Timer? _expiry;
   int _epoch=0;
   bool _disposed=false;
   int get epoch=>_epoch;
-  MarbFeatureContext? get context {
-    final api=_api,s=server,u=user;
-    return api==null||s==null||u==null?null:MarbFeatureContext(api:api,serverId:s.id,userId:u.userId);
-  }
+  MarbFeatureContext? get context=>_featureContext;
   bool _current(int epoch)=>!_disposed&&epoch==_epoch;
   void _notify(){if(!_disposed)notifyListeners();}
   void _clear(){
     _epoch++;_expiry?.cancel();_expiry=null;
-    _api?.close();_api=null;server=null;user=null;
+    _api?.close();_api=null;_featureContext=null;server=null;user=null;
     storage=const ReadState.idle();jobs=const ReadState.idle();users=const ReadState.idle();
     cursor=null;moreBusy=false;moreError=null;busy=false;
   }
@@ -90,6 +88,7 @@ class ShellController extends ChangeNotifier {
       if(!_current(epoch))return;
       if(canonicalUuid(verifiedServer.id)!=account.serverId)throw const MarbApiException(0,'Server identity mismatch. Verify the server and pair again.');
       server=verifiedServer;user=verifiedUser;
+      _featureContext=MarbFeatureContext(api:connection.api,serverId:verifiedServer.id,userId:verifiedUser.userId);
       users=verifiedUser.role=='admin'?const ReadState.loading():const ReadState.idle();
       _notify();
       Future<void> load<T>(Future<T> request,void Function(T) success,void Function(String) failure) async{

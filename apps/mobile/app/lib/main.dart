@@ -6,9 +6,9 @@ import 'connection_port.dart';
 import 'pairing_panel.dart';
 import 'shell_controller.dart';
 import 'composition.dart';
+import 'feature_registry.dart';
 
-void main(){WidgetsFlutterBinding.ensureInitialized();runApp(MarbApp(port:createConnectionPort()));}
-typedef MarbFeatureBuilder=Widget Function(MarbFeatureContext context);
+void main(){WidgetsFlutterBinding.ensureInitialized();runApp(MarbApp(port:createConnectionPort(),features:createFeatureRegistry()));}
 class MarbApp extends StatefulWidget {
   const MarbApp({super.key,this.port=const UnavailableConnectionPort(),this.features=const {}});
   final ConnectionPort port;
@@ -48,11 +48,29 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
   }
   @override void dispose(){WidgetsBinding.instance.removeObserver(this);controller.dispose();super.dispose();}
   void _navigate(int index){if(index!=_route)setState(()=>_route=index);}
+  CapabilityState _featureState(String id){
+    final server=controller.server;
+    if(server==null)return CapabilityState.unavailable;
+    final ids=id=='media'?['media','imports']:id=='backups'?['backups','replication']:[id];
+    final states=ids.map(server.stateFor).toList();
+    if(states.contains(CapabilityState.available))return CapabilityState.available;
+    if(states.contains(CapabilityState.degraded))return CapabilityState.degraded;
+    return states.every((state)=>state==CapabilityState.unsupported)?CapabilityState.unsupported:CapabilityState.unavailable;
+  }
+  Widget? _mountedFeature(String id){
+    final featureContext=controller.context,builder=widget.features[id],capability=_featureState(id);
+    if(featureContext==null||builder==null||(capability!=CapabilityState.available&&capability!=CapabilityState.degraded))return null;
+    return KeyedSubtree(key:ValueKey('$id:${controller.epoch}'),child:builder(featureContext));
+  }
+  Future<void> _openFeature(String id,String title)async{
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>Scaffold(
+      appBar:AppBar(title:Text(title)),body:SafeArea(child:ListenableBuilder(listenable:controller,
+        builder:(context,child)=>_mountedFeature(id)??Center(child:Text('$title is unavailable.')))))));
+  }
   Widget _feature(String id,String title){
-    final context=controller.context,server=controller.server,builder=widget.features[id];
-    final capability=server?.stateFor(id)??CapabilityState.unavailable;
-    if(context!=null&&builder!=null&&(capability==CapabilityState.available||capability==CapabilityState.degraded)){
-      return KeyedSubtree(key:ValueKey('$id:${controller.epoch}'),child:builder(context));
+    final capability=_featureState(id);
+    if(controller.context!=null&&widget.features.containsKey(id)&&(capability==CapabilityState.available||capability==CapabilityState.degraded)){
+      return MarbPanel(title:title,child:FilledButton.tonal(onPressed:()=>_openFeature(id,title),child:Text('Open $title')));
     }
     return MarbPanel(title:'$title unavailable',child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       Text('Gateway capability: ${capability.name}.'),
@@ -98,7 +116,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
       ])),
       MarbPanel(title:'Services',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         for(final item in [(1,'photos'),(2,'files'),(3,'media')]) ListTile(
-          leading:Icon(_icons[item.$1]),title:Text(_labels[item.$1]),subtitle:Text((s?.stateFor(item.$2)??CapabilityState.unavailable).name),onTap:()=>_navigate(item.$1))
+          leading:Icon(_icons[item.$1]),title:Text(_labels[item.$1]),subtitle:Text(_featureState(item.$2).name),onTap:()=>_navigate(item.$1))
       ])),
     ];
   }
@@ -170,9 +188,11 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
     return LayoutBuilder(builder:(context,constraints){
       final wide=constraints.maxWidth>=900&&MediaQuery.textScalerOf(context).scale(1)<1.6;
       final contents=switch(_route){0=>_home(),1=>[_feature('photos','Photos')],2=>[_feature('files','Drive')],3=>[_feature('media','Media')],4=>_transfers(),_=>_settings()};
-      // Feature modules may provide a full screen widget; the shell's list is
-      // intended for bounded panels. Register full screen features separately.
-      final body=ListView(key:PageStorageKey(_route),padding:const EdgeInsets.all(16),children:[
+      final featureId=switch(_route){1=>'photos',2=>'files',3=>'media',_=>null};
+      // A peer may use Expanded/ListView. Mount it in a bounded viewport, never
+      // inside the shell's unbounded scroll view.
+      final mounted=featureId==null?null:_mountedFeature(featureId);
+      final body=mounted??ListView(key:PageStorageKey(_route),padding:const EdgeInsets.all(16),children:[
         if(controller.notice!=null)Padding(padding:const EdgeInsets.only(bottom:12),child:MarbNotice(controller.notice!)),
         if(controller.busy)const Padding(padding:EdgeInsets.only(bottom:12),child:LinearProgressIndicator(semanticsLabel:'Connecting to gateway')),
         for(final content in contents)Padding(padding:const EdgeInsets.only(bottom:16),child:content),

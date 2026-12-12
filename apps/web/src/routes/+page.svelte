@@ -2,10 +2,9 @@
   import { onMount, tick } from 'svelte';
   import { Dashboard, type DashboardState } from '$lib/shell/dashboard';
   import { navigation, routeFromHash, type RouteId } from '$lib/shell/navigation';
-  import { features, type FeatureId } from '$lib/shell/features';
+  import { features, featureState, type FeatureId } from '$lib/shell/features';
   import { BrowserSession, secureWebOrigin } from '$lib/api/identity';
   import { GatewayError } from '$lib/api/transport';
-  import { capabilityState } from '$lib/api/types';
   import { formatBytes, type StorageScope } from '$lib/api/storage';
   import '../theme.css';
 
@@ -108,7 +107,7 @@
         </section>
         <section aria-labelledby="features-title"><h2 id="features-title">Your services</h2>
           <div class="cards">{#each navigation.filter(n=>'capability' in n) as item}
-            <a class="panel tile" href={'#'+item.id}><strong>{item.label}</strong><span>{server?capabilityState(server.capabilities,'capability' in item?item.capability:''):'unavailable'}</span></a>
+            <a class="panel tile" href={'#'+item.id}><strong>{item.label}</strong><span>{server?featureState(server.capabilities,item.capability as FeatureId):'unavailable'}</span></a>
           {/each}</div>
         </section>
       {:else if route==='transfers'}
@@ -137,14 +136,15 @@
           {#if state.users.kind==='loading'}<p role="status">Loading members…</p>{:else if state.users.kind==='error'}<p role="alert">{state.users.message}</p>{:else if state.users.kind==='ready'}{#if state.users.data.length===0}<p>No members returned.</p>{/if}<ul class="jobs">{#each state.users.data as user (user.userId)}<li><div><strong>{user.displayName}</strong><small>{user.username}</small></div><span>{user.role} · {user.disabled?'Disabled':'Enabled'}</span></li>{/each}</ul>{/if}
         </section>{/if}
         {#each settings as item}
-          <section class="panel"><div class="section-title"><h2>{item.label}</h2><span class="status">{server?capabilityState(server.capabilities,item.id):'unavailable'}</span></div><p>{item.description}</p>
-            {#if features[item.id] && context && server && ['available','degraded'].includes(capabilityState(server.capabilities,item.id))}
-              {#key context}<svelte:component this={features[item.id]} {context}/>{/key}
+          {@const component=features[item.id]}
+          <section class="panel"><div class="section-title"><h2>{item.label}</h2><span class="status">{server?featureState(server.capabilities,item.id):'unavailable'}</span></div><p>{item.description}</p>
+            {#if component && context && server && ['available','degraded'].includes(capabilityState(server.capabilities,item.id))}
+              {#key context}<svelte:component this={component} {context}/>{/key}
             {:else}<p class="muted">This experience is not connected. No changes can be made here.</p>{/if}
           </section>
         {/each}
       {:else if featureId}
-        {#if feature && context && server && ['available','degraded'].includes(capabilityState(server.capabilities,featureId))}
+        {#if feature && context && server && ['available','degraded'].includes(featureState(server.capabilities,featureId))}
           {#key context}<svelte:component this={feature} {context}/>{/key}
         {:else}<section class="panel"><h2>{heading} is not available in this client yet</h2><p>Gateway capability: {server?capabilityState(server.capabilities,featureId):'unavailable'}. A verified session and registered feature interface are required.</p><button onclick={()=>refresh()} disabled={offline}>Check availability</button></section>{/if}
       {/if}

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from compose_features import compose
 
 APP = pathlib.Path(__file__).resolve().parents[1]
 SDK = "3.38.5"
@@ -17,6 +18,7 @@ def main():
     version = json.loads(subprocess.check_output(["flutter", "--version", "--machine"], text=True, timeout=120))
     if version.get("frameworkVersion") != SDK:
         raise SystemExit(f"Expected Flutter {SDK}; got {version.get('frameworkVersion')}")
+    compose(APP)
     with tempfile.TemporaryDirectory(prefix="marb-runner-") as directory:
         temp = pathlib.Path(directory) / "marb_app"
         subprocess.run(["flutter","create","--no-pub","--platforms=android,ios","--org=dev.marb","--project-name=marb_app",str(temp)],check=True,timeout=300)
