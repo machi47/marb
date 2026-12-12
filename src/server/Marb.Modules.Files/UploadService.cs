@@ -1,0 +1,307 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Marb.Contracts;
+
+namespace Marb.Modules.Files;
+
+public sealed record BeginUpload(string? folder,string name,long SizeBytes,string sha256);
+public sealed record UploadStatus(Guid id,long sizeBytes,long receivedBytes,int chunkBytes,string state,FileEntry? file);
+internal sealed record UploadRecord(Guid Id,OwnerScope Scope,string Key,string ParentPath,string ParentId,string Name,long Size,
+    string Sha256,long Received,string Phase,Guid? OriginalReservation,Guid? TemporaryReservation,
+    DateTimeOffset? Expires,string? StageId,string? StageTag,Guid? CatalogId,FileEntry? Result);
+
+/// <summary>Resumable append-only gateway upload. No overwrite. All state transitions
+/// persist before an irreversible provider effect; a lost response is reconciled on retry.</summary>
+public sealed class UploadService(FilesConfiguration config,FileJournal journal,FilesAccess access,NextcloudDav dav,
+    IQuotaReservations quotas,IAssetCatalog catalog)
+{
+    private static readonly TimeSpan Lifetime=TimeSpan.FromHours(24);
+    private static readonly SemaphoreSlim FinishSlots=new(4);
+    private string Metadata(DriveContext c,Guid id)=>journal.UploadPath(c.Scope,id,".json");
+    private string Bytes(DriveContext c,Guid id)=>journal.UploadPath(c.Scope,id,".data");
+    private static UploadStatus View(UploadRecord r)=>new(r.Id,r.Size,r.Received,FilesConfiguration.ChunkBytes,r.Phase,r.Result);
+    private static string Target(UploadRecord r)=>DrivePath.Child(r.ParentPath,r.Name);
+    private async Task<UploadRecord> LoadAsync(DriveContext c,Guid id,CancellationToken ct)
+    {
+        var r=await FileJournal.ReadAsync<UploadRecord>(Metadata(c,id),ct);
+        if(r is null||r.Scope!=c.Scope||r.Id!=id)throw new MarbException(404,"files_upload_not_found","Upload not found.");
+        if(r.Received<0||r.Received>r.Size||r.Size<0||r.Size>FilesConfiguration.HardMaximumBytes)
+            throw new MarbException(503,"files_journal_invalid","Upload state needs repair.");
+        return r;
+    }
+    private Task SaveAsync(DriveContext c,UploadRecord r,CancellationToken ct)=>FileJournal.WriteAsync(Metadata(c,r.Id),r,ct);
+    private async Task<DavItem> ParentAsync(DriveContext c,UploadRecord r,CancellationToken ct)
+    {
+        var parent=await dav.StatAsync(c.Account,r.ParentPath,ct);
+        if(!parent.Directory||parent.ProviderId!=r.ParentId)
+            throw new MarbException(409,"files_parent_changed","Destination folder changed.");
+        await access.RequireAsync(c,"files.create",parent,ct);
+        return parent;
+    }
+    private static void CheckReceiving(UploadRecord r)
+    {
+        if(r.Phase!="receiving")throw new MarbException(409,"files_upload_state","Upload is not accepting bytes.");
+        if(r.Expires is null||r.Expires<=DateTimeOffset.UtcNow)
+            throw new MarbException(409,"files_upload_expired","Upload reservation expired. Cancel it and start again.");
+    }
+    private static string Hash(string? value)
+    {
+        if(value is null||value.Length!=64||!value.All(Uri.IsHexDigit))
+            throw new MarbException(400,"files_hash_required","A SHA-256 hexadecimal checksum is required.");
+        return value.ToLowerInvariant();
+    }
+    private static async Task<string> ReadHashAsync(Stream stream,long expected,CancellationToken ct)
+    {
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer=new byte[128*1024];
+        long total=0;
+        while(true)
+        {
+            int n=await stream.ReadAsync(buffer,ct);
+            if(n==0)break;
+            total=checked(total+n);
+            if(total>expected)throw new MarbException(409,"files_length_mismatch","File length differs from the upload.");
+            hash.AppendData(buffer,0,n);
+        }
+        if(total!=expected)throw new MarbException(409,"files_length_mismatch","File length differs from the upload.");
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    public async Task<UploadStatus> BeginAsync(BeginUpload request,string key,CancellationToken ct)
+    {
+        var c=await access.GetAsync("files.create",ct);
+        if(request.SizeBytes<0||request.SizeBytes>config.MaximumBytes)
+            throw new MarbException(413,"files_too_large","Upload exceeds the configured limit.");
+        var name=DrivePath.Name(request.name);
+        var hash=Hash(request.sha256);
+        var keyHash=FileJournal.Key(c.Scope,key);
+        var id=FileJournal.UploadId(keyHash);
+        await using var lease=await journal.LockAsync(c.Scope,ct);
+        var parent=await access.ResolveAsync(c,request.folder,"files.create",true,ct);
+        if(!parent.Directory)throw new MarbException(409,"files_not_directory","Expected a folder.");
+        var old=await FileJournal.ReadAsync<UploadRecord>(Metadata(c,id),ct);
+        if(old is not null && (old.Key!=keyHash||old.Scope!=c.Scope||old.ParentId!=parent.ProviderId||
+            old.Name!=name||old.Size!=request.SizeBytes||old.Sha256!=hash))
+            throw new MarbException(409,"files_idempotency_conflict","Idempotency key was used for a different upload.");
+        if(old is not null && old.Phase!="starting")return View(old);
+        await access.EnsureFreeNameAsync(c,parent.Path,name,ct);
+        var r=old??new UploadRecord(id,c.Scope,keyHash,parent.Path,parent.ProviderId,name,request.SizeBytes,hash,0,
+            "starting",null,null,null,null,null,null,null);
+        await SaveAsync(c,r,ct);
+        // A one-byte reservation for an empty file is conservative; actual committed bytes are zero.
+        long reserve=Math.Max(1,r.Size);
+        var original=await quotas.ReserveAsync(new ReservationRequest(c.Scope,reserve,StorageClass.Original,
+            "files-original-"+keyHash,Lifetime),ct);
+        if(original.Scope!=c.Scope||original.State!=ReservationState.Pending||original.Bytes<reserve)
+            throw new MarbException(409,"files_reservation_invalid","Original storage reservation is not pending.");
+        r=r with{OriginalReservation=original.Id,Expires=original.ExpiresAt};
+        await SaveAsync(c,r,ct);
+        var temporary=await quotas.ReserveAsync(new ReservationRequest(c.Scope,reserve,StorageClass.Temporary,
+            "files-temp-"+keyHash,Lifetime),ct);
+        if(temporary.Scope!=c.Scope||temporary.State!=ReservationState.Pending||temporary.Bytes<reserve)
+            throw new MarbException(409,"files_reservation_invalid","Temporary storage reservation is not pending.");
+        r=r with{TemporaryReservation=temporary.Id,Expires=original.ExpiresAt<temporary.ExpiresAt?original.ExpiresAt:temporary.ExpiresAt};
+        await SaveAsync(c,r,ct);
+        await using(var stream=FileJournal.OpenBytes(Bytes(c,id),FileMode.OpenOrCreate,FileAccess.ReadWrite))
+        {
+            if(stream.Length!=0)throw new MarbException(503,"files_journal_invalid","Unexpected upload bytes.");
+        }
+        r=r with{Phase="receiving"};
+        await SaveAsync(c,r,ct);
+        return View(r);
+    }
+
+    public async Task<UploadStatus> GetAsync(Guid id,CancellationToken ct)
+    {
+        var c=await access.GetAsync("files.create",ct);
+        await using var lease=await journal.LockAsync(c.Scope,ct);
+        var r=await LoadAsync(c,id,ct);
+        await ParentAsync(c,r,ct);
+        return View(r);
+    }
+
+    public async Task<UploadStatus> AppendAsync(Guid id,long offset,long length,Stream source,CancellationToken ct)
+    {
+        if(offset<0||length<1||length>FilesConfiguration.ChunkBytes)
+            throw new MarbException(413,"files_chunk_limit","Invalid chunk size or offset.");
+        var c=await access.GetAsync("files.create",ct);
+        await using var lease=await journal.LockAsync(c.Scope,ct);
+        var r=await LoadAsync(c,id,ct);
+        await ParentAsync(c,r,ct);
+        CheckReceiving(r);
+        if(offset>r.Received||length>r.Size-offset||offset<r.Received&&length>r.Received-offset)
+            throw new MarbException(409,"files_offset_conflict","Chunk offset conflicts with durable upload state.");
+        // Read exactly one bounded chunk before touching the durable file.
+        var chunk=new byte[(int)length];
+        if(await source.ReadAtLeastAsync(chunk,chunk.Length,false,ct)!=chunk.Length||await source.ReadAsync(new byte[1],ct)!=0)
+            throw new MarbException(400,"files_chunk_length","Chunk length does not match Content-Length.");
+        await using var stream=FileJournal.OpenBytes(Bytes(c,id),FileMode.Open,FileAccess.ReadWrite);
+        if(stream.Length<r.Received)throw new MarbException(503,"files_journal_invalid","Upload spool is incomplete.");
+        if(stream.Length>r.Received){stream.SetLength(r.Received);stream.Flush(true);}
+        stream.Position=offset;
+        if(offset<r.Received)
+        {
+            var existing=new byte[chunk.Length];
+            if(await stream.ReadAtLeastAsync(existing,existing.Length,false,ct)!=existing.Length||
+                !CryptographicOperations.FixedTimeEquals(existing,chunk))
+                throw new MarbException(409,"files_chunk_conflict","Retried bytes differ from the saved chunk.");
+            return View(r);
+        }
+        await stream.WriteAsync(chunk,ct);
+        await stream.FlushAsync(ct);
+        stream.Flush(true);
+        r=r with{Received=r.Received+length};
+        await SaveAsync(c,r,ct);
+        return View(r);
+    }
+
+    private async Task<DavItem?> FindTargetAsync(DriveContext c,UploadRecord r,CancellationToken ct)
+    {
+        try{return await dav.StatAsync(c.Account,Target(r),ct);}
+        catch(MarbException e) when(e.Status==404){return null;}
+    }
+    private static void VerifyHash(string observed,string expected)
+    {
+        if(!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(observed),Convert.FromHexString(expected)))
+            throw new MarbException(409,"files_checksum_mismatch","Uploaded file checksum does not match.");
+    }
+    public async Task<UploadStatus> FinishAsync(Guid id,CancellationToken ct)
+    {
+        var c=await access.GetAsync("files.create",ct);
+        if(!await FinishSlots.WaitAsync(TimeSpan.FromSeconds(2),ct))
+            throw new MarbException(429,"files_transfer_busy","File transfer capacity is busy.");
+        try
+        {
+            await using var lease=await journal.LockAsync(c.Scope,ct);
+            var r=await LoadAsync(c,id,ct);
+            await ParentAsync(c,r,ct);
+            if(r.Phase=="complete")return View(r);
+            if(r.Phase is "cancelled" or "starting" or "cancelling")
+                throw new MarbException(409,"files_upload_state","Upload cannot be finalized.");
+            if(r.Received!=r.Size||r.OriginalReservation is null||r.TemporaryReservation is null)
+                throw new MarbException(409,"files_upload_incomplete","Upload is incomplete.");
+            if(r.Phase=="receiving")
+            {
+                CheckReceiving(r);
+                if(r.Expires<DateTimeOffset.UtcNow.AddMinutes(10))
+                    throw new MarbException(409,"files_upload_expiring","Upload is too close to reservation expiry.");
+                await access.EnsureFreeNameAsync(c,r.ParentPath,r.Name,ct);
+                await using var stream=FileJournal.OpenBytes(Bytes(c,id),FileMode.Open,FileAccess.Read);
+                VerifyHash(await ReadHashAsync(stream,r.Size,ct),r.Sha256);
+                await dav.EnsureStageAsync(c.Account,ct);
+                var stage=await dav.StatStageAsync(c.Account,id,ct);
+                if(stage is null)
+                {
+                    stream.Position=0;
+                    await dav.PutStageAsync(c.Account,id,stream,r.Size,ct);
+                    stage=await dav.StatStageAsync(c.Account,id,ct)??throw new MarbException(503,"files_stage_missing","Provider staging file is missing.");
+                }
+                if(stage.Size!=r.Size)throw new MarbException(409,"files_length_mismatch","Provider staging size differs.");
+                var tag=FilesAccess.StrongTag(stage.ETag);
+                using(var response=await dav.ReadStageAsync(c.Account,id,tag,ct))
+                await using(var read=await response.Content.ReadAsStreamAsync(ct))
+                    VerifyHash(await ReadHashAsync(read,r.Size,ct),r.Sha256);
+                r=r with{Phase="staged",StageId=stage.ProviderId,StageTag=stage.ETag};
+                await SaveAsync(c,r,ct);
+            }
+            if(r.Phase=="staged")
+            {
+                // Commit the verified staged bytes before making them visible. A later
+                // MOVE failure retains the charged staged object for retry/reconciliation.
+                await access.EnsureFreeNameAsync(c,r.ParentPath,r.Name,ct);
+                r=r with{Phase="charging"};
+                await SaveAsync(c,r,ct);
+            }
+            if(r.Phase=="charging")
+            {
+                var charge=await quotas.CommitAsync(c.Scope,r.OriginalReservation!.Value,r.Size,ct);
+                if(charge.State!=ReservationState.Committed||charge.Scope!=c.Scope)
+                    throw new MarbException(503,"files_reservation_invalid","Original storage accounting needs reconciliation.");
+                r=r with{Phase="charged"};
+                await SaveAsync(c,r,ct);
+            }
+            if(r.Phase=="charged")
+            {
+                var target=await FindTargetAsync(c,r,ct);
+                if(target is null)
+                {
+                    await access.EnsureFreeNameAsync(c,r.ParentPath,r.Name,ct);
+                    var stage=await dav.StatStageAsync(c.Account,id,ct);
+                    if(stage is null||stage.ProviderId!=r.StageId||stage.ETag!=r.StageTag)
+                        throw new MarbException(503,"files_stage_changed","Provider staging state needs reconciliation.");
+                    await dav.PublishStageAsync(c.Account,id,Target(r),FilesAccess.StrongTag(r.StageTag),ct);
+                    target=await FindTargetAsync(c,r,ct);
+                }
+                // On lost MOVE response, never trust existence alone. Require the
+                // same provider file identity and no remaining staging object.
+                if(target is null||target.ProviderId!=r.StageId||target.Size!=r.Size||
+                    await dav.StatStageAsync(c.Account,id,ct) is not null)
+                    throw new MarbException(409,"files_publish_conflict","Publication conflicts with existing data.");
+                using(var response=await dav.OpenReadAsync(c.Account,target.Path,null,FilesAccess.StrongTag(target.ETag),ct))
+                await using(var read=await response.Content.ReadAsStreamAsync(ct))
+                    VerifyHash(await ReadHashAsync(read,r.Size,ct),r.Sha256);
+                r=r with{Phase="published",Result=access.Entry(c,target)};
+                await SaveAsync(c,r,ct);
+            }
+            if(r.Phase=="published")
+            {
+                var target=await FindTargetAsync(c,r,ct);
+                if(target is null||target.ProviderId!=r.StageId||target.Size!=r.Size)
+                    throw new MarbException(503,"files_publish_changed","Published file needs reconciliation.");
+                var asset=await catalog.RegisterAsync(new AssetRegistration(c.Scope,"file","nextcloud",target.ProviderId,
+                    r.Size,"available",r.Sha256),ct);
+                r=r with{Phase="catalogued",CatalogId=asset.Id,Result=access.Entry(c,target)};
+                await SaveAsync(c,r,ct);
+            }
+            if(r.Phase=="catalogued")
+            {
+                FileJournal.DeleteBytes(Bytes(c,id));
+                var released=await quotas.ReleaseAsync(c.Scope,r.TemporaryReservation!.Value,ct);
+                if(released.State is not (ReservationState.Released or ReservationState.Expired))
+                    throw new MarbException(503,"files_reservation_invalid","Temporary storage accounting needs reconciliation.");
+                r=r with{Phase="complete"};
+                await SaveAsync(c,r,ct);
+            }
+            if(r.Phase!="complete")throw new MarbException(503,"files_upload_state","Upload needs reconciliation.");
+            return View(r);
+        }
+        finally{FinishSlots.Release();}
+    }
+
+    public async Task<UploadStatus> CancelAsync(Guid id,CancellationToken ct)
+    {
+        var c=await access.GetAsync("files.create",ct);
+        await using var lease=await journal.LockAsync(c.Scope,ct);
+        var r=await LoadAsync(c,id,ct);
+        await ParentAsync(c,r,ct);
+        if(r.Phase=="cancelled")return View(r);
+        // Charging is deliberately irreversible until the shared compensation contract exists.
+        if(r.Phase is not ("starting" or "receiving" or "staged" or "cancelling"))
+            throw new MarbException(409,"files_reconcile_required","Upload may already be charged or published; retry finalization.");
+        r=r with{Phase="cancelling"};
+        await SaveAsync(c,r,ct);
+        var stage=await dav.StatStageAsync(c.Account,id,ct);
+        if(stage is not null)
+        {
+            // Nextcloud DELETE may retain the stage in trash. Do not pretend it
+            // freed storage or release the original reservation without a verified purge seam.
+            throw new MarbException(409,"files_stage_reconcile_required","Provider staging cleanup requires reconciliation.");
+        }
+        FileJournal.DeleteBytes(Bytes(c,id));
+        if(r.OriginalReservation is Guid original)
+        {
+            var result=await quotas.ReleaseAsync(c.Scope,original,ct);
+            if(result.State is not (ReservationState.Released or ReservationState.Expired))
+                throw new MarbException(503,"files_reservation_invalid","Original reservation needs reconciliation.");
+        }
+        if(r.TemporaryReservation is Guid temporary)
+        {
+            var result=await quotas.ReleaseAsync(c.Scope,temporary,ct);
+            if(result.State is not (ReservationState.Released or ReservationState.Expired))
+                throw new MarbException(503,"files_reservation_invalid","Temporary reservation needs reconciliation.");
+        }
+        r=r with{Phase="cancelled"};
+        await SaveAsync(c,r,ct);
+        return View(r);
+    }
+}
