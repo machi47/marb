@@ -2,6 +2,7 @@
 import os
 import re
 import secrets
+import socket
 import subprocess
 import time
 
@@ -22,6 +23,7 @@ class PostgresFixture:
         self.container = None
         self.connection = None
         self.image_id = None
+        self.port = None
 
     def docker(self, *args, timeout=45, env=None):
         # Do not expose stderr containing CLI configuration or credentials.
@@ -33,18 +35,24 @@ class PostgresFixture:
 
     def __enter__(self):
         try:
+            # Reserve a loopback port before launch, then publish the explicit port.
+            # Docker dynamic publish may reallocate on stop/start. The brief bind race
+            # is safe: docker run fails if another process takes the port.
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                self.port = sock.getsockname()[1]
             self.container = self.docker("run", "--detach", "--name", self.name,
                 "--label", "org.marb.ci=" + self.name, "--platform", "linux/amd64",
-                "--publish", "127.0.0.1::5432", "--env", "POSTGRES_PASSWORD",
+                "--publish", f"127.0.0.1:{self.port}:5432", "--env", "POSTGRES_PASSWORD",
                 "--env", "POSTGRES_USER=marb_ci", "--env", "POSTGRES_DB=" + self.database,
                 self.image, timeout=180, env={**os.environ, "POSTGRES_PASSWORD": self.password})
             if not re.fullmatch(r"[0-9a-f]{64}", self.container):
                 raise ValueError("Unexpected container ID")
             self.image_id = self.docker("inspect", "--format", "{{.Image}}", self.container)
             address = self.docker("port", self.container, "5432/tcp")
-            if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", address):
-                raise ValueError("Unexpected non-loopback PostgreSQL binding")
-            port = address.rsplit(":", 1)[1]
+            if address != f"127.0.0.1:{self.port}":
+                raise ValueError("Unexpected PostgreSQL host binding")
+            port = self.port
             self.connection = (f"Host=127.0.0.1;Port={port};Database={self.database};"
                                f"Username=marb_ci;Password={self.password};Timeout=3;Command Timeout=10")
             self.wait()
@@ -70,6 +78,8 @@ class PostgresFixture:
     def start(self):
         self.docker("start", self.container)
         self.wait()
+        if self.docker("port", self.container, "5432/tcp") != f"127.0.0.1:{self.port}":
+            raise RuntimeError("Fixture port changed after restart; recovery test invalid")
 
     def cleanup(self):
         # In case docker run timed out, recover only the container carrying our unique label.

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "baseSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+  "heads": [
+    {
+      "branch": "lane/01-core",
+      "sha": "6f7541ddb64dec6e5edf022e085bf6384ef88b5d",
+      "pr": 6
+    }
+  ],
+  "purpose": "Independent review of current core snapshot without merging draft PR. This exact candidate is not a release."
+}

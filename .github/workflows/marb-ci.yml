@@ -98,3 +98,22 @@ jobs:
           path: ${{ runner.temp }}/marb-android
           if-no-files-found: error
           retention-days: 14
+  postgres-fixture:
+    if: github.ref == 'refs/heads/lane/12-integration' || github.head_ref == 'lane/12-integration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Qualify disposable DB fixture restart independently of gateway
+        env:
+          MARB_CI_EPHEMERAL_DB: '1'
+        run: python build/postgres_fixture_check.py --output "${{ runner.temp }}/marb-postgres-fixture"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: postgres-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-postgres-fixture
+          if-no-files-found: warn
+          retention-days: 14
