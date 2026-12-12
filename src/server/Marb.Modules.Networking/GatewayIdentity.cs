@@ -9,6 +9,7 @@ public sealed class GatewayIdentity
     public Guid ServerId { get; }
     public Uri Origin { get; }
     public string Fingerprint { get; }
+    public DateTimeOffset ValidUntil { get; }
 
     // Certificate must be the leaf actually presented by the selected ingress.
     // Do not load an arbitrary certificate supplied by a client.
@@ -20,6 +21,7 @@ public sealed class GatewayIdentity
         var now = clock.GetUtcNow().UtcDateTime;
         if (certificate.NotBefore.ToUniversalTime() > now || certificate.NotAfter.ToUniversalTime() <= now)
             throw new ArgumentException("Ingress certificate is not currently valid.");
+        ValidUntil = new DateTimeOffset(certificate.NotAfter.ToUniversalTime());
         Fingerprint = Convert.ToHexString(SHA256.HashData(certificate.RawData)).ToLowerInvariant();
     }
 

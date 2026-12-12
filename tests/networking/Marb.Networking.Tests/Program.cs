@@ -100,11 +100,13 @@ Fails(() => store.Create(owner, "limit-over"), "pairing_capacity");
 const string status = """
 {"Version":"1.106.4-tabcdef","BackendState":"Running","Self":{"DNSName":"example.test-tailnet.ts.net."},
 "CurrentTailnet":{"MagicDNSEnabled":true},"CertDomains":["example.test-tailnet.ts.net"],"Health":[],
-"Peer":{"direct":{"Active":true,"CurAddr":"192.0.2.1:1","Relay":"test"},"derp":{"Active":true,"Relay":"test"},
+"Peer":{"direct":{"Active":true,"CurAddr":"192.0.2.1:1","Relay":"test","TailscaleIPs":["100.64.0.10"]},"derp":{"Active":true,"Relay":"test"},
 "peerrelay":{"Active":true,"PeerRelay":"test","Relay":"test"},"idle":{"Active":false,"CurAddr":"192.0.2.2:1"}}}
 """;
 var summary = TailscaleStatus.Parse(status);
 Check(summary.State == TailnetState.Running && summary.MagicDnsEnabled && summary.HttpsAvailable, "daemon status");
+Check(TailscaleStatus.Parse(status, IPAddress.Parse("100.64.0.10")).ObservedPeerPath == PeerPath.Direct, "actual transport peer");
+Check(TailscaleStatus.Parse(status, IPAddress.Loopback).ObservedPeerPath == PeerPath.Unknown, "no assumed proxy peer");
 Check(summary.DirectPeers == 1 && summary.DerpPeers == 1 && summary.PeerRelayPeers == 1 && summary.UnknownPeers == 1, "path classification");
 Check(TailscaleStatus.Parse(status.Replace("1.106.4", "1.106.5")).State == TailnetState.UnsupportedVersion, "schema version");
 Check(TailscaleStatus.Parse(status.Replace("\"Health\":[]", "\"Health\":[\"synthetic\"]")).State == TailnetState.Degraded, "degraded");

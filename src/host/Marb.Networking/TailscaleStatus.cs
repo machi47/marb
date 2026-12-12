@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Marb.Modules.Networking;
 
 namespace Marb.Networking;
 
@@ -11,6 +12,7 @@ public enum PeerPath { Unknown, Direct, DerpRelay, PeerRelay }
 public sealed record TailnetSummary(TailnetState State, string? MagicDnsName, bool MagicDnsEnabled,
     bool HttpsAvailable, int DirectPeers, int DerpPeers, int PeerRelayPeers, int UnknownPeers)
 {
+    public PeerPath ObservedPeerPath { get; init; }
     public override string ToString() => $"TailnetSummary {State}"; // no local DNS names in diagnostics logs
 }
 
@@ -27,7 +29,7 @@ public static class TailscaleStatus
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) ? v : default;
     public static TailnetSummary Empty(TailnetState state) => new(state, null, false, false, 0, 0, 0, 0);
 
-    public static TailnetSummary Parse(string text)
+    public static TailnetSummary Parse(string text, IPAddress? transportPeer = null)
     {
         if (text.Length > MaxOutputChars) return Empty(TailnetState.Unavailable);
         try
@@ -57,19 +59,29 @@ public static class TailscaleStatus
             var cert = dns is not null && domains.ValueKind == JsonValueKind.Array &&
                 domains.EnumerateArray().Any(d => d.ValueKind == JsonValueKind.String &&
                     string.Equals(d.GetString(), dns, StringComparison.OrdinalIgnoreCase));
-            int direct = 0, derp = 0, peerRelay = 0, unknown = 0;
+            int direct = 0, derp = 0, peerRelay = 0, unknown = 0, matchedPeers = 0;
+            var observed = PeerPath.Unknown;
+            if (transportPeer?.IsIPv4MappedToIPv6 == true) transportPeer = transportPeer.MapToIPv4();
             var peers = Property(e, "Peer");
             if (peers.ValueKind == JsonValueKind.Object)
                 foreach (var p in peers.EnumerateObject())
-                    switch (Classify(p.Value))
+                {
+                    var path = Classify(p.Value);
+                    var addresses = Property(p.Value, "TailscaleIPs");
+                    if (transportPeer is not null && addresses.ValueKind == JsonValueKind.Array &&
+                        addresses.EnumerateArray().Any(a => a.ValueKind == JsonValueKind.String &&
+                            IPAddress.TryParse(a.GetString(), out var ip) && ip.Equals(transportPeer)))
+                    { matchedPeers++; observed = path; }
+                    switch (path)
                     {
                         case PeerPath.Direct: direct++; break;
                         case PeerPath.DerpRelay: derp++; break;
                         case PeerPath.PeerRelay: peerRelay++; break;
                         default: unknown++; break;
                     }
+                }
             return new(state, dns, Flag(Property(e, "CurrentTailnet"), "MagicDNSEnabled"),
-                cert, direct, derp, peerRelay, unknown);
+                cert, direct, derp, peerRelay, unknown) { ObservedPeerPath = matchedPeers == 1 ? observed : PeerPath.Unknown };
         }
         catch (JsonException) { return Empty(TailnetState.Unavailable); }
     }
@@ -87,7 +99,7 @@ public static class TailscaleStatus
 
 // Read-only official CLI. Executable path is trusted host configuration, not remote input.
 // Never run auth/login/up, shell commands, arbitrary arguments, or log raw status JSON/stderr.
-public sealed class TailscaleProbe
+public sealed class TailscaleProbe : INetworkPathProbe
 {
     private readonly string? executable;
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -97,7 +109,18 @@ public sealed class TailscaleProbe
             throw new ArgumentException("Configure an absolute official CLI path.");
         executable = executablePath;
     }
-    public async Task<TailnetSummary> ReadAsync(CancellationToken cancellation = default)
+    public Task<TailnetSummary> ReadAsync(CancellationToken cancellation = default) => ReadAsync(null, cancellation);
+
+    public async ValueTask<NetworkPathSnapshot> InspectAsync(IPAddress? transportPeer, CancellationToken cancellation)
+    {
+        var summary = await ReadAsync(transportPeer, cancellation);
+        var path = summary.ObservedPeerPath switch
+        {
+            PeerPath.Direct => "direct", PeerPath.DerpRelay => "derp_relay", PeerPath.PeerRelay => "peer_relay", _ => "unknown"
+        };
+        return new(path, summary.State.ToString().ToLowerInvariant(), DateTimeOffset.UtcNow);
+    }
+    private async Task<TailnetSummary> ReadAsync(IPAddress? transportPeer, CancellationToken cancellation)
     {
         if (executable is null) return TailscaleStatus.Empty(TailnetState.Disabled);
         if (!await gate.WaitAsync(0, cancellation)) return TailscaleStatus.Empty(TailnetState.Unavailable);
@@ -119,7 +142,7 @@ public sealed class TailscaleProbe
             var stderr = ReadBounded(process.StandardError, 16_384, deadline.Token);
             var exited = process.WaitForExitAsync(deadline.Token);
             await Task.WhenAll(stdout, stderr, exited).WaitAsync(deadline.Token);
-            return process.ExitCode == 0 ? TailscaleStatus.Parse(await stdout) :
+            return process.ExitCode == 0 ? TailscaleStatus.Parse(await stdout, transportPeer) :
                 TailscaleStatus.Empty(TailnetState.Unavailable);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }

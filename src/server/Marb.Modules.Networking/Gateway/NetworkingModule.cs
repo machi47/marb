@@ -4,6 +4,7 @@ using Marb.Contracts;
 using Marb.Core;
 using Marb.Modules.Identity;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
@@ -32,6 +33,8 @@ public sealed class NetworkingModule : IMarbModule
         services.TryAddSingleton(TimeProvider.System);
         // Host composition must register GatewayIdentity from actual ingress certificate.
         services.TryAddSingleton<PairingStore>();
+        services.TryAddSingleton<PairingRateLimiter>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IProviderHealth, NetworkingHealth>());
         services.TryAddScoped<IPairingIdentity, IdentityPairingAuthority>();
     }
     public void MapEndpoints(RouteGroupBuilder routes)
@@ -41,6 +44,9 @@ public sealed class NetworkingModule : IMarbModule
             var http = context.HttpContext;
             http.Response.Headers.CacheControl = "no-store";
             RequireHttps(http);
+            if (http.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is not null &&
+                !http.RequestServices.GetRequiredService<PairingRateLimiter>().TryAcquire(http.Connection.RemoteIpAddress))
+                throw new MarbException(429, "pairing_rate_limited", "Too many pairing attempts.");
             if (!BootstrapRequests.Wait(0)) throw new MarbException(429, "pairing_busy", "Pairing is busy.");
             try { return await next(context); }
             catch (PairingFault fault) { throw new MarbException(fault.Status, fault.Code, "Pairing request could not be completed."); }
@@ -95,12 +101,24 @@ public sealed class NetworkingModule : IMarbModule
         {
             RequireHttps(http);
             var identity = http.RequestServices.GetService<GatewayIdentity>();
-            return identity is null ? throw Unavailable() : Results.Json(new
+            return identity is null || identity.ValidUntil <= http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow() ? throw Unavailable() : Results.Json(new
             {
                 serverId = identity.ServerId,
                 origin = identity.Origin.AbsoluteUri,
                 fingerprint = identity.Fingerprint
             });
+        });
+        routes.MapGet("/network/path", async (HttpContext http) =>
+        {
+            RequireHttps(http);
+            var clock = http.RequestServices.GetRequiredService<TimeProvider>();
+            var probe = http.RequestServices.GetService<INetworkPathProbe>();
+            if (probe is null) return Results.Json(new NetworkPathSnapshot("unknown", "not_configured", clock.GetUtcNow()));
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
+            deadline.CancelAfter(TimeSpan.FromSeconds(6));
+            try { return Results.Json(await probe.InspectAsync(http.Connection.RemoteIpAddress, deadline.Token).AsTask().WaitAsync(deadline.Token)); }
+            catch (OperationCanceledException) when (!http.RequestAborted.IsCancellationRequested)
+            { return Results.Json(new NetworkPathSnapshot("unknown", "unavailable", clock.GetUtcNow())); }
         });
     }
 

@@ -75,6 +75,7 @@ public sealed class PairingStore(GatewayIdentity identity, TimeProvider clock)
     }
     private Entry Find(Guid id, DateTimeOffset now)
     {
+        if (identity.ValidUntil <= now) throw new PairingFault("ingress_certificate_expired", 503);
         Prune(now);
         return entries.TryGetValue(id, out var e) ? e : throw Invalid();
     }
@@ -94,6 +95,7 @@ public sealed class PairingStore(GatewayIdentity identity, TimeProvider clock)
         lock (gate)
         {
             var now = clock.GetUtcNow();
+            if (identity.ValidUntil <= now) throw new PairingFault("ingress_certificate_expired", 503);
             Prune(now);
             var prior = entries.Values.FirstOrDefault(e => e.Owner == owner && e.IdempotencyKey == idempotencyKey);
             if (prior is not null)
