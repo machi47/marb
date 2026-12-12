@@ -37,7 +37,25 @@ try {
     $rejected=$false
     try { Copy-MarbCheckedFile $src $dst (Get-MarbSha $src) 3 } catch { $rejected=$true }
     if (-not $rejected) { throw 'Existing file overwritten.' }
-    Write-Output 'PowerShell syntax and isolated manifest/copy fixtures passed.'
+    Import-Module (Join-Path $deployment 'Marb.Native.psm1') -Force
+    $zipPath=Join-Path $fixture 'fixture.zip'
+    $archive=[IO.Compression.ZipFile]::Open($zipPath,[IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $entry=$archive.CreateEntry('bin/test.exe')
+        $stream=$entry.Open()
+        try {$stream.Write([byte[]]@(4,5,6),0,3)} finally {$stream.Dispose()}
+    } finally {$archive.Dispose()}
+    $dest=Join-Path $fixture 'zip-output'
+    [void][IO.Directory]::CreateDirectory($dest)
+    $items=@(Expand-MarbCheckedArchive $zipPath $dest @('test.exe'))
+    if ($items.Count -ne 1 -or $items[0].length -ne 3 -or (Get-MarbSha (Join-Path $dest 'bin/test.exe')) -ne $items[0].sha256) { throw 'ZIP extraction fixture failed.' }
+    $badZip=Join-Path $fixture 'unsafe.zip'
+    $archive=[IO.Compression.ZipFile]::Open($badZip,[IO.Compression.ZipArchiveMode]::Create)
+    try { [void]$archive.CreateEntry('../escaped.exe') } finally { $archive.Dispose() }
+    $rejected=$false
+    try { [void](Expand-MarbCheckedArchive $badZip $dest @('escaped.exe')) } catch { $rejected=$true }
+    if (-not $rejected -or (Test-Path -LiteralPath (Join-Path $fixture 'escaped.exe'))) { throw 'Unsafe ZIP accepted.' }
+    Write-Output 'PowerShell syntax and isolated manifest/copy/ZIP fixtures passed.'
 } finally {
     # Only the freshly generated test fixture, not an installation or user data.
     Remove-Item -LiteralPath $fixture -Recurse -Force

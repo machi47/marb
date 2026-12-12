@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "architecture": "win-x64",
+  "artifacts": [
+    {
+      "id": "restic",
+      "version": "0.18.1",
+      "format": "zip",
+      "license": "BSD-2-Clause",
+      "source": "https://github.com/restic/restic/releases/tag/v0.18.1",
+      "artifact": "https://github.com/restic/restic/releases/download/v0.18.1/restic_0.18.1_windows_amd64.zip",
+      "sha256": "0c1a713440578cb400d2e76208feb24f1b339426b075a21f73b6b2132692515d",
+      "size": 11258200,
+      "checksumManifest": "https://github.com/restic/restic/releases/download/v0.18.1/SHA256SUMS",
+      "checksumManifestSha256": "517eafa3c5ca0b8dcfdc5bcfd870f32315949f282a376a709d68f465ce8bb8c9",
+      "signatureSha256": "8f5b50790880d1bbf0d90231a8af7c850b87ff0e5e43255906b683e4f712900d",
+      "requiredExecutables": [
+        "restic_0.18.1_windows_amd64.exe"
+      ],
+      "verification": "release-metadata-digest-confirmed; signature verification and runtime qualification pending"
+    },
+    {
+      "id": "jellyfin",
+      "version": "12.4",
+      "format": "zip",
+      "license": "GPL-2.0; bundled third-party notices apply",
+      "source": "https://github.com/jellyfin/jellyfin/releases/tag/v12.4",
+      "artifactListing": "https://ams1.mirror.jellyfin.org/main/files/server/windows/latest-stable/amd64/",
+      "sha256": null,
+      "size": null,
+      "requiredExecutables": [
+        "jellyfin.exe"
+      ],
+      "verification": "require separately approved exact Windows archive digest; no provider activation"
+    },
+    {
+      "id": "ffmpeg",
+      "version": "7.1.6",
+      "format": "zip",
+      "license": "LGPL-2.1-or-later or GPL depending on build flags; bundled notices apply",
+      "source": "https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz",
+      "sha256": null,
+      "size": null,
+      "requiredExecutables": [
+        "ffmpeg.exe",
+        "ffprobe.exe"
+      ],
+      "verification": "source release only; require separately approved Windows build archive and provenance"
+    },
+    {
+      "id": "tailscale",
+      "version": "1.106.4",
+      "format": "msi",
+      "license": "review binary distribution terms; upstream source BSD-3-Clause",
+      "source": "https://github.com/tailscale/tailscale/releases/tag/v1.106.4",
+      "artifact": "https://pkgs.tailscale.com/stable/tailscale-setup-1.106.4-amd64.msi",
+      "checksumManifest": "https://pkgs.tailscale.com/stable/tailscale-setup-1.106.4-amd64.msi.sha256",
+      "sha256": null,
+      "size": null,
+      "requiredExecutables": [],
+      "verification": "require separately authenticated published digest and exact trusted Authenticode signer certificate SHA-256; no unattended MSI execution"
+    }
+  ]
+}
