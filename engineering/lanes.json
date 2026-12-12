@@ -1,0 +1,302 @@
+{
+  "schemaVersion": 1,
+  "project": "Marb",
+  "integrationBranch": "integration/v0.1",
+  "stableBranch": "main",
+  "lanes": [
+    {
+      "id": "01",
+      "title": "Core architecture, API and database",
+      "branch": "lane/01-core",
+      "assignment": "engineering/prompts/01-core.md",
+      "handoff": "engineering/status/01-core.md",
+      "owns": [
+        "src/server/Marb.Core/",
+        "src/server/Marb.Api/",
+        "src/server/Marb.Contracts/",
+        "src/server/Marb.Persistence/",
+        "contracts/",
+        "tests/core/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "08",
+        "12"
+      ]
+    },
+    {
+      "id": "02",
+      "title": "Windows host and installer",
+      "branch": "lane/02-windows",
+      "assignment": "engineering/prompts/02-windows.md",
+      "handoff": "engineering/status/02-windows.md",
+      "owns": [
+        "src/host/Marb.Host.Windows/",
+        "src/host/Marb.Host.Shared/",
+        "deployment/windows/",
+        "tests/windows/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "03",
+        "07",
+        "09",
+        "10",
+        "12"
+      ]
+    },
+    {
+      "id": "03",
+      "title": "Linux host and service orchestration",
+      "branch": "lane/03-linux",
+      "assignment": "engineering/prompts/03-linux.md",
+      "handoff": "engineering/status/03-linux.md",
+      "owns": [
+        "src/host/Marb.Host.Linux/",
+        "deployment/linux/",
+        "deployment/services/",
+        "tests/linux/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "02",
+        "04",
+        "05",
+        "06",
+        "07",
+        "09",
+        "10",
+        "12"
+      ]
+    },
+    {
+      "id": "04",
+      "title": "Photos and camera backup",
+      "branch": "lane/04-photos",
+      "assignment": "engineering/prompts/04-photos.md",
+      "handoff": "engineering/status/04-photos.md",
+      "owns": [
+        "src/server/Marb.Modules.Photos/",
+        "apps/mobile/packages/marb_photos/",
+        "apps/web/src/lib/features/photos/",
+        "upstream/patches/immich/",
+        "tests/photos/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "03",
+        "07",
+        "08",
+        "11",
+        "12"
+      ]
+    },
+    {
+      "id": "05",
+      "title": "Files, sync and Nextcloud",
+      "branch": "lane/05-files",
+      "assignment": "engineering/prompts/05-files.md",
+      "handoff": "engineering/status/05-files.md",
+      "owns": [
+        "src/server/Marb.Modules.Files/",
+        "apps/mobile/packages/marb_files/",
+        "apps/web/src/lib/features/files/",
+        "tests/files/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "03",
+        "08",
+        "11",
+        "12"
+      ]
+    },
+    {
+      "id": "06",
+      "title": "Media, playback and imports",
+      "branch": "lane/06-media",
+      "assignment": "engineering/prompts/06-media.md",
+      "handoff": "engineering/status/06-media.md",
+      "owns": [
+        "src/server/Marb.Modules.Media/",
+        "src/server/Marb.Modules.Imports/",
+        "apps/mobile/packages/marb_media/",
+        "apps/web/src/lib/features/media/",
+        "tests/media/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "03",
+        "05",
+        "07",
+        "08",
+        "11",
+        "12"
+      ]
+    },
+    {
+      "id": "07",
+      "title": "Compression and acceleration",
+      "branch": "lane/07-compression",
+      "assignment": "engineering/prompts/07-compression.md",
+      "handoff": "engineering/status/07-compression.md",
+      "owns": [
+        "src/server/Marb.Modules.Compression/",
+        "src/server/Marb.Workers.Media/",
+        "apps/mobile/packages/marb_compression/",
+        "tests/compression/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "06",
+        "08",
+        "12"
+      ]
+    },
+    {
+      "id": "08",
+      "title": "Identity, authorization, quotas and security",
+      "branch": "lane/08-identity",
+      "assignment": "engineering/prompts/08-identity.md",
+      "handoff": "engineering/status/08-identity.md",
+      "owns": [
+        "src/server/Marb.Modules.Identity/",
+        "src/server/Marb.Modules.Authorization/",
+        "src/server/Marb.Modules.Quotas/",
+        "tests/security/",
+        "engineering/security/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "04",
+        "05",
+        "06",
+        "09",
+        "10",
+        "11",
+        "12"
+      ]
+    },
+    {
+      "id": "09",
+      "title": "Networking and onboarding",
+      "branch": "lane/09-networking",
+      "assignment": "engineering/prompts/09-networking.md",
+      "handoff": "engineering/status/09-networking.md",
+      "owns": [
+        "src/server/Marb.Modules.Networking/",
+        "src/host/Marb.Networking/",
+        "apps/mobile/packages/marb_connection/",
+        "apps/web/src/lib/features/connection/",
+        "tests/networking/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "02",
+        "03",
+        "08",
+        "11",
+        "12"
+      ]
+    },
+    {
+      "id": "10",
+      "title": "Backup, recovery and family replication",
+      "branch": "lane/10-backup",
+      "assignment": "engineering/prompts/10-backup.md",
+      "handoff": "engineering/status/10-backup.md",
+      "owns": [
+        "src/server/Marb.Modules.Backup/",
+        "src/host/Marb.Backup/",
+        "apps/mobile/packages/marb_protection/",
+        "apps/web/src/lib/features/protection/",
+        "tests/backup/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "08",
+        "09",
+        "12"
+      ]
+    },
+    {
+      "id": "11",
+      "title": "Unified mobile and web experience",
+      "branch": "lane/11-experience",
+      "assignment": "engineering/prompts/11-experience.md",
+      "handoff": "engineering/status/11-experience.md",
+      "owns": [
+        "apps/mobile/app/",
+        "apps/mobile/packages/marb_ui/",
+        "apps/mobile/packages/marb_api/",
+        "apps/web/",
+        "design/",
+        "tests/experience/"
+      ],
+      "exceptions": [
+        "apps/web/src/lib/features/photos/",
+        "apps/web/src/lib/features/files/",
+        "apps/web/src/lib/features/media/",
+        "apps/web/src/lib/features/connection/",
+        "apps/web/src/lib/features/protection/"
+      ],
+      "coordinatesWith": [
+        "01",
+        "04",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+        "10",
+        "12"
+      ]
+    },
+    {
+      "id": "12",
+      "title": "Integration, CI, qualification and release",
+      "branch": "lane/12-integration",
+      "assignment": "engineering/prompts/12-integration.md",
+      "handoff": "engineering/status/12-integration.md",
+      "owns": [
+        ".github/workflows/",
+        "build/",
+        "tests/integration/",
+        "tests/e2e/",
+        "release/",
+        "engineering/integration/"
+      ],
+      "exceptions": [],
+      "coordinatesWith": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+        "10",
+        "11"
+      ]
+    }
+  ]
+}
