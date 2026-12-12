@@ -39,7 +39,10 @@
       "mergedSha": "3fa2ac98786baea81436961702493117f99a9ae9",
       "reviewedCandidateSha": "810327c5391221707762d22dce89fd1f052cefea",
       "runId": 49003612176,
-      "status": "PASS_ISOLATED_CORE_ONLY"
+      "status": "PASS_ISOLATED_CORE_ONLY",
+      "integratedTree": "6437e2f10b4fff654605e8ccecf86fa2641a1f04",
+      "integratedRunId": 49003902037,
+      "integratedRunStatus": "SUCCESS_DEVELOPMENT_ONLY"
     }
   ],
   "qualification": "BLOCKED",
@@ -179,6 +182,15 @@
       }
     ],
     "purpose": "Full cross-lane diagnostic assembly after isolated core acceptance; never a release or automatic merge authorization.",
-    "status": "NOT_RUN"
+    "status": "PARTIAL_FAIL",
+    "harnessSha": "4a693c12d8083bf345240b11702e93db66189f03",
+    "candidateSha": "1bad8dc848c1b66cf139073a5ac6dac06e230789",
+    "candidateTree": "1e2bfe6d83553660f734b1e0ea97d5cc6900dce1",
+    "runId": 49004017210,
+    "observations": [
+      "Preflight completed successfully (candidate ownership verified; preflight multi-lane PR-ref assertion not applicable)",
+      "Web FAIL: missing committed package-lock.json, artifact 16629227434",
+      "Other five jobs not completed at observation; no test claim"
+    ]
   }
 }
