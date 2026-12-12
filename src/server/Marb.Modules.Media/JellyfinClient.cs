@@ -28,7 +28,8 @@ internal sealed class JellyfinClient(IHttpClientFactory clients, IOptionsMonitor
         if (!config.Enabled || config.Origin is null ||
             !config.Accounts.TryGetValue(principal.UserId.ToString("D"), out var account) ||
             account.HouseholdId != principal.HouseholdId || account.UserId == Guid.Empty ||
-            account.Token.Length is < 16 or > 256 || !account.Token.All(char.IsAsciiLetterOrDigit))
+            account.Token.Length is < 16 or > 256 || !account.Token.All(char.IsAsciiLetterOrDigit) ||
+            config.Accounts.Values.Count(x => x.UserId == account.UserId || x.Token == account.Token) != 1)
             throw new MarbException(503, "media_account_unavailable", "No scoped media account is provisioned.");
         await VerifyVersionAsync(ct);
         var user = await JsonAsync<JUser>("Users/Me", account, ct);

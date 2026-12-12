@@ -17,10 +17,15 @@ public sealed class ImportOptions
     public bool Enabled { get; set; }
     public string Root { get; set; } = "";
     public bool AllowHttp { get; set; }
+    // Operator supplies the pinned host-managed ffprobe binary; no PATH lookup.
+    public string FfprobePath { get; set; } = "";
+    public string FfprobeSha256 { get; set; } = "";
     public long MaxBytes { get; set; } = 8L * 1024 * 1024 * 1024;
     public int TimeoutMinutes { get; set; } = 30;
     public bool Ready => Enabled && Path.IsPathFullyQualified(Root) &&
-        Directory.Exists(Root) && MaxBytes >= 16 && TimeoutMinutes is >= 1 and <= 60;
+        Directory.Exists(Root) && MaxBytes >= 16 && TimeoutMinutes is >= 1 and <= 60 &&
+        Path.IsPathFullyQualified(FfprobePath) && File.Exists(FfprobePath) &&
+        FfprobeSha256.Length == 64 && FfprobeSha256.All(Uri.IsHexDigit);
 }
 public sealed record ImportRequest(string Url, long MaxBytes, string Format, string Destination,
     string? ExpectedSha256, bool AuthorizedSource);
@@ -34,6 +39,7 @@ public sealed class ImportModule : IMarbModule
     {
         services.Configure<ImportOptions>(configuration.GetSection("Marb:Imports"));
         services.AddSingleton<BoundedDownload>();
+        services.AddSingleton<ImportProbe>();
         services.AddSingleton<IProviderHealth, ImportHealth>();
         services.AddHostedService<ImportWorker>();
     }
@@ -44,6 +50,8 @@ public sealed class ImportModule : IMarbModule
         group.MapPost("", SubmitAsync);
         group.MapGet("/{id:guid}", GetAsync);
         group.MapPost("/{id:guid}/cancel", CancelAsync);
+        group.MapGet("/{id:guid}/result", ResultAsync);
+        group.MapMethods("/{id:guid}/content", ["GET", "HEAD"], ContentAsync);
     }
 
     private static async Task<OwnerScope> ScopeAsync(HttpContext http, string operation)
@@ -89,6 +97,29 @@ public sealed class ImportModule : IMarbModule
         var job = await jobs.GetAsync(scope, id, http.RequestAborted);
         return job?.Type == JobType ? Results.Ok(job) : Results.NotFound();
     }
+    private static async Task<IResult> ResultAsync(HttpContext http, Guid id,
+        IJobQueue jobs, IOptions<ImportOptions> options)
+    {
+        var scope = await ScopeAsync(http, "imports.read");
+        var job = await jobs.GetAsync(scope, id, http.RequestAborted);
+        if (job?.Type != JobType || job.State != JobState.Succeeded) return Results.NotFound();
+        var output = await ImportWorker.OpenOutputAsync(options.Value, scope, id, http.RequestAborted);
+        return Results.Ok(new { bytes = output.Receipt.Bytes, sha256 = output.Receipt.Sha256,
+            kind = output.Receipt.Kind, fileName = "media" + output.Receipt.Extension,
+            downloadUrl = "/api/v1/imports/" + id.ToString("D") + "/content" });
+    }
+    private static async Task<IResult> ContentAsync(HttpContext http, Guid id,
+        IJobQueue jobs, IOptions<ImportOptions> options)
+    {
+        var scope = await ScopeAsync(http, "imports.read");
+        var job = await jobs.GetAsync(scope, id, http.RequestAborted);
+        if (job?.Type != JobType || job.State != JobState.Succeeded) return Results.NotFound();
+        var output = await ImportWorker.OpenOutputAsync(options.Value, scope, id, http.RequestAborted);
+        http.Response.Headers.CacheControl = "private, no-store";
+        http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return Results.File(output.Path, "application/octet-stream",
+            "media" + output.Receipt.Extension, enableRangeProcessing: true);
+    }
     private static async Task<IResult> CancelAsync(HttpContext http, Guid id, IJobQueue jobs)
     {
         var scope = await ScopeAsync(http, "imports.write");
@@ -103,5 +134,5 @@ public sealed class ImportHealth(IOptions<ImportOptions> options) : IProviderHea
     public ValueTask<Capability> CheckAsync(CancellationToken ct) =>
         ValueTask.FromResult(new Capability(CapabilityId, options.Value.Ready ? CapabilityState.Degraded :
             CapabilityState.Unavailable, options.Value.Ready ? "original_media_only_pending_integrated_qualification" :
-            "import_storage_not_configured", "0.1"));
+            "import_storage_or_probe_not_configured", "0.1"));
 }

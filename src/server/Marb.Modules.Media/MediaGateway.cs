@@ -104,7 +104,7 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
         var path = "Items?" + UserQuery(a) + "&parentId=" + Id(r.Library) +
             "&recursive=true&includeItemTypes=Movie,Episode,Video,Audio,MusicVideo" +
             "&locationTypes=FileSystem&fields=Overview&enableImages=false&enableUserData=true" +
-            "&sortBy=SortName,Id&sortOrder=Ascending&startIndex=" + offset + "&limit=" + limit;
+            "&sortBy=SortName,DateCreated&sortOrder=Ascending&startIndex=" + offset + "&limit=" + limit;
         var result = await jellyfin.JsonAsync<JList>(path, a, ct);
         var items = (result.Items ?? []).Take(limit).Where(x => x.Id != Guid.Empty)
             .Select(x => Map(x, r with { Item = x.Id })).ToArray();
@@ -218,7 +218,7 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
     public async Task<long> ProgressAsync(string item, ProgressRequest request, CancellationToken ct)
     {
         var r = Open<ItemRef>(references, item);
-        var (_, a) = await ValidateAsync(r, "media.read", ct);
+        var (_, a) = await ValidateAsync(r, "media.progress", ct);
         var metadata = await ItemAsync(r, a, ct);
         if (request.PositionTicks < 0 || (metadata.RunTimeTicks is long duration && request.PositionTicks > duration))
             throw Invalid("invalid_position", "Position is outside the media duration.");

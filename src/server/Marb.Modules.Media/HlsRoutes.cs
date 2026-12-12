@@ -23,7 +23,8 @@ public static partial class HlsRoutes
             uri.Fragment.Length != 0 || uri.AbsolutePath.Contains('%'))
             throw Invalid();
         var parts = uri.AbsolutePath.TrimStart('/').Split('/');
-        if (parts.Length < 3 || parts[0] is not ("Videos" or "Audio") ||
+        if (parts.Length < 3 || !(parts[0].Equals("Videos", StringComparison.OrdinalIgnoreCase) ||
+                parts[0].Equals("Audio", StringComparison.OrdinalIgnoreCase)) ||
             !Guid.TryParse(parts[1], out var id) || id != item ||
             !RoutePattern().IsMatch(string.Join('/', parts.Skip(2))))
             throw Invalid();

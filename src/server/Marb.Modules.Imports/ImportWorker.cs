@@ -9,11 +9,11 @@ using Microsoft.Extensions.Options;
 namespace Marb.Modules.Imports;
 
 public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOptions> options,
-    BoundedDownload download, ILogger<ImportWorker> log) : BackgroundService
+    BoundedDownload download, ImportProbe probe, ILogger<ImportWorker> log) : BackgroundService
 {
     private readonly Guid workerId = Guid.NewGuid();
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(90);
-    private sealed record Receipt(long Bytes, string Sha256, string Extension, string Kind);
+    internal sealed record Receipt(long Bytes, string Sha256, string Extension, string Kind);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -82,7 +82,8 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
                 var temporary = Path.Combine(stage, "payload.tmp");
                 var result = await download.DownloadAsync(uri, temporary, input.MaxBytes, input.ExpectedSha256,
                     config.AllowHttp, (n, _) => { Interlocked.Exchange(ref bytes, n); return Task.CompletedTask; }, ct);
-                receipt = new(result.Bytes, result.Sha256, result.Extension, result.Kind);
+                var kind = await probe.ValidateAsync(config, temporary, result.Bytes, result.Extension, ct);
+                receipt = new(result.Bytes, result.Sha256, result.Extension, kind);
                 File.Move(temporary, Path.Combine(stage, "media" + receipt.Extension));
                 await File.WriteAllTextAsync(Path.Combine(stage, "receipt.json"), JsonSerializer.Serialize(receipt), ct);
                 // Recheck permission and lease immediately before immutable publication.
@@ -179,6 +180,25 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new MarbException(403, "import_path_blocked", "Import storage cannot use a symbolic link.");
+    }
+    internal static async Task<(Receipt Receipt, string Path)> OpenOutputAsync(ImportOptions options,
+        OwnerScope owner, Guid job, CancellationToken ct)
+    {
+        if (!options.Ready || owner.Kind != ScopeKind.PrivateUser || job == Guid.Empty)
+            throw new MarbException(503, "imports_unavailable", "Import storage is unavailable.");
+        var root = Path.GetFullPath(options.Root);
+        for (var parent = new DirectoryInfo(root); parent is not null; parent = parent.Parent)
+            RejectLink(parent.FullName);
+        foreach (var component in new[] { owner.HouseholdId.ToString("N"), owner.ScopeId.ToString("N"), job.ToString("N") })
+        {
+            root = Path.Combine(root, component);
+            if (!Directory.Exists(root)) throw new MarbException(404, "import_output_missing", "Import output is missing.");
+            RejectLink(root);
+        }
+        // Re-hash before opening an immutable file. Operator-only directory must not
+        // permit local untrusted writers or concurrent deletion; range requests reverify.
+        var receipt = await VerifyAsync(root, options.MaxBytes, null, ct);
+        return (receipt, Path.Combine(root, "media" + receipt.Extension));
     }
     private static async Task<Receipt> VerifyAsync(string directory, long limit, string? expected, CancellationToken ct)
     {
