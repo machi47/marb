@@ -149,8 +149,7 @@ public sealed class PairingStore(GatewayIdentity identity, TimeProvider clock)
             if (!approve)
             {
                 if (e.State == PairState.Consumed) throw Invalid();
-                e.State = PairState.Rejected;
-                e.ClaimHash = null;
+                e.State = PairState.Rejected; // Claimant can observe rejection; never redeem.
                 return;
             }
             if (e.State is not (PairState.Claimed or PairState.Approved) ||

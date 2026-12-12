@@ -24,6 +24,7 @@ public interface IPairingIdentity
 
 public sealed class NetworkingModule : IMarbModule
 {
+    private static readonly SemaphoreSlim BootstrapRequests = new(64, 64);
     public string Id => "networking";
     public void RegisterServices(IServiceCollection services, IConfiguration configuration)
     {
@@ -38,8 +39,10 @@ public sealed class NetworkingModule : IMarbModule
             var http = context.HttpContext;
             http.Response.Headers.CacheControl = "no-store";
             if (!http.Request.IsHttps) throw new MarbException(400, "https_required", "HTTPS is required.");
+            if (!BootstrapRequests.Wait(0)) throw new MarbException(429, "pairing_busy", "Pairing is busy.");
             try { return await next(context); }
             catch (PairingFault fault) { throw new MarbException(fault.Status, fault.Code, "Pairing request could not be completed."); }
+            finally { BootstrapRequests.Release(); }
         });
         pairing.MapPost("/offers", async (HttpContext http) =>
         {
