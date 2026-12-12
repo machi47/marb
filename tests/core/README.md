@@ -1,0 +1,6 @@
+# Lane 01 qualification
+Run from tests/core with SDK 10.0.405:
+    dotnet run --project Marb.Core.Tests/Marb.Core.Tests.csproj
+xUnit v3 3.2.2 (Apache-2.0; https://www.nuget.org/packages/xunit.v3/3.2.2), self-hosted executable runner; nonzero exit fails CI. Use a fresh disposable PostgreSQL 18.7 DB whose name begins marb_core_test. Set MARB_CORE_TEST_CONNECTION to its connection string and MARB_CORE_TEST_DISPOSABLE=1. Do not use a household database; fixture refuses a pre-existing core schema and never drops data. Synthetic IDs/payloads only.
+Coverage source: concurrent migrations, duplicate enqueue/conflict, concurrent exclusive lease claims, restart via new pool, stale fencing, expiry/max-attempt/cancel state transitions, scoped catalog registration, optimistic conflict, keyset pagination, atomic outbox and duplicate acknowledgement, real loopback Kestrel startup, anonymous denial, synthetic authorized/denied module route, capabilities, no quota adapter honesty, generated API inventory. Test identity is only in this test assembly. It does not qualify lane 08 real auth or quota.
+Runner availability: none in authoring container; no local execution claimed. Lane 12 should create fresh DB per run, provision SDK, run from tests/core, archive actual output and link workflow SHA.

@@ -115,7 +115,8 @@ class Evidence:
         self.report["checks"].append({"name": name, "state": state, "detail": detail, **extra})
         print(f"{state}: {name}: {detail}", flush=True)
 
-    def command(self, name, args, cwd=ROOT, timeout=600, extra_env=None):
+    def command(self, name, args, cwd=None, timeout=600, extra_env=None):
+        cwd = ROOT if cwd is None else cwd
         executable = shutil.which(args[0])
         if executable is None:
             self.record(name, "FAIL", "Executable missing: " + args[0])
@@ -213,7 +214,7 @@ def xunit_count(path):
     return sum(int(x.get("passed", "0")) for x in totals)
 
 
-def run_dotnet_test(evidence, entry, env=None):
+def run_dotnet_test(evidence, entry, env=None, required_test=None):
     path = entry["path"]
     results = evidence.output / "test-results" / hashlib.sha256(path.encode()).hexdigest()[:16]
     results.mkdir(parents=True, exist_ok=True)
@@ -225,6 +226,12 @@ def run_dotnet_test(evidence, entry, env=None):
                             project.parent, 900, env):
             passed = xunit_count(xml)
             evidence.record("test-count:" + path, "PASS" if passed else "FAIL", f"{passed} passed")
+            if required_test:
+                executed = any(node.tag.split("}")[-1] == "test" and
+                               node.get("method") == required_test and node.get("result") == "Pass"
+                               for node in ET.parse(xml).getroot().iter())
+                evidence.record("required-test:" + required_test, "PASS" if executed else "FAIL",
+                                "Named database test must execute successfully, not skip")
     else:
         if evidence.command("test:" + path, ["dotnet", "test", str(project), "-c", "Release", "--no-build",
                                            "--logger", "trx", "--results-directory", str(results)],
@@ -280,6 +287,19 @@ def dotnet(evidence, paths):
                                                      "MARB_CORE_TEST_DISPOSABLE": "1"})
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                 evidence.record("postgres-fixture:" + path, "FAIL", type(exc).__name__ + ": " + str(exc))
+        elif path == "tests/security/Marb.Security.Tests/Marb.Security.Tests.csproj":
+            if platform != "linux" or os.getenv("MARB_CI_EPHEMERAL_DB") != "1":
+                run_dotnet_test(evidence, entry)
+                evidence.record("security-db-tls", "BLOCKED", "Requires disposable Linux PostgreSQL and actual TLS")
+                continue
+            try:
+                with PostgresFixture("marb_security_test") as db:
+                    evidence.record("postgres-fixture:" + path, "PASS", db.image, imageId=db.image_id)
+                    run_dotnet_test(evidence, entry, {"MARB_SECURITY_TEST_CONNECTION": db.connection,
+                                                     "MARB_SECURITY_TEST_DISPOSABLE": "1"},
+                                    required_test="RealDatabaseAndTlsGatewaySecurity")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                evidence.record("security-db-tls", "FAIL", type(exc).__name__ + ": " + str(exc))
         else:
             run_dotnet_test(evidence, entry)
     if not any(p["test"] for p in projects):
@@ -342,11 +362,14 @@ def android(evidence, paths):
 
 
 def main():
+    global ROOT
     parser = argparse.ArgumentParser()
     parser.add_argument("group", choices=("preflight", "dotnet", "web", "android"))
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--root", type=Path, default=ROOT, help="Explicit candidate worktree for trusted qualification")
     parser.add_argument("--strict", action="store_true", help="Also fail absent dependencies")
     args = parser.parse_args()
+    ROOT = args.root.resolve(strict=True)
     evidence = Evidence(args.group, args.output.resolve())
     try:
         if git("status", "--porcelain", "--untracked-files=no").strip():
