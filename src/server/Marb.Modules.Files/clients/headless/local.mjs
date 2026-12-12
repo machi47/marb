@@ -55,6 +55,7 @@ async function openRegular(path) {
   try { const after=await fd.stat({bigint:true}); if(!same(before,after))throw Error('File changed during open'); return {fd,before}; }
   catch(e){await fd.close();throw e;}
 }
+export async function openRegularForTransfer(path) { return (await openRegular(path)).fd; }
 export async function hashFile(path, signal) {
   const {fd,before}=await openRegular(path);
   try {
