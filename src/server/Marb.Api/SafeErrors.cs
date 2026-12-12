@@ -37,6 +37,6 @@ public sealed class SafeErrors(RequestDelegate next, ILogger<SafeErrors> logger)
         context.Response.StatusCode=status;
         return context.Response.WriteAsJsonAsync(new Problem("urn:marb:problem:"+code,
             status>=500?"Service error":"Request rejected",status,code,context.TraceIdentifier,detail),
-            contentType:"application/problem+json",cancellationToken:context.RequestAborted);
+            options:null,contentType:"application/problem+json",cancellationToken:context.RequestAborted);
     }
 }

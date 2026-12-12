@@ -7,12 +7,14 @@ namespace Marb.Contracts;
 public enum ScopeKind { PrivateUser, HouseholdLibrary, Granted }
 public sealed record OwnerScope(Guid HouseholdId, ScopeKind Kind, Guid ScopeId)
 {
+    [JsonIgnore]
     public bool IsValid => HouseholdId != Guid.Empty && ScopeId != Guid.Empty &&
         Enum.IsDefined(Kind) && (Kind != ScopeKind.HouseholdLibrary || ScopeId == HouseholdId);
 }
 public sealed record Principal(Guid UserId, Guid HouseholdId, Guid DeviceId,
     IReadOnlyCollection<string> Permissions, Guid SessionId)
 {
+    [JsonIgnore]
     public bool IsValid => UserId != Guid.Empty && HouseholdId != Guid.Empty &&
         DeviceId != Guid.Empty && SessionId != Guid.Empty && Permissions is not null;
 }

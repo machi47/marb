@@ -6,6 +6,7 @@ public interface ICurrentPrincipal
     ValueTask<Principal?> GetAsync(CancellationToken cancellationToken);
 }
 /// Resource checks must enforce current grants, household and operation; deny missing mappings.
+/// A null resourceId requires authority over the whole scope, not merely one asset in it.
 public interface IResourceAuthorizer
 {
     ValueTask<bool> AuthorizeAsync(Principal principal, OwnerScope scope, string operation,

@@ -1,9 +1,9 @@
 # Core gateway development
 SDK 10.0.405, PostgreSQL 18.7, Npgsql 10.0.4, ASP.NET OpenAPI 10.0.16. Versions verified against official release/NuGet listings 2026-12-12. Core DB separate from upstream engine databases. Use a disposable DB; do not run tests on real household data. No global build files changed (12 owns them).
-From src/server, run with the pinned SDK and an existing fresh PostgreSQL database:
+From src/server/Marb.Api, run with the pinned SDK and an existing fresh PostgreSQL database:
   dotnet --version
-  dotnet build Marb.Api/Marb.Api.csproj
-  ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://127.0.0.1:5080 ConnectionStrings__Marb='<synthetic DB connection string>' dotnet run --project Marb.Api --no-launch-profile
+  dotnet build Marb.Api.csproj
+  ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://127.0.0.1:5080 ConnectionStrings__Marb='<synthetic DB connection string>' dotnet run --project Marb.Api.csproj --no-launch-profile
 PowerShell: set the same variables via $env:NAME before dotnet run.
 For a disposable local database: docker run --rm --name marb-core-dev -e POSTGRES_DB=marb_dev -e POSTGRES_USER=marb_dev -e POSTGRES_PASSWORD=<generated-test-only-password> -p 127.0.0.1:55432:5432 postgres:18.7. Image tag specified, digest not verified; 03/12 own deployment manifest/digest. No real credentials in tracked config. Do not expose PostgreSQL on the LAN. Configure ConnectionStrings__Marb with Host=127.0.0.1;Port=55432;Database=marb_dev;Username=marb_dev;Password=<test password>;Timeout=5;Command Timeout=15.
   curl http://127.0.0.1:5080/health/live
