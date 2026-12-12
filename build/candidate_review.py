@@ -83,7 +83,7 @@ def candidate(lock, output):
     return report
 
 
-def run(lock, output):
+def run(lock, output, profile):
     report = candidate(lock, output)
     bad = False
     with tempfile.TemporaryDirectory(prefix="marb-candidate-") as tmp:
@@ -97,10 +97,15 @@ def run(lock, output):
                 head = lock["heads"][0]
                 env.update(MARB_PR_BASE_SHA=lock["baseSha"], MARB_PR_HEAD_SHA=head["sha"],
                            MARB_PR_HEAD_REF=head["branch"], MARB_PR_BASE_REF="integration/v0.1")
-            for group, timeout in (("preflight", 120), ("dotnet", 1800)):
+            groups = [("preflight", 120), ("dotnet", 1800)]
+            if profile == "host":
+                groups.append(("host", 1200))
+            for group, timeout in groups:
                 path = output / group
-                result = subprocess.run([sys.executable, "build/marb_ci.py", group, "--output", str(path)],
-                                        cwd=workspace, env=env, timeout=timeout, check=False)
+                command = ([sys.executable, str(ROOT / "build/host_qualify.py"), "--root", str(workspace),
+                            "--output", str(path)] if group == "host" else
+                           [sys.executable, "build/marb_ci.py", group, "--output", str(path)])
+                result = subprocess.run(command, cwd=workspace, env=env, timeout=timeout, check=False)
                 try:
                     child = json.loads((path / "report.json").read_text(encoding="utf-8"))
                     require_sha = child["sourceSha"] == report["candidateSha"]
@@ -125,9 +130,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--lock", type=Path, default=ROOT / "engineering/integration/candidate.json")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--profile", choices=("core", "host"), default="core")
     args = parser.parse_args()
     try:
-        return run(json.loads(args.lock.read_text(encoding="utf-8")), args.output.resolve())
+        return run(json.loads(args.lock.read_text(encoding="utf-8")), args.output.resolve(), args.profile)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
         print(f"Candidate failed: {exc}", file=sys.stderr)
         return 1

@@ -26,7 +26,45 @@
     "pr": 6,
     "headSha": "6f7541ddb64dec6e5edf022e085bf6384ef88b5d",
     "baseSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
-    "status": "NOT_RUN"
+    "candidateSha": "03bed7f234630c5b1d760aa4c366c8267c0463e0",
+    "candidateTree": "0f62321e5744bc5affb8bdd06aab08b2d8b04e14",
+    "runId": 49002637109,
+    "artifacts": {
+      "windows": 16628288277,
+      "linux": 16629370624
+    },
+    "status": "FAIL",
+    "observations": [
+      "Both OS: restore/build/dependency enumeration passed for four production core projects",
+      "Both OS: core test project failed CS9342 GatewayTests.cs header comparison",
+      "Linux: real PostgreSQL and Kestrel startup, OpenAPI and anonymous denial passed",
+      "Linux: DB restart readiness failed; dynamic host-port fixture design is suspect, fixed in lane 12 but not yet reverified",
+      "No NuGet lockfiles",
+      "No merge"
+    ],
+    "localVerification": {
+      "sourceArchiveSha256": "def0039f18490bb4ab8894869ea125881b2aa41a598a8c2000a2c9b253d1cb47",
+      "sourceManifestHashMismatches": 0,
+      "pythonHarnessTestsPassed": 7
+    }
   },
-  "releaseGates": "No product gate satisfied solely by infrastructure CI."
+  "releaseGates": "No product gate satisfied solely by infrastructure CI.",
+  "pendingHostCandidate": {
+    "baseSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+    "heads": [
+      {
+        "branch": "lane/02-windows",
+        "sha": "2912a394a9a69627a8a702834054ba1fa39b5fd2"
+      },
+      {
+        "branch": "lane/03-linux",
+        "sha": "274ca0ca887773d982d01fc63a551fc4295887a7"
+      },
+      {
+        "branch": "lane/10-backup",
+        "sha": "c11fb0847ec14e644be66b1573ad8efaeec6329a"
+      }
+    ],
+    "status": "NOT_RUN"
+  }
 }
