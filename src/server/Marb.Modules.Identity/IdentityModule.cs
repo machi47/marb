@@ -84,7 +84,7 @@ public sealed class IdentityModule:IMarbModule
         if(HttpMethods.IsPost(http.Request.Method)||HttpMethods.IsPut(http.Request.Method))
         {
             if(http.Request.ContentLength>16*1024)throw new MarbException(413,"request_too_large","Request is too large.");
-            if(!http.Request.Path.EndsWithSegments("/logout")&&!http.Request.HasJsonContentType())
+            if(http.Request.Path.Value?.EndsWith("/logout",StringComparison.Ordinal)!=true&&!http.Request.HasJsonContentType())
                 throw new MarbException(415,"json_required","JSON is required.");
         }
     }

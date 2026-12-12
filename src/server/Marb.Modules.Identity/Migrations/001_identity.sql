@@ -38,10 +38,11 @@ CREATE TABLE marb_identity.invites (
     expires_at timestamptz NOT NULL, consumed_at timestamptz,
     FOREIGN KEY(household_id,issuer_id) REFERENCES marb_identity.users(household_id,id)
 );
-CREATE TABLE marb_identity.pairings (
-    token_hash bytea PRIMARY KEY CHECK(octet_length(token_hash)=32),
-    session_id uuid NOT NULL REFERENCES marb_identity.sessions(id),
-    device_name text NOT NULL, expires_at timestamptz NOT NULL, consumed_at timestamptz
+CREATE TABLE marb_identity.approved_enrollments (
+    pairing_id uuid PRIMARY KEY,
+    issuer_session_id uuid NOT NULL REFERENCES marb_identity.sessions(id),
+    enrolled_device_id uuid NOT NULL REFERENCES marb_identity.devices(id),
+    consumed_at timestamptz NOT NULL
 );
 CREATE TABLE marb_identity.rate_buckets (
     bucket integer PRIMARY KEY CHECK(bucket BETWEEN 0 AND 8192),

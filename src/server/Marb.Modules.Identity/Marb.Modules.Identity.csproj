@@ -9,5 +9,6 @@
     <ProjectReference Include="../Marb.Core/Marb.Core.csproj" />
     <ProjectReference Include="../Marb.Persistence/Marb.Persistence.csproj" />
     <EmbeddedResource Include="Migrations/*.sql" />
+    <Compile Remove="NetworkingAdapter/**/*.cs" />
   </ItemGroup>
 </Project>

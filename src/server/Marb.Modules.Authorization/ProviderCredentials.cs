@@ -1,0 +1,112 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Marb.Contracts;
+using Marb.Modules.Identity;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.DependencyInjection;
+using static Marb.Modules.Identity.IdentityDb;
+
+namespace Marb.Modules.Authorization;
+
+public sealed record ProviderCredential(string Provider,string AccountReference,string Secret)
+{
+    public override string ToString()=>"[REDACTED provider credential]";
+}
+public interface IProviderCredentialCipher
+{
+    string Protect(OwnerScope scope,string provider,string accountReference,string secret);
+    string Unprotect(OwnerScope scope,string provider,string accountReference,string ciphertext);
+}
+/// Host must explicitly register a protected persistent provider. No ephemeral,
+/// plaintext or auto-generated unencrypted key-ring fallback.
+public sealed class DataProtectionCredentialCipher(IDataProtectionProvider provider):IProviderCredentialCipher
+{
+    public static DataProtectionCredentialCipher WithCertificate(string protectedKeyDirectory,X509Certificate2 certificate)
+    {
+        if(!Path.IsPathFullyQualified(protectedKeyDirectory)||!Directory.Exists(protectedKeyDirectory)||!certificate.HasPrivateKey)
+            throw new InvalidOperationException("Protected key directory and key-encryption certificate required.");
+        var dp=DataProtectionProvider.Create(new DirectoryInfo(protectedKeyDirectory),b=>
+            b.SetApplicationName("Marb.ProviderCredentials.v1").ProtectKeysWithCertificate(certificate));
+        return new(dp);
+    }
+    private IDataProtector Protector(OwnerScope s,string providerName,string accountReference)
+    {
+        var accountHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(accountReference)));
+        return provider.CreateProtector($"marb-provider-v1/{s.HouseholdId:D}/{s.Kind}/{s.ScopeId:D}/{providerName}/{accountHash}");
+    }
+    public string Protect(OwnerScope scope,string providerName,string accountReference,string secret)=>
+        Protector(scope,providerName,accountReference).Protect(secret);
+    public string Unprotect(OwnerScope scope,string providerName,string accountReference,string ciphertext)=>
+        Protector(scope,providerName,accountReference).Unprotect(ciphertext);
+}
+
+/// Only internal, trusted adapters may use these credentials. Never pass a result
+/// to the gateway or a client. Provider-side revoke/provision is a separate verified step.
+public sealed class ProviderCredentialStore(IdentityDb db,IdentityService identity,ResourceAuthorization authorizer,
+    IServiceProvider services,TimeProvider clock)
+{
+    private static bool ValidProvider(string? value)=>value is not null&&value.Length is >=1 and <=32&&value.All(c=>char.IsAsciiLetterLower(c)||char.IsAsciiDigit(c)||c=='-');
+    private static bool ValidScope(OwnerScope s)=>s.IsValid&&s.Kind is ScopeKind.PrivateUser or ScopeKind.HouseholdLibrary;
+    private static MarbException Unavailable()=>new(503,"provider_identity_unavailable","Provider identity is not configured or available.");
+    private IProviderCredentialCipher Cipher()=>services.GetService<IProviderCredentialCipher>()??throw Unavailable();
+    private sealed record Binding(string Reference,string Ciphertext);
+    private sealed record Existing(Guid Id);
+
+    public async Task StoreAsync(Principal admin,OwnerScope scope,string provider,string accountReference,string secret,CancellationToken ct)
+    {
+        if(!ValidScope(scope)||scope.HouseholdId!=admin.HouseholdId||!ValidProvider(provider)||
+           string.IsNullOrWhiteSpace(accountReference)||accountReference.Length>256||accountReference.Any(char.IsControl)||
+           string.IsNullOrEmpty(secret)||secret.Length>8192)throw IdentityRules.Bad();
+        await db.WriteAsync(async(c,tx)=>
+        {
+            await identity.RequireCurrentAsync(c,tx,admin,true,ct);
+            if(scope.Kind==ScopeKind.PrivateUser&&await OneAsync(c,tx,
+                "SELECT id FROM marb_identity.users WHERE id=@u AND household_id=@h AND NOT disabled",
+                row=>new Existing(row.GetGuid(0)),ct,("u",scope.ScopeId),("h",scope.HouseholdId)) is null)
+                throw IdentityRules.Forbidden();
+            var protectedValue=Cipher().Protect(scope,provider,accountReference,secret);
+            try
+            {
+                await ExecAsync(c,tx,"""
+                    INSERT INTO marb_authorization.provider_bindings(household_id,scope_kind,scope_id,provider,account_reference,protected_credential,updated_at)
+                    VALUES(@h,@kind,@scope,@provider,@ref,@secret,@now)
+                    ON CONFLICT(household_id,scope_kind,scope_id,provider) DO UPDATE SET
+                    account_reference=EXCLUDED.account_reference,protected_credential=EXCLUDED.protected_credential,updated_at=EXCLUDED.updated_at
+                    """,ct,("h",scope.HouseholdId),("kind",scope.Kind.ToString()),("scope",scope.ScopeId),("provider",provider),
+                    ("ref",accountReference),("secret",protectedValue),("now",clock.GetUtcNow()));
+            }
+            catch(Npgsql.PostgresException e) when(e.SqlState=="23505"){throw IdentityRules.Conflict();}
+            await AuditAsync(c,tx,clock.GetUtcNow(),scope.HouseholdId,admin.UserId,scope.ScopeId,"provider.binding.set",ct);
+            return true;
+        },ct);
+    }
+    public Task<ProviderCredential> ResolveAsync(Principal p,OwnerScope scope,string provider,string operation,Guid? resourceId,CancellationToken ct)
+    {
+        if(!ValidScope(scope)||!ValidProvider(provider))throw Unavailable();
+        return db.WriteAsync(async(c,tx)=>
+        {
+            if(!await authorizer.AuthorizeWithinAsync(c,tx,p,scope,operation,resourceId,ct))throw IdentityRules.Forbidden();
+            var row=await OneAsync(c,tx,"""
+                SELECT account_reference,protected_credential FROM marb_authorization.provider_bindings
+                WHERE household_id=@h AND scope_kind=@kind AND scope_id=@scope AND provider=@provider
+                """,r=>new Binding(r.GetString(0),r.GetString(1)),ct,("h",scope.HouseholdId),("kind",scope.Kind.ToString()),
+                ("scope",scope.ScopeId),("provider",provider));
+            if(row is null)throw Unavailable();
+            try{return new ProviderCredential(provider,row.Reference,Cipher().Unprotect(scope,provider,row.Reference,row.Ciphertext));}
+            catch(CryptographicException){throw Unavailable();}
+        },ct);
+    }
+    public Task RevokeAsync(Principal admin,OwnerScope scope,string provider,CancellationToken ct)
+    {
+        if(!ValidScope(scope)||scope.HouseholdId!=admin.HouseholdId||!ValidProvider(provider))throw IdentityRules.Bad();
+        return db.WriteAsync(async(c,tx)=>
+        {
+            await identity.RequireCurrentAsync(c,tx,admin,true,ct);
+            var n=await ExecAsync(c,tx,"DELETE FROM marb_authorization.provider_bindings WHERE household_id=@h AND scope_kind=@kind AND scope_id=@scope AND provider=@provider",
+                ct,("h",scope.HouseholdId),("kind",scope.Kind.ToString()),("scope",scope.ScopeId),("provider",provider));
+            if(n>0)await AuditAsync(c,tx,clock.GetUtcNow(),scope.HouseholdId,admin.UserId,scope.ScopeId,"provider.binding.revoke",ct);
+            return true;
+        },ct);
+    }
+}

@@ -62,8 +62,8 @@ public sealed class IdentityService
     public async Task LimitAsync(string purpose,string? subject,IPAddress? address,CancellationToken ct)
     {
         var now=Now.ToUnixTimeSeconds()/60;
-        var keys=new[]{(0,100),(Bucket(purpose+":"+(subject??""),1),8),
-            (Bucket(address?.ToString()??"unknown",4097),25)};
+        var keys=new List<(int Key,int Max)>{(0,100),(Bucket(address?.ToString()??"unknown",4097),25)};
+        if(subject is not null)keys.Add((Bucket(purpose+":"+subject,1),8));
         var allowed=await db.WriteAsync(async(c,tx)=>
         {
             var ok=true;
@@ -188,7 +188,7 @@ public sealed class IdentityService
             var row=await OneAsync(c,tx,"""
                 SELECT s.id,s.household_id,s.user_id,s.device_id,s.absolute_expires_at,
                 s.refresh_hash<>@hash, s.revoked_at IS NULL AND d.revoked_at IS NULL AND NOT u.disabled
-                """+LiveJoin+"""
+                """+" "+LiveJoin+" "+"""
                  WHERE s.refresh_hash=@hash OR EXISTS(SELECT 1 FROM marb_identity.used_refresh old
                  WHERE old.token_hash=@hash AND old.session_id=s.id)
                 """,r=>new Refresh(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetGuid(3),Time(r,4),r.GetBoolean(5),r.GetBoolean(6)),
@@ -254,38 +254,26 @@ public sealed class IdentityService
         },ct);
     }
 
-    // Lane 09 owns the pairing HTTP transport and TLS/server fingerprint verification.
-    // Code is a one-time bearer secret; never put it in URLs or log it.
-    public Task<OneTimeCode> IssuePairingAsync(Principal p,string deviceName,CancellationToken ct)
+    // Called only by lane 09's approved, one-time pairing state machine. The durable
+    // unique pairing ID prevents duplicate enrollment even if transport state is lost.
+    // The client never supplies a Principal to any public identity endpoint.
+    public Task<SessionTokens> EnrollApprovedDeviceAsync(Principal inviter,Guid pairingId,string deviceName,CancellationToken ct)
     {
+        if(pairingId==Guid.Empty)throw Bad();
         deviceName=Label(deviceName);
         return db.WriteAsync(async(c,tx)=>
         {
-            await RequireCurrentAsync(c,tx,p,false,ct);
-            var code=NewToken();var expiry=Now.AddMinutes(5);
-            await ExecAsync(c,tx,"INSERT INTO marb_identity.pairings(token_hash,session_id,device_name,expires_at) VALUES(@hash,@s,@name,@expiry)",
-                ct,("hash",Digest(code)),("s",p.SessionId),("name",deviceName),("expiry",expiry));
-            await AuditAsync(c,tx,Now,p.HouseholdId,p.UserId,Guid.Empty,"pairing.issue",ct);
-            return new OneTimeCode(code,expiry);
-        },ct);
-    }
-    private sealed record Pair(Guid Household,Guid User,string DeviceName);
-    public async Task<SessionTokens> ConsumePairingAsync(string? code,IPAddress? ip,CancellationToken ct)
-    {
-        await LimitAsync("pairing",null,ip,ct);
-        var digest=Digest(code);
-        return await db.WriteAsync(async(c,tx)=>
-        {
-            var now=Now;
-            var pair=await OneAsync(c,tx,"SELECT s.household_id,s.user_id,p.device_name "+LiveJoin+
-                " JOIN marb_identity.pairings p ON p.session_id=s.id WHERE "+LiveWhere+
-                " AND s.access_expires_at>@now AND p.token_hash=@hash AND p.expires_at>@now AND p.consumed_at IS NULL",
-                r=>new Pair(r.GetGuid(0),r.GetGuid(1),r.GetString(2)),ct,("hash",digest),("now",now));
-            if(pair is null)throw Invalid();
-            var result=await NewDeviceAsync(c,tx,pair.Household,pair.User,pair.DeviceName,ct);
-            await ExecAsync(c,tx,"UPDATE marb_identity.pairings SET consumed_at=@now WHERE token_hash=@hash",ct,("now",now),("hash",digest));
-            await AuditAsync(c,tx,now,pair.Household,pair.User,result.DeviceId,"pairing.consume",ct);
-            return result;
+            await RequireCurrentAsync(c,tx,inviter,false,ct);
+            var existing=await OneAsync(c,tx,"SELECT pairing_id FROM marb_identity.approved_enrollments WHERE pairing_id=@id",
+                row=>new UserId(row.GetGuid(0)),ct,("id",pairingId));
+            if(existing is not null)throw Conflict();
+            var tokens=await NewDeviceAsync(c,tx,inviter.HouseholdId,inviter.UserId,deviceName,ct);
+            await ExecAsync(c,tx,"""
+                INSERT INTO marb_identity.approved_enrollments(pairing_id,issuer_session_id,enrolled_device_id,consumed_at)
+                VALUES(@id,@session,@device,@now)
+                """,ct,("id",pairingId),("session",inviter.SessionId),("device",tokens.DeviceId),("now",Now));
+            await AuditAsync(c,tx,Now,inviter.HouseholdId,inviter.UserId,tokens.DeviceId,"pairing.enroll",ct);
+            return tokens;
         },ct);
     }
 
