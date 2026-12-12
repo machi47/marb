@@ -1,0 +1,153 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using Marb.Contracts;
+using Marb.Modules.Photos;
+using Microsoft.Extensions.Logging.Abstractions;
+
+var ct = CancellationToken.None;
+var dir = Path.Combine(Path.GetTempPath(),"marb-photo-test-"+Guid.NewGuid().ToString("N"));
+var scope = new OwnerScope(Guid.NewGuid(),ScopeKind.PrivateUser,Guid.NewGuid());
+var other = scope with { ScopeId = Guid.NewGuid() };
+var provider = Guid.NewGuid();
+var fixture = new byte[] { 2,4,6,8,10,12,14,16 };
+var checksum = Convert.ToHexStringLower(SHA256.HashData(fixture));
+var input = new PhotoStart("synthetic.jpg","image/jpeg",fixture.Length,checksum,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow);
+var options = new PhotoOptions { StagingRoot = dir, ImmichOrigin = "https://immich.invalid/", Mappings =
+    [new PhotoMapping { HouseholdId=scope.HouseholdId,UserId=scope.ScopeId,ProviderUserId=provider,ApiKey="synthetic-key" }] };
+var q = new TestQuotas();
+var catalog = new TestCatalog();
+var handler = new ProviderHandler(provider,fixture);
+using var http = new HttpClient(handler);
+var client = new ImmichClient(http,options,NullLogger<ImmichClient>.Instance);
+var id = Guid.NewGuid();
+try
+{
+    using (var journal = new PhotoJournal(options))
+    {
+        var service = new PhotoService(options,journal,client,q,catalog);
+        var start = await service.StartAsync(scope,id,input,ct);
+        Check(start.Offset==0 && !start.Verified,"initial state");
+        await Fails(409,()=>service.AppendAsync(scope,id,0,4,new MemoryStream(fixture[..2]),ct));
+        Check((await service.StatusAsync(scope,id,ct)).Offset==0,"interrupted chunk does not advance");
+        await Fails(404,()=>service.StatusAsync(other,id,ct));
+        await service.AppendAsync(scope,id,0,4,new MemoryStream(fixture[..4]),ct);
+        await Fails(409,()=>service.AppendAsync(scope,id,0,4,new MemoryStream(fixture[..4]),ct));
+        Check((await service.StatusAsync(scope,id,ct)).Offset==4,"replay does not append");
+    }
+    using (var journal = new PhotoJournal(options))
+    {
+        var service = new PhotoService(options,journal,client,q,catalog);
+        Check((await service.StatusAsync(scope,id,ct)).Offset==4,"offset survives restart");
+        await service.AppendAsync(scope,id,4,4,new MemoryStream(fixture[4..]),ct);
+        handler.FailNextUploadResponse=true;
+        await Fails(503,()=>service.FinishAsync(scope,id,ct));
+        await Fails(409,()=>service.AbortAsync(scope,id,ct));
+        var result = await service.FinishAsync(scope,id,ct);
+        Check(result.Verified && result.AssetId.HasValue && handler.Uploads==2 && q.Commits==1,"lost provider response reconciled");
+        var duplicate = await service.StartAsync(scope,Guid.NewGuid(),input,ct);
+        Check(duplicate.AssetId==result.AssetId && handler.Uploads==2 && q.Commits==1,"scope dedup");
+        await Fails(409,()=>service.StartAsync(scope,id,input with { Name="changed.jpg" },ct));
+        var list = await service.ListAsync(scope,null,1,null,null,null,ct);
+        Check(list.Items.Count==1 && list.Items[0].Sha256==checksum,"timeline and digest");
+        Check((await service.ListAsync(other,null,1,null,null,null,ct)).Items.Count==0,"private timeline");
+        var albumId = Guid.NewGuid();
+        await service.PutAlbumAsync(scope,albumId,new("Test",[result.AssetId.Value]),ct);
+        Check((await service.ListAsync(scope,null,5,null,null,albumId,ct)).Items.Count==1,"album membership");
+        await Fails(404,()=>service.PutAlbumAsync(other,Guid.NewGuid(),new("Wrong scope",[result.AssetId.Value]),ct));
+        await service.FavoriteAsync(scope,result.AssetId.Value,true,ct);
+        Check((await service.ListAsync(scope,null,5,"synthetic",true,null,ct)).Items.Count==1,"favorite and filename search");
+        using var media = await service.ReadAsync(scope,result.AssetId.Value,"original",null,ct);
+        Check((await media.Content.ReadAsByteArrayAsync(ct)).SequenceEqual(fixture),"original byte equality");
+        await Fails(404,()=>service.ReadAsync(other,result.AssetId.Value,"original",null,ct));
+
+        var bad = Guid.NewGuid();
+        await service.StartAsync(scope,bad,input with { Sha256=new string('a',64) },ct);
+        await service.AppendAsync(scope,bad,0,fixture.Length,new MemoryStream(fixture),ct);
+        await Fails(409,()=>service.FinishAsync(scope,bad,ct));
+        Check(handler.Uploads==2,"wrong digest rejected before provider");
+        Check((await service.AbortAsync(scope,bad,ct)).Cancelled,"stage cancellation");
+        Check(!File.Exists(PhotoJournal.DataPath(journal.Scope(scope),bad)),"cancelled stage removed");
+        Check((await service.StartAsync(scope,Guid.NewGuid(),input with { Sha256=new string('a',64) },ct)).Id!=bad,"new key after cancel");
+    }
+    Console.WriteLine("Photo synthetic qualification passed (fake upstream/quota/catalog, NOT device acceptance).");
+}
+finally { if(Directory.Exists(dir)) Directory.Delete(dir,true); }
+
+static void Check(bool pass,string description) { if(!pass) throw new Exception("Failed: "+description); }
+static async Task Fails(int status,Func<Task> action) {
+    try { await action(); } catch(MarbException e) when(e.Status==status) { return; }
+    throw new Exception("Expected HTTP "+status);
+}
+sealed class ProviderHandler(Guid owner,byte[] fixture):HttpMessageHandler
+{
+    public int Uploads; public bool FailNextUploadResponse;
+    private readonly Guid asset = Guid.NewGuid();
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
+    {
+        var path=request.RequestUri!.AbsolutePath;
+        if(path=="/api/server/version") return Json(new {major=3,minor=4,patch=2});
+        if(!request.Headers.TryGetValues("x-api-key",out var values) || values.Single()!="synthetic-key")
+            return new(HttpStatusCode.Forbidden);
+        if(path=="/api/users/me") return Json(new {id=owner,isAdmin=false});
+        if(path=="/api/assets" && request.Method==HttpMethod.Post)
+        {
+            var parts=(MultipartFormDataContent)request.Content!;
+            var data=parts.Single(x=>x.Headers.ContentDisposition!.Name!.Trim('"')=="assetData");
+            if(!(await data.ReadAsByteArrayAsync(ct)).SequenceEqual(fixture)) throw new Exception("Multipart changed bytes");
+            Uploads++;
+            if(FailNextUploadResponse){FailNextUploadResponse=false;throw new HttpRequestException("synthetic lost response");}
+            return Json(new {id=asset,status=Uploads==1?"created":"duplicate"});
+        }
+        if(path==$"/api/assets/{asset:D}" && request.Method==HttpMethod.Patch)
+            return Json(new {isFavorite=true});
+        if(path==$"/api/assets/{asset:D}") return Json(new {ownerId=owner,isTrashed=false,isOffline=false});
+        if(path==$"/api/assets/{asset:D}/original")
+            return new(HttpStatusCode.OK) {Content=new ByteArrayContent(fixture)};
+        return new(HttpStatusCode.NotFound);
+    }
+    private static HttpResponseMessage Json(object value)=>new(HttpStatusCode.OK){Content=JsonContent.Create(value)};
+}
+sealed class TestQuotas:IQuotaReservations
+{
+    private readonly Dictionary<Guid,Reservation> rows=[];
+    public int Commits;
+    public Task<Reservation> ReserveAsync(ReservationRequest r,CancellationToken ct)
+    {
+        var existing=rows.Values.SingleOrDefault(x=>x.Scope==r.Scope && x.IdempotencyKey==r.IdempotencyKey);
+        if(existing is not null) return Task.FromResult(existing);
+        var row=new Reservation(Guid.NewGuid(),r.Scope,r.Bytes,r.Class,DateTimeOffset.UtcNow+r.Lifetime,ReservationState.Pending,r.IdempotencyKey);
+        rows.Add(row.Id,row);return Task.FromResult(row);
+    }
+    public Task<Reservation> CommitAsync(OwnerScope scope,Guid id,long actualBytes,CancellationToken ct)
+    {
+        var row=rows[id]; if(row.Scope!=scope||row.Bytes!=actualBytes)throw new Exception("quota scope or length");
+        if(row.State==ReservationState.Pending){Commits++;row=row with {State=ReservationState.Committed};rows[id]=row;}
+        return Task.FromResult(row);
+    }
+    public Task<Reservation> ReleaseAsync(OwnerScope scope,Guid id,CancellationToken ct)
+    {
+        var row=rows[id];if(row.Scope!=scope)throw new Exception("quota scope");
+        row=row with {State=ReservationState.Released};rows[id]=row;return Task.FromResult(row);
+    }
+    public Task<StorageUsage> GetUsageAsync(OwnerScope scope,CancellationToken ct)=>
+        Task.FromResult(new StorageUsage(scope,null,0,0,0,0,long.MaxValue,true));
+}
+sealed class TestCatalog:IAssetCatalog
+{
+    private readonly Dictionary<(OwnerScope,string),Asset> rows=[];
+    public Task<Asset> RegisterAsync(AssetRegistration r,CancellationToken ct)
+    {
+        var key=(r.OwnerScope,r.ProviderReference);
+        if(!rows.TryGetValue(key,out var a))
+        {
+            a=new Asset(Guid.NewGuid(),r.OwnerScope,r.Kind,r.Provider,r.LogicalSizeBytes,r.State,r.ContentHash,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow,1);
+            rows.Add(key,a);
+        }
+        return Task.FromResult(a);
+    }
+    public Task<Asset?> GetAsync(OwnerScope scope,Guid id,CancellationToken ct)=>Task.FromResult(rows.Values.SingleOrDefault(x=>x.OwnerScope==scope && x.Id==id));
+    public Task<Asset> UpdateAsync(OwnerScope scope,Guid id,long version,long size,string state,string? hash,CancellationToken ct)=>throw new NotSupportedException();
+    public Task<Page<Asset>> ListAsync(OwnerScope scope,string? cursor,int limit,CancellationToken ct)=>throw new NotSupportedException();
+    public Task<CatalogUsage> GetUsageAsync(OwnerScope scope,CancellationToken ct)=>throw new NotSupportedException();
+}

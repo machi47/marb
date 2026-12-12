@@ -45,6 +45,7 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, ILogge
             throw PhotoErrors.Unavailable("Immich rejected the operation or is not ready.");
         }
         catch (HttpRequestException) { throw PhotoErrors.Unavailable("Cannot reach Immich."); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw PhotoErrors.Unavailable("Immich request timed out."); }
     }
     private static async Task<JsonElement> JsonAsync(HttpResponseMessage response, CancellationToken ct)
     {
@@ -112,6 +113,9 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, ILogge
     }
     public async Task VerifyAsync(PhotoMapping mapping, Guid providerId, PhotoStart expected, CancellationToken ct)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(30));
+        ct = deadline.Token;
         await AssertOwnedAsync(mapping,providerId,ct);
         using var r = await SendAsync(HttpMethod.Get,$"api/assets/{providerId:D}/original",mapping,null,ct);
         if (r.StatusCode != HttpStatusCode.OK ||

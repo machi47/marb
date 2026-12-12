@@ -44,21 +44,22 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         {
             var r = await quotas.ReserveAsync(new(scope,t.Input.Size,StorageClass.Original,$"photos:{t.Id:N}:original",Lifetime),ct);
             if (r.State != ReservationState.Pending) throw PhotoErrors.Conflict("Original reservation is not pending.");
-            t = t with { OriginalReservation = r.Id };
+            t = t with { OriginalReservation = r.Id, LeaseExpiresAt = r.ExpiresAt };
             await PhotoJournal.SaveAsync(dir,t,ct);
         }
         if (!t.TemporaryReservation.HasValue)
         {
             var r = await quotas.ReserveAsync(new(scope,t.Input.Size,StorageClass.Temporary,$"photos:{t.Id:N}:stage",Lifetime),ct);
             if (r.State != ReservationState.Pending) throw PhotoErrors.Conflict("Staging reservation is not pending.");
-            t = t with { TemporaryReservation = r.Id };
+            t = t with { TemporaryReservation = r.Id, LeaseExpiresAt = t.LeaseExpiresAt is DateTimeOffset previous && previous < r.ExpiresAt ? previous : r.ExpiresAt };
             await PhotoJournal.SaveAsync(dir,t,ct);
         }
         return t;
     }
     private static void RequireActive(Transfer t)
     {
-        if (DateTimeOffset.UtcNow >= t.Created + Lifetime && !t.Charged)
+        if (t.Cancelled) throw PhotoErrors.Conflict("Upload was cancelled.");
+        if (DateTimeOffset.UtcNow >= (t.LeaseExpiresAt ?? t.Created + Lifetime) && !t.Charged)
             throw PhotoErrors.Conflict("Upload lease expired; reconciliation is required.");
     }
     public async Task<UploadState> StartAsync(OwnerScope scope,Guid key,PhotoStart request,CancellationToken ct)
@@ -77,14 +78,18 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         }
         else
         {
-            await foreach (var candidate in PhotoJournal.Transfers(dir,ct))
+            t = await LoadAsync(dir,key,ct);
+            if (t is not null && t.Input != input)
+                throw PhotoErrors.Conflict("Idempotency key reused with different metadata.");
+            if (t is null)
             {
-                if (candidate.Id == key && candidate.Input != input)
-                    throw PhotoErrors.Conflict("Idempotency key reused with different metadata.");
-                if (candidate.Input.Sha256 == input.Sha256)
+                await foreach (var candidate in PhotoJournal.Transfers(dir,ct))
                 {
-                    if (candidate.Input.Size != input.Size) throw PhotoErrors.Conflict("Hash length mismatch.");
-                    t = candidate; break;
+                    if (!candidate.Cancelled && candidate.Input.Sha256 == input.Sha256)
+                    {
+                        if (candidate.Input.Size != input.Size) throw PhotoErrors.Conflict("Hash length mismatch.");
+                        t = candidate; break;
+                    }
                 }
             }
             if (t is null)
@@ -95,6 +100,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             }
             await PhotoJournal.WriteAsync(receiptPath,new StartReceipt(t.Id,input),ct);
         }
+        if (t.Cancelled) return (await AbortCleanupAsync(scope,dir,t,ct)).Public;
         if (t.Verified)
         {
             var mapping = await immich.OpenAsync(scope,t.ProviderUserId,ct);
@@ -117,7 +123,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         var dir = journal.Scope(scope);
         var t = await RequireAsync(dir,id,ct);
         RequireActive(t);
-        if (t.Verified || t.ProviderId.HasValue || !t.TemporaryReservation.HasValue || !t.OriginalReservation.HasValue ||
+        if (t.Verified || t.ProviderAttempted || t.ProviderId.HasValue || !t.TemporaryReservation.HasValue || !t.OriginalReservation.HasValue ||
             offset != t.Offset || length > t.Input.Size - offset)
             throw PhotoErrors.Conflict("Upload offset or state changed; read current upload state.");
         var path = PhotoJournal.DataPath(dir,id);
@@ -148,7 +154,12 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         using var guard = await journal.EnterAsync(scope,ct);
         var dir = journal.Scope(scope);
         var t = await RequireAsync(dir,id,ct);
-        if (t.Verified) return (await CleanupAsync(scope,dir,t,ct)).Public;
+        if (t.Verified)
+        {
+            var existing = await immich.OpenAsync(scope,t.ProviderUserId,ct);
+            await immich.VerifyAsync(existing,t.ProviderId!.Value,t.Input,ct);
+            return (await CleanupAsync(scope,dir,t,ct)).Public;
+        }
         RequireActive(t);
         if (t.Offset != t.Input.Size || !t.OriginalReservation.HasValue || !t.TemporaryReservation.HasValue)
             throw PhotoErrors.Conflict("Upload is not complete.");
@@ -163,6 +174,13 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         var mapping = await immich.OpenAsync(scope,t.ProviderUserId,ct);
         if (!t.ProviderId.HasValue)
         {
+            // Persist intent before sending: a lost response may have committed the provider original.
+            RequireActive(t);
+            if (!t.ProviderAttempted)
+            {
+                t = t with { ProviderAttempted = true };
+                await PhotoJournal.SaveAsync(dir,t,ct);
+            }
             // Immich deduplicates within its authenticated owner. A lost response can be retried.
             var providerId = await immich.UploadAsync(mapping,t,path,ct);
             t = t with { ProviderId = providerId };
@@ -171,6 +189,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         await immich.VerifyAsync(mapping,t.ProviderId!.Value,t.Input,ct);
         if (!t.Charged)
         {
+            RequireActive(t);
             var reservation = await quotas.CommitAsync(scope,t.OriginalReservation.Value,t.Input.Size,ct);
             if (reservation.State != ReservationState.Committed) throw PhotoErrors.Conflict("Original quota commit not confirmed.");
             t = t with { Charged = true };
@@ -200,6 +219,41 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             throw PhotoErrors.Unavailable("Temporary reservation release not confirmed.");
         t = t with { TemporaryReleased = true };
         await PhotoJournal.SaveAsync(dir,t,ct);
+        return t;
+    }
+    public async Task<UploadState> AbortAsync(OwnerScope scope,Guid id,CancellationToken ct)
+    {
+        using var guard = await journal.EnterAsync(scope,ct);
+        var dir = journal.Scope(scope);
+        var t = await RequireAsync(dir,id,ct);
+        if (t.Verified || t.ProviderAttempted || t.ProviderId.HasValue || t.Charged)
+            throw PhotoErrors.Conflict("Provider commit may exist; cancellation requires reconciliation.");
+        if (!t.Cancelled)
+        {
+            t = t with { Cancelled = true };
+            await PhotoJournal.SaveAsync(dir,t,ct);
+        }
+        return (await AbortCleanupAsync(scope,dir,t,ct)).Public;
+    }
+    private async Task<Transfer> AbortCleanupAsync(OwnerScope scope,string dir,Transfer t,CancellationToken ct)
+    {
+        File.Delete(PhotoJournal.DataPath(dir,t.Id));
+        if (t.OriginalReservation.HasValue && !t.OriginalReleased)
+        {
+            var r = await quotas.ReleaseAsync(scope,t.OriginalReservation.Value,ct);
+            if (r.State is not (ReservationState.Released or ReservationState.Expired))
+                throw PhotoErrors.Unavailable("Original reservation release not confirmed.");
+            t = t with { OriginalReleased = true };
+            await PhotoJournal.SaveAsync(dir,t,ct);
+        }
+        if (t.TemporaryReservation.HasValue && !t.TemporaryReleased)
+        {
+            var r = await quotas.ReleaseAsync(scope,t.TemporaryReservation.Value,ct);
+            if (r.State is not (ReservationState.Released or ReservationState.Expired))
+                throw PhotoErrors.Unavailable("Temporary reservation release not confirmed.");
+            t = t with { TemporaryReleased = true };
+            await PhotoJournal.SaveAsync(dir,t,ct);
+        }
         return t;
     }
     public async Task<Page<PhotoItem>> ListAsync(OwnerScope scope,string? cursor,int limit,string? query,bool? favorite,Guid? albumId,CancellationToken ct)

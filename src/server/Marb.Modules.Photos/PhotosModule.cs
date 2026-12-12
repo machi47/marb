@@ -52,6 +52,8 @@ public sealed class PhotosModule : IMarbModule
         });
         photos.MapPost("/uploads/{id:guid}/complete",async (HttpContext h,Guid id,PhotoService svc) =>
             await svc.FinishAsync(await ScopeAsync(h,"photos.upload"),id,h.RequestAborted));
+        photos.MapDelete("/uploads/{id:guid}",async (HttpContext h,Guid id,PhotoService svc) =>
+            await svc.AbortAsync(await ScopeAsync(h,"photos.upload"),id,h.RequestAborted));
         photos.MapGet("/assets",async (HttpContext h,PhotoService svc,string? cursor,int? limit,string? query,bool? favorite,Guid? albumId) =>
             await svc.ListAsync(await ScopeAsync(h,"photos.read"),cursor,limit ?? 50,query,favorite,albumId,h.RequestAborted));
         photos.MapPut("/assets/{id:guid}/favorite",async (HttpContext h,Guid id,FavoriteInput input,PhotoService svc) =>
@@ -71,6 +73,13 @@ public sealed class PhotosModule : IMarbModule
                     throw PhotoErrors.Invalid("Only a single byte range is supported.");
             }
             using var response = await svc.ReadAsync(scope,id,variant,range,h.RequestAborted);
+            if (response.StatusCode == System.Net.HttpStatusCode.RequestedRangeNotSatisfiable)
+            {
+                h.Response.StatusCode = 416;
+                if (response.Content.Headers.ContentRange is not null)
+                    h.Response.Headers["Content-Range"] = response.Content.Headers.ContentRange.ToString();
+                return;
+            }
             var type = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
             if (type.Equals("image/svg+xml",StringComparison.OrdinalIgnoreCase) ||
                 !(type.StartsWith("image/",StringComparison.OrdinalIgnoreCase) ||
