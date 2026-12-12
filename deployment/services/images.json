@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "platform": "linux/amd64",
+  "qualification": "candidate; release and image identity are distinct; live security and adapter qualification required",
+  "images": {
+    "PHOTO": {
+      "tag": "ghcr.io/immich-app/immich-server:v3.2.2",
+      "source": "https://github.com/immich-app/immich/releases/tag/v3.2.2",
+      "license": "AGPL-3.0 (see upstream LICENSE)",
+      "migration": "No in-place downgrade; restore matching database and assets."
+    },
+    "ML": {
+      "tag": "ghcr.io/immich-app/immich-machine-learning:v3.2.2",
+      "source": "https://github.com/immich-app/immich/tree/v3.2.2/machine-learning",
+      "license": "AGPL-3.0; downloaded models have separate terms",
+      "migration": "Match photo server release."
+    },
+    "PHOTO_DB": {
+      "tag": "ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0",
+      "digest": "sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23",
+      "source": "https://github.com/immich-app/immich/blob/v3.2.2/docker/docker-compose.yml",
+      "license": "PostgreSQL; VectorChord AGPL-3.0; extension/component terms require inventory",
+      "migration": "PG14 with upstream extension versions; never mount into different PG major."
+    },
+    "CACHE": {
+      "tag": "docker.io/valkey/valkey:9",
+      "digest": "sha256:70739f85ad2ee01a726a965584a0f94895f01b0c60b3cc8b0aeef11eaa6888cf",
+      "source": "https://github.com/immich-app/immich/blob/v3.2.2/docker/docker-compose.yml",
+      "license": "BSD-3-Clause (Valkey); image components separate",
+      "migration": "Retain AOF and restore with matching release."
+    },
+    "PG": {
+      "tag": "docker.io/library/postgres:16.16-alpine",
+      "digest": "sha256:5f667e716d3899b935aa34bea216fafc64aab6aa26636dae2db76881b526e614",
+      "source": "https://hub.docker.com/layers/library/postgres/16.16-alpine/images/sha256-8e23b8ba17ccacc44257e41b78d60d78804d6c657871cfe8c36ffb9d96a4ffde",
+      "license": "PostgreSQL License; image components separate",
+      "migration": "PG16 only; major changes need pg_upgrade or logical restore."
+    },
+    "FILES": {
+      "tag": "docker.io/library/nextcloud:33.0.5-apache",
+      "source": "https://github.com/nextcloud/docker/releases",
+      "license": "AGPL-3.0 server; image components and apps separate",
+      "migration": "Upstream one-major-at-a-time upgrade; no downgrade without full restore."
+    },
+    "MEDIA": {
+      "tag": "ghcr.io/jellyfin/jellyfin:12.0",
+      "digest": "sha256:74f4d87d9cf262c52d62be6be265c0355c6a7e21d0477ab6c654a49a4f8b1fd4",
+      "source": "https://github.com/jellyfin/jellyfin/pkgs/container/jellyfin/1221125655",
+      "license": "GPL-2.0 (see upstream LICENSE); FFmpeg/component terms separate",
+      "migration": "12.0 database migrations are not reversible without restoring config/data."
+    }
+  }
+}

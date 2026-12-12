@@ -1,0 +1,670 @@
+{
+  "services": {
+    "core-db": {
+      "image": "${MARB_IMAGE_PG:?Marb host configuration required}",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "init": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "NET_RAW",
+        "MKNOD"
+      ],
+      "pids_limit": 512,
+      "mem_limit": "768m",
+      "cpus": 1,
+      "stop_grace_period": "60s",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      },
+      "networks": [
+        "core-db"
+      ],
+      "environment": {
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "${MARB_CORE_ADMIN:?Marb host configuration required}",
+        "POSTGRES_DB": "marb",
+        "POSTGRES_INITDB_ARGS": "--data-checksums",
+        "MARB_DB_ROLE": "marb",
+        "MARB_DB_PASSWORD": "${MARB_CORE_PASSWORD:?Marb host configuration required}"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/core/postgres",
+          "target": "/var/lib/postgresql/data",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${MARB_ASSETS:?Marb host configuration required}/init-role.sh",
+          "target": "/docker-entrypoint-initdb.d/10-marb-role.sh",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "PGPASSWORD=\"$$MARB_DB_PASSWORD\" psql -w -h 127.0.0.1 -U \"$$MARB_DB_ROLE\" -d \"$$POSTGRES_DB\" -Atqc \"SELECT 1\" | grep -qx 1"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "retries": 8,
+        "start_period": "45s"
+      }
+    },
+    "photos-db": {
+      "image": "${MARB_IMAGE_PHOTO_DB:?Marb host configuration required}",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "init": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "NET_RAW",
+        "MKNOD"
+      ],
+      "pids_limit": 512,
+      "mem_limit": "1536m",
+      "cpus": 1.5,
+      "stop_grace_period": "60s",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      },
+      "networks": [
+        "photos-data"
+      ],
+      "environment": {
+        "POSTGRES_USER": "immich",
+        "POSTGRES_PASSWORD": "${MARB_PHOTO_PASSWORD:?Marb host configuration required}",
+        "POSTGRES_DB": "immich",
+        "POSTGRES_INITDB_ARGS": "--data-checksums",
+        "DB_STORAGE_TYPE": "${MARB_PHOTO_DB_STORAGE:?Marb host configuration required}"
+      },
+      "shm_size": "128m",
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/photos/postgres",
+          "target": "/var/lib/postgresql/data",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "disable": false
+      }
+    },
+    "photos-cache": {
+      "image": "${MARB_IMAGE_CACHE:?Marb host configuration required}",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "init": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "NET_RAW",
+        "MKNOD"
+      ],
+      "pids_limit": 512,
+      "mem_limit": "512m",
+      "cpus": 0.5,
+      "stop_grace_period": "60s",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      },
+      "networks": [
+        "photos-data"
+      ],
+      "environment": {
+        "MARB_CACHE_PASSWORD": "${MARB_PHOTO_CACHE_PASSWORD:?Marb host configuration required}"
+      },
+      "command": [
+        "valkey-server",
+        "--appendonly",
+        "yes",
+        "--requirepass",
+        "${MARB_PHOTO_CACHE_PASSWORD:?Marb host configuration required}"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/photos/cache",
+          "target": "/data",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "REDISCLI_AUTH=\"$$MARB_CACHE_PASSWORD\" redis-cli ping | grep -qx PONG"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "retries": 8,
+        "start_period": "30s"
+      }
+    },
+    "immich-machine-learning": {
+      "image": "${MARB_IMAGE_ML:?Marb host configuration required}",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "init": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 512,
+      "mem_limit": "2560m",
+      "cpus": 2,
+      "stop_grace_period": "60s",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      },
+      "networks": [
+        "photos-ml",
+        "photos-ml-egress"
+      ],
+      "user": "${MARB_ML_UID:?Marb host configuration required}:${MARB_ML_GID:?Marb host configuration required}",
+      "environment": {
+        "HOME": "/cache",
+        "MACHINE_LEARNING_REQUEST_THREADS": "2",
+        "MACHINE_LEARNING_MODEL_INTER_OP_THREADS": "1",
+        "MACHINE_LEARNING_MODEL_INTRA_OP_THREADS": "2"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/photos/models",
+          "target": "/cache",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "disable": false
+      }
+    },
+    "immich-server": {
+      "image": "${MARB_IMAGE_PHOTO:?Marb host configuration required}",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "init": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 512,
+      "mem_limit": "3072m",
+      "cpus": 2,
+      "stop_grace_period": "60s",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      },
+      "networks": [
+        "photos-api",
+        "photos-data",
+        "photos-ml",
+        "photos-egress"
+      ],
+      "user": "${MARB_PHOTO_UID:?Marb host configuration required}:${MARB_PHOTO_GID:?Marb host configuration required}",
+      "environment": {
+        "DB_HOSTNAME": "photos-db",
+        "DB_USERNAME": "immich",
+        "DB_DATABASE_NAME": "immich",
+        "DB_PASSWORD": "${MARB_PHOTO_PASSWORD:?Marb host configuration required}",
+        "REDIS_HOSTNAME": "photos-cache",
+        "REDIS_PASSWORD": "${MARB_PHOTO_CACHE_PASSWORD:?Marb host configuration required}",
+        "CPU_CORES": "2",
+        "IMMICH_CONFIG_MACHINE_LEARNING_URLS": "http://immich-machine-learning:3003"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/photos/library",
+          "target": "/data",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "depends_on": {
+        "photos-db": {
+          "condition": "service_healthy"
+        },
+        "photos-cache": {
+          "condition": "service_healthy"
+        },
+        "immich-machine-learning": {
+          "condition": "service_healthy"
+        }
+      },
+      "healthcheck": {
+        "disable": false
+      }
+    },
+    "files-db": {
+      "image": "${MARB_IMAGE_PG:?Marb host configuration required}",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "init": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "NET_RAW",
+        "MKNOD"
+      ],
+      "pids_limit": 512,
+      "mem_limit": "768m",
+      "cpus": 1,
+      "stop_grace_period": "60s",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      },
+      "networks": [
+        "files-data"
+      ],
+      "environment": {
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "${MARB_FILES_ADMIN:?Marb host configuration required}",
+        "POSTGRES_DB": "nextcloud",
+        "POSTGRES_INITDB_ARGS": "--data-checksums",
+        "MARB_DB_ROLE": "nextcloud",
+        "MARB_DB_PASSWORD": "${MARB_FILES_PASSWORD:?Marb host configuration required}"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/files/postgres",
+          "target": "/var/lib/postgresql/data",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${MARB_ASSETS:?Marb host configuration required}/init-role.sh",
+          "target": "/docker-entrypoint-initdb.d/10-marb-role.sh",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "PGPASSWORD=\"$$MARB_DB_PASSWORD\" psql -w -h 127.0.0.1 -U \"$$MARB_DB_ROLE\" -d \"$$POSTGRES_DB\" -Atqc \"SELECT 1\" | grep -qx 1"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "retries": 8,
+        "start_period": "45s"
+      }
+    },
+    "files-cache": {
+      "image": "${MARB_IMAGE_CACHE:?Marb host configuration required}",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "init": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "NET_RAW",
+        "MKNOD"
+      ],
+      "pids_limit": 512,
+      "mem_limit": "512m",
+      "cpus": 0.5,
+      "stop_grace_period": "60s",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      },
+      "networks": [
+        "files-data"
+      ],
+      "environment": {
+        "MARB_CACHE_PASSWORD": "${MARB_FILES_CACHE_PASSWORD:?Marb host configuration required}"
+      },
+      "command": [
+        "valkey-server",
+        "--appendonly",
+        "yes",
+        "--requirepass",
+        "${MARB_FILES_CACHE_PASSWORD:?Marb host configuration required}"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/files/cache",
+          "target": "/data",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "REDISCLI_AUTH=\"$$MARB_CACHE_PASSWORD\" redis-cli ping | grep -qx PONG"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "retries": 8,
+        "start_period": "30s"
+      }
+    },
+    "nextcloud": {
+      "image": "${MARB_IMAGE_FILES:?Marb host configuration required}",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "init": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "NET_RAW",
+        "MKNOD"
+      ],
+      "pids_limit": 512,
+      "mem_limit": "2048m",
+      "cpus": 2,
+      "stop_grace_period": "60s",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      },
+      "networks": [
+        "files-api",
+        "files-data",
+        "files-egress"
+      ],
+      "environment": {
+        "POSTGRES_HOST": "files-db",
+        "POSTGRES_DB": "nextcloud",
+        "POSTGRES_USER": "nextcloud",
+        "POSTGRES_PASSWORD": "${MARB_FILES_PASSWORD:?Marb host configuration required}",
+        "NEXTCLOUD_ADMIN_USER": "marb-bootstrap",
+        "NEXTCLOUD_ADMIN_PASSWORD": "${MARB_FILES_ADMIN_PASSWORD:?Marb host configuration required}",
+        "NEXTCLOUD_TRUSTED_DOMAINS": "nextcloud localhost",
+        "REDIS_HOST": "files-cache",
+        "REDIS_HOST_PASSWORD": "${MARB_FILES_CACHE_PASSWORD:?Marb host configuration required}",
+        "APACHE_DISABLE_REWRITE_IP": "1"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/files/html",
+          "target": "/var/www/html",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "depends_on": {
+        "files-db": {
+          "condition": "service_healthy"
+        },
+        "files-cache": {
+          "condition": "service_healthy"
+        }
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "php",
+          "-r",
+          "$$c=stream_context_create([\"http\"=>[\"timeout\"=>3]]); $$s=@json_decode(@file_get_contents(\"http://127.0.0.1/status.php\",false,$$c),true); exit(!is_array($$s)||empty($$s[\"installed\"])||!empty($$s[\"maintenance\"])||!empty($$s[\"needsDbUpgrade\"])?1:0);"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "retries": 8,
+        "start_period": "180s"
+      }
+    },
+    "jellyfin": {
+      "image": "${MARB_IMAGE_MEDIA:?Marb host configuration required}",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "unless-stopped",
+      "init": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 512,
+      "mem_limit": "2048m",
+      "cpus": 2,
+      "stop_grace_period": "60s",
+      "logging": {
+        "driver": "local",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      },
+      "networks": [
+        "media-api",
+        "media-egress"
+      ],
+      "user": "${MARB_MEDIA_UID:?Marb host configuration required}:${MARB_MEDIA_GID:?Marb host configuration required}",
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/media/config",
+          "target": "/config",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/media/cache",
+          "target": "/cache",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${MARB_DATA:?Marb host configuration required}/media/library",
+          "target": "/media",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "curl",
+          "-fsS",
+          "--max-time",
+          "3",
+          "http://127.0.0.1:8096/health"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "retries": 8,
+        "start_period": "120s"
+      }
+    }
+  },
+  "networks": {
+    "core-db": {
+      "driver": "bridge",
+      "internal": true,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "photos-api": {
+      "driver": "bridge",
+      "internal": true,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "photos-data": {
+      "driver": "bridge",
+      "internal": true,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "photos-ml": {
+      "driver": "bridge",
+      "internal": true,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "photos-ml-egress": {
+      "driver": "bridge",
+      "internal": false,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "photos-egress": {
+      "driver": "bridge",
+      "internal": false,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "files-api": {
+      "driver": "bridge",
+      "internal": true,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "files-data": {
+      "driver": "bridge",
+      "internal": true,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "files-egress": {
+      "driver": "bridge",
+      "internal": false,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "media-api": {
+      "driver": "bridge",
+      "internal": true,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    },
+    "media-egress": {
+      "driver": "bridge",
+      "internal": false,
+      "labels": {
+        "io.marb.installation": "${MARB_INSTALLATION:?Marb host configuration required}"
+      }
+    }
+  }
+}
