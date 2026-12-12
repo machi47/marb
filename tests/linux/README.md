@@ -1,0 +1,23 @@
+# Lane 03 verification
+
+Local deterministic tests:
+```sh
+python3 -m unittest discover -s tests/linux -v
+sudo python3 -m unittest discover -s tests/linux -v
+bash -n deployment/linux/install.sh deployment/linux/uninstall.sh
+systemd-analyze verify deployment/linux/marb-stack.service deployment/linux/marb-health.service deployment/linux/marb-health.timer
+```
+Non-root skips filesystem tests. Root tests create only temporary synthetic directories and numeric ownership, not real accounts. The upgrade tests use real cp/rsync/xattrs/hardlinks and mock image resolution and stopped-project checks. They are not a database migration test. Docker and rsync must be independently qualified; systemd verification needs a real docker.service.
+
+## Real engine qualification — DISPOSABLE VM ONLY
+Use a fresh x86_64 Debian/Ubuntu VM with systemd, adequate RAM/disk for all services and a rootful Docker Compose v2 daemon. No production users, no personal data, no unrelated workloads. Review the candidate image catalog and vulnerability reports first. Record exact Marb SHA, distro, kernel, Docker/Compose versions and host specs. Never run against any existing Marb install.
+```sh
+sudo python3 tests/linux/smoke.py install --disposable-vm --install-prerequisites
+# Reboot the disposable VM manually.
+sudo python3 tests/linux/smoke.py verify-reboot --disposable-vm
+sudo python3 tests/linux/smoke.py upgrade-rollback --disposable-vm
+sudo python3 tests/linux/smoke.py remove-retain --disposable-vm
+```
+Install phase uses real pinned engines and all nine health checks, verifies absence of exposed provider ports and privileged containers, non-superuser core role, synthetic SQL row/file, idempotence, and unexpected crash recovery using a pidfd against only a labeled test DB container. The boot phase requires a changed boot ID. Upgrade phase rehearses same-version clone/rollback, not an actual migration. Removal checks persistence through reinstall and leaves roots/credentials for inspection. Do not delete any retained data except by discarding the disposable VM. Script refuses absent explicit opt-in or an existing installation at install phase. It emits only safe pass/fail summaries. Inspect local logs if a phase fails; never publish raw credential-bearing output.
+
+Additional acceptance gates not covered by this script: provider setup and actual adapter integration/migration using synthetic accounts, encrypted external gateway and firewall boundary, provider egress policy, security scan/SBOM and license review, missing disk/reboot on separate disk, clean-exit recovery policy, real GPU capability and WSL2 interoperability. These are separate evidence and cannot be inferred from successful engine health.
