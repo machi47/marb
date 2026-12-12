@@ -24,6 +24,7 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
     private static readonly TimeSpan Lease = TimeSpan.FromSeconds(45);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private DateTimeOffset nextDiscovery = DateTimeOffset.MinValue;
+    private int recoveryOffset;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -58,7 +59,9 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
         var store = new CompressionArtifactStore(options);
         // Reconcile a bounded number of old attempts, including cancellation/expired leases.
         // The coordinator is the sole authority on whether an object can be deleted.
-        foreach (var intent in store.PendingIntents())
+        var pending = store.PendingIntents(recoveryOffset, 32, out int nextOffset);
+        recoveryOffset = nextOffset;
+        foreach (var intent in pending)
         {
             var decision = await coordinator.ResolveAttemptAsync(intent, ct);
             if (decision == RecoveryDecision.ActiveOrUnknown) continue;
@@ -70,7 +73,8 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
         await using (permit)
         {
             var lease = await queue.TryLeaseAsync(workerId, [CompressionOperations.JobType], Lease, ct);
-            var codec = sp.GetService<NativeCodec>();
+            var codec = CompressionModule.CreateCodec(sp);
+            if (codec is null) capabilities.Set(null);
             if (lease is null)
             {
                 if (codec is not null && DateTimeOffset.UtcNow >= nextDiscovery)
@@ -87,13 +91,40 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
     private async Task DiscoverAsync(NativeCodec codec, ICompressionWorkloadSignal signal, CancellationToken ct)
     {
         if (!await signal.MayContinueAsync(ct)) return;
-        // Native smoke writes only bounded stdout; host sandbox still required.
-        string root = Path.GetFullPath(options.RootPath!);
+        // Confine the synthetic smoke to an empty private workspace, never the whole object store.
+        string workspace = Path.Combine(Path.GetFullPath(options.RootPath!), "smoke-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var monitorStop = new CancellationTokenSource();
         deadline.CancelAfter(TimeSpan.FromSeconds(45));
-        try { capabilities.Set(await codec.DiscoverAsync(root, deadline.Token)); }
+        var monitor = MonitorDiscoveryAsync(deadline, monitorStop.Token);
+        try { capabilities.Set(await codec.DiscoverAsync(workspace, deadline.Token)); }
         catch (CompressionFailure) { capabilities.Set(null); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { capabilities.Set(null); }
+        finally
+        {
+            monitorStop.Cancel();
+            await monitor;
+            Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    private async Task MonitorDiscoveryAsync(CancellationTokenSource operation, CancellationToken stop)
+    {
+        try
+        {
+            while (!stop.IsCancellationRequested && !operation.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), stop);
+                await using var scope = scopes.CreateAsyncScope();
+                var signal = scope.ServiceProvider.GetRequiredService<ICompressionWorkloadSignal>();
+                using var tick = CancellationTokenSource.CreateLinkedTokenSource(stop, operation.Token);
+                tick.CancelAfter(TimeSpan.FromSeconds(5));
+                if (!await signal.MayContinueAsync(tick.Token)) { operation.Cancel(); return; }
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested || operation.IsCancellationRequested) { }
+        catch (Exception) { operation.Cancel(); }
     }
 
     private async Task ProcessAsync(IJobQueue queue, ICompressionCoordinator coordinator,
@@ -199,7 +230,12 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
             {
                 // A stale lease cannot complete; the next worker checks the durable commit record.
                 bool accepted = await queue.CompleteAsync(lease, outcome, cleanup.Token);
-                if (!accepted) log.LogInformation("Compression completion rejected for {JobId}; lease expired or cancelled", lease.Job.Id);
+                if (!accepted)
+                {
+                    var current = await queue.GetAsync(lease.Job.OwnerScope, lease.Job.Id, cleanup.Token);
+                    if (current?.State != JobState.Succeeded || outcome.Outcome != LeaseOutcome.Succeeded)
+                        log.LogInformation("Compression completion rejected for {JobId}; reconcile lease/commit", lease.Job.Id);
+                }
             }
             catch (Exception e) { log.LogWarning("Compression completion deferred ({ErrorType})", e.GetType().Name); }
         }

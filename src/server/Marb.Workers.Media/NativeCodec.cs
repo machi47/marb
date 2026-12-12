@@ -8,7 +8,7 @@ namespace Marb.Workers.Media;
 
 public sealed record EncoderCapability(string Codec, string Backend, bool Available, string? Reason);
 public sealed record NativeCapabilities(bool ProbeAvailable, bool PixelLosslessAvailable,
-    IReadOnlyList<EncoderCapability> Encoders);
+    IReadOnlyList<EncoderCapability> Encoders, bool SeekableOutputAvailable);
 
 /// Conservative v0.1 native profile. Never changes provider originals. Unknown metadata,
 /// formats, HDR, rotation, unsupported streams or timing changes fail closed.
@@ -71,7 +71,7 @@ public sealed partial class NativeCodec(VerifiedTools tools, ProcessingLimits li
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         catch (CompressionFailure) { }
-        return new(true, pixel, result);
+        return new(true, pixel, result, tools.SupportsSeekableOutput);
     }
 
     public async Task<(string Codec, bool PixelExact)> EncodeAsync(string input, string output,
@@ -92,6 +92,8 @@ public sealed partial class NativeCodec(VerifiedTools tools, ProcessingLimits li
         var sourceFrames = await FramesAsync(input, workspace, ct);
         if (sourceFrames.Length == 0 || sourceFrames.Length > limits.MaxVideoFrames)
             throw new CompressionFailure("frame_limit_exceeded");
+        if (!tools.SupportsSeekableOutput && src.GetProperty("streams").GetArrayLength() != 1)
+            throw new CompressionFailure("seekable_output_required");
         var sourcePackets = await CopiedPacketsAsync(input, src, workspace, ct);
         // Hardware quality is not equated to CRF. Use hardware only for explicit bitrate.
         var encoders = new List<string>();
@@ -217,11 +219,20 @@ public sealed partial class NativeCodec(VerifiedTools tools, ProcessingLimits li
             if (value != "" && value != "unknown" && value != "unspecified")
                 args.AddRange([pair.Item2, value]);
         }
-        // delay_moov retains initial timing more faithfully than empty_moov. Validate
-        // every video timestamp and all copied packet hashes/times before publishing.
-        args.AddRange(["-movflags", "+frag_keyframe+delay_moov+default_base_moof+use_metadata_tags",
-            "-f", "mp4", "pipe:1"]);
-        await WriteNativeAsync(Ffmpeg, args, output, workspace, spec.MaxOutputBytes, ct);
+        // Standard MP4 preserves AAC edit-list/priming and mov_text packet timing.
+        // The host must enforce a hard OS file-size limit. Fragmented pipe output is
+        // available for video-only sources when no seekable runner is qualified.
+        if (tools.SupportsSeekableOutput)
+        {
+            args.AddRange(["-movflags", "+faststart+use_metadata_tags", "-f", "mp4", "-n", output]);
+            await tools.RunFileAsync(Ffmpeg, args, workspace, output, spec.MaxOutputBytes, ct);
+        }
+        else
+        {
+            args.AddRange(["-movflags", "+frag_keyframe+delay_moov+default_base_moof+use_metadata_tags",
+                "-f", "mp4", "pipe:1"]);
+            await WriteNativeAsync(Ffmpeg, args, output, workspace, spec.MaxOutputBytes, ct);
+        }
     }
 
     private List<string> BaseArgs(string encoder)
@@ -377,6 +388,9 @@ public sealed partial class NativeCodec(VerifiedTools tools, ProcessingLimits li
         using var doc = JsonDocument.Parse(json);
         var frames = doc.RootElement.GetProperty("frames").EnumerateArray().ToArray();
         if (frames.Length > limits.MaxVideoFrames) throw new CompressionFailure("frame_limit_exceeded");
+        if (frames.Any(f => f.TryGetProperty("side_data_list", out var side) &&
+            side.EnumerateArray().Any(d => S(d, "side_data_type") != "H.26[45] User Data Unregistered SEI message")))
+            throw new CompressionFailure("video_frame_metadata_unsupported");
         var times = frames.Select(f => D(f, "best_effort_timestamp_time")).ToArray();
         if (times.Any(t => !double.IsFinite(t)) ||
             times.Where((t, i) => i > 0 && t <= times[i - 1]).Any())

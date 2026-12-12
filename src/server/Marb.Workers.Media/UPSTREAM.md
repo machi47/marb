@@ -26,4 +26,7 @@ Security: use a restricted service identity and OS-enforced filesystem/network/p
 memory, CPU and disk quotas for native tools. FFmpeg protocol and format whitelists,
 bounded pipe writes, thread limits, timeout and digest verification are defense in depth,
 not a sandbox. Native codec service must remain unavailable until a qualified host
-runner is injected. LocalDevelopmentProcessRunner is for synthetic tests only.
+runner is injected. Standard MP4 requires ISeekableNativeProcessRunner with OS-enforced
+hard file-size and aggregate workspace limits (e.g. Linux RLIMIT_FSIZE plus filesystem
+quota). FFmpeg -fs is approximate and is not a quota mechanism. Without this runner,
+the pipe-based fallback accepts video-only input; AAC/subtitle jobs fail explicitly. LocalDevelopmentProcessRunner is for synthetic tests only.

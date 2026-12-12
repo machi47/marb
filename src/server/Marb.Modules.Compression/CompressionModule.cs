@@ -14,7 +14,8 @@ public sealed record CompressionModeCapability(CompressionMode Mode, CapabilityS
 public sealed record CompressionCapabilities(IReadOnlyList<CompressionModeCapability> Modes,
     IReadOnlyList<EncoderCapability> Encoders, long MaxInputBytes, long MaxOutputBytes,
     int MaxVideoSeconds, bool OriginalReplacementSupported, bool OriginalsRetained,
-    IReadOnlyList<SourceFormat> PixelLosslessFormats, IReadOnlyList<SourceFormat> VideoFormats);
+    IReadOnlyList<SourceFormat> PixelLosslessFormats, IReadOnlyList<SourceFormat> VideoFormats,
+    bool SeekableMp4Available);
 
 public sealed class CompressionModule : IMarbModule
 {
@@ -28,15 +29,8 @@ public sealed class CompressionModule : IMarbModule
         services.TryAddSingleton(configuration.GetSection("Compression:Storage").Get<CompressionStorageOptions>() ?? new());
         services.TryAddSingleton(configuration.GetSection("Compression:Native").Get<NativeToolchain>() ?? new());
         services.TryAddSingleton<CompressionCapabilitySnapshot>();
-        // Do not register a development process runner in the production gateway.
-        // Factory returns null when the isolated host runner or pins are absent; callers fail closed.
-        services.TryAddSingleton<NativeCodec>(sp =>
-        {
-            var runner = sp.GetService<INativeProcessRunner>();
-            var pins = sp.GetRequiredService<NativeToolchain>();
-            return runner is null || pins.Ffmpeg is null || pins.Ffprobe is null
-                ? null! : new NativeCodec(new(runner, pins, limits), limits);
-        });
+        // No default native runner. Host supplies isolated INativeProcessRunner and
+        // optionally ISeekableNativeProcessRunner on the same service instance.
         services.AddHostedService<CompressionWorker>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IProviderHealth, CompressionHealth>());
     }
@@ -48,6 +42,15 @@ public sealed class CompressionModule : IMarbModule
         group.MapPost("/jobs", AdmitAsync);
         group.MapGet("/jobs/{jobId:guid}/result", ResultAsync);
         // Shared /api/v1/jobs handles scoped status and cancellation, not a rival job API.
+    }
+
+    internal static NativeCodec? CreateCodec(IServiceProvider sp)
+    {
+        var runner = sp.GetService<INativeProcessRunner>();
+        var pins = sp.GetRequiredService<NativeToolchain>();
+        var limits = sp.GetRequiredService<ProcessingLimits>();
+        return runner is null || pins.Ffmpeg is null || pins.Ffprobe is null
+            ? null : new NativeCodec(new(runner, pins, limits), limits);
     }
 
     public static CompressionCapabilities ReadCapabilities(IServiceProvider sp)
@@ -77,7 +80,8 @@ public sealed class CompressionModule : IMarbModule
                     !integration ? "provider_or_quota_coordination_unavailable" : "native_smoke_unavailable");
         }).ToArray();
         return new(modes, native?.Encoders ?? [], limits.MaxInputBytes, limits.MaxOutputBytes,
-            limits.MaxVideoSeconds, false, true, [SourceFormat.Ppm], [SourceFormat.Mp4]);
+            limits.MaxVideoSeconds, false, true, [SourceFormat.Ppm], [SourceFormat.Mp4],
+            native?.SeekableOutputAvailable == true);
     }
 
     private static async Task<IResult> AdmitAsync(HttpContext http, CompressionRequest request)

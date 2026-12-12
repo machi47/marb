@@ -65,6 +65,8 @@ public interface ICompressionCoordinator
     /// the derivative quota and catalog + original linkage for the sealed provider reference.
     /// A crash after external commit must replay the same result for (scope, job ID).
     /// This call MUST reject cancellation, stale fence, wrong scope/version or expired quota.
+    /// Serialize shared job completion/cancellation with the commit (same transaction or an
+    /// accepted commit-intent barrier). A job must not become Cancelled after a committed result.
     Task<CompressionResult> CommitAsync(JobLease lease, CompressionJobPayload payload,
         AttemptBudget budget, string providerReference, ArtifactReceipt receipt, CancellationToken ct);
 

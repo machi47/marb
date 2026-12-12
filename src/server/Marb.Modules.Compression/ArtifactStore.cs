@@ -96,10 +96,13 @@ public sealed class CompressionArtifactStore
     }
 
     /// Recovery is bounded. Invalid journals are not silently deleted; operator must investigate.
-    public IEnumerable<AttemptIntent> PendingIntents(int limit = 32)
+    public IReadOnlyList<AttemptIntent> PendingIntents(int offset, int limit, out int nextOffset)
     {
-        if (limit is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(limit));
-        foreach (string dir in Directory.EnumerateDirectories(staging).Take(limit))
+        if (offset < 0 || limit is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(limit));
+        var found = new List<AttemptIntent>();
+        string[] dirs = Directory.EnumerateDirectories(staging).Skip(offset).Take(limit + 1).ToArray();
+        nextOffset = dirs.Length > limit ? checked(offset + limit) : 0;
+        foreach (string dir in dirs.Take(limit))
         {
             if (!Guid.TryParseExact(Path.GetFileName(dir), "N", out Guid id) ||
                 (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
@@ -110,11 +113,12 @@ public sealed class CompressionArtifactStore
             AttemptIntent? intent;
             try { intent = JsonSerializer.Deserialize<AttemptIntent>(File.ReadAllBytes(path), Json); }
             catch (JsonException) { continue; }
-            if (intent is not null && intent.AttemptId == id && intent.Scope.IsValid &&
+            if (intent is not null && intent.AttemptId == id && intent.Scope is { IsValid: true } &&
                 intent.JobId != Guid.Empty && intent.ObjectId != Guid.Empty && intent.Fence > 0 &&
                 intent.TemporaryReservationId != Guid.Empty && intent.DerivativeReservationId != Guid.Empty)
-                yield return intent;
+                found.Add(intent);
         }
+        return found;
     }
 
     // Keep intent until quota cleanup is acknowledged. Deleting payload and journal are separate

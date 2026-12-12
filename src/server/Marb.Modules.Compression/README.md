@@ -31,7 +31,8 @@ Coordination required (#10):
   logical bytes, SHA, format, timestamps and paired flags.
 - 01/08 implement ICompressionCoordinator using real quota/catalog/job services and an
   atomic DB transaction or durable recoverable outbox. Admit before enqueue, worker
-  reauthorize and verify fence, commit derivative idempotently, resolve ambiguous effects.
+  reauthorize and verify fence, commit derivative idempotently, resolve ambiguous effects, and serialize job completion
+  and cancellation with the commit or a durable commit-intent barrier.
   Account for the temporary snapshot, maximum derivative, receipt and journal budget.
   Reserve derivative separately before enqueue (conservative double accounting while staged).
   Quota commit includes the persistent manifest overhead or its actual allocated bytes;
@@ -47,7 +48,12 @@ Coordination required (#10):
   build worker/tests on Windows and Linux, run device fixtures only on available hardware.
 
 Native qualification profiles are intentionally narrow: strict P6 RGB image to PNG, SDR
-H.264/MPEG4 MP4 to H.264 fragmented MP4, optional audio/subtitle copy only if exact timing
-and packet checks succeed. HDR, rotations, unknown metadata, paired transforms, unsupported
+H.264/MPEG4 MP4 to standard H.264 MP4 with a hard-cap seekable host runner, or fragmented
+video-only MP4 through a bounded pipe. AAC and mov_text copy require the seekable runner
+and exact packet, timing and metadata checks. A Linux synthetic prlimit test demonstrated
+that the seekable path preserves AAC priming and subtitle packet timing; see test evidence.
+Host runner must enforce hard file-size AND aggregate workspace limits, not FFmpeg -fs.
+Generic unregistered encoder SEI may be regenerated; unknown specialized frame side data
+is rejected. The source original is always retained. HDR, rotations, unknown metadata, paired transforms, unsupported
 geometry, and timing/metadata changes fail without touching originals. No JPEG/HEIC savings
 claim; reversible Brotli rejects non-savings. No destructive replacement, no source deletion.

@@ -19,6 +19,14 @@ public interface INativeProcessRunner
     Task RunAsync(ProcessInvocation invocation, Stream stdout, CancellationToken ct);
 }
 
+/// Optional host runner for standard seekable MP4. Hard file-size and aggregate workspace
+/// quotas MUST be enforced by the OS, not by polling or FFmpeg's approximate -fs switch.
+/// The output path is private, absent, inside the invocation workspace; stdout remains bounded.
+public interface ISeekableNativeProcessRunner : INativeProcessRunner
+{
+    Task RunFileAsync(ProcessInvocation invocation, string outputPath, long maxFileBytes, CancellationToken ct);
+}
+
 public sealed class LocalDevelopmentProcessRunner : INativeProcessRunner
 {
     public async Task RunAsync(ProcessInvocation call, Stream stdout, CancellationToken ct)
@@ -83,6 +91,26 @@ public sealed class LocalDevelopmentProcessRunner : INativeProcessRunner
 public sealed class VerifiedTools(INativeProcessRunner runner, NativeToolchain config, ProcessingLimits limits)
 {
     public NativeToolchain Config => config;
+    public bool SupportsSeekableOutput => runner is ISeekableNativeProcessRunner;
+
+    public async Task RunFileAsync(PinnedExecutable? tool, IReadOnlyList<string> args, string workspace,
+        string output, long cap, CancellationToken ct)
+    {
+        if (tool is null || runner is not ISeekableNativeProcessRunner seekable)
+            throw new CompressionFailure("seekable_output_required");
+        if (cap <= 0 || cap > limits.MaxOutputBytes ||
+            Path.GetDirectoryName(Path.GetFullPath(output)) != Path.GetFullPath(workspace) ||
+            File.Exists(output) || Directory.Exists(output))
+            throw new CompressionFailure("invalid_native_invocation");
+        await seekable.RunFileAsync(new(tool.Path, args, workspace, 64 * 1024,
+            TimeSpan.FromSeconds(limits.TimeoutSeconds)), output, cap, ct);
+        var file = new FileInfo(output);
+        if (!file.Exists || file.Length <= 0 || file.Length > cap ||
+            (file.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new CompressionFailure("byte_limit_exceeded");
+        await using var flush = new FileStream(output, FileMode.Open, FileAccess.Write, FileShare.None);
+        flush.Flush(true);
+    }
 
     public async Task VerifyAsync(PinnedExecutable? tool, string workspace, bool vips, CancellationToken ct)
     {
