@@ -123,7 +123,7 @@
       if (!idempotencyKey || lastImportBody !== encoded || job?.state === 'failed' || job?.state === 'cancelled') idempotencyKey = crypto.randomUUID();
       lastImportBody = encoded;
       job = decodeJob(await actions.json('POST', '/api/v1/imports', body, context.signal, {'Idempotency-Key': idempotencyKey}));
-      sourceUrl = ''; sourceHash = ''; consent = false;
+      sourceUrl = ''; sourceHash = ''; consent = false; idempotencyKey = ''; lastImportBody = '';
     } catch { if (!closed) importError = 'Import was not accepted. Check the source, permissions, quota, and connection.'; }
     finally { importBusy = false; }
   }

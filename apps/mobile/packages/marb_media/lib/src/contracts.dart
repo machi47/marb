@@ -16,7 +16,7 @@ int nonnegative(Json value, String key) {
   if (field is! int || field < 0) throw FormatException('Invalid ' + key);
   return field;
 }
-final _ref = RegExp(r'^[A-Za-z0-9_-]{16,2048}$');
+final _ref = RegExp(r'^[A-Za-z0-9_-]{16,16384}$');
 final _uuid = RegExp(r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$');
 String reference(Object? value) {
   if (value is! String || !_ref.hasMatch(value)) throw const FormatException('Invalid media reference');
@@ -57,11 +57,12 @@ final class MediaLibrary {
 }
 final class MediaItem {
   final String id, name, type;
-  final int durationTicks, resumeTicks;
+  final int? durationTicks;
+  final int resumeTicks;
   MediaItem.fromJson(Json json)
     : id = reference(json['id']), name = requiredString(json, 'name'),
       type = requiredString(json, 'type'),
-      durationTicks = nonnegative(json, 'durationTicks'),
+      durationTicks = json['durationTicks'] == null ? null : nonnegative(json, 'durationTicks'),
       resumeTicks = nonnegative(json, 'resumeTicks');
 }
 final class PlaybackPlan {
@@ -81,11 +82,11 @@ final class ImportJob {
   final String id, state;
   final double? progress;
   ImportJob.fromJson(Json json)
-    : id = requiredString(json, 'id'), state = requiredString(json, 'state'),
+    : id = requiredString(json, 'id'), state = requiredString(json, 'state').toLowerCase(),
       progress = (json['progress'] as num?)?.toDouble() {
     jobPath(id);
     if (json['type'] != 'media.url_import' ||
-        !['Queued','Running','Succeeded','Failed','Cancelled'].contains(state) ||
+        !['queued','running','succeeded','failed','cancelled'].contains(state) ||
         (progress != null && (!progress!.isFinite || progress! < 0 || progress! > 1))) {
       throw const FormatException('Invalid import state');
     }
