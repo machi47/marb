@@ -79,9 +79,16 @@ String _status(int code) => switch (code) {
 };
 /// One per enrolled session. Uses platform TLS validation; never bypasses certificates.
 /// A lane 09 trust adapter must establish the origin and identity before supplying credentials.
+abstract interface class MarbJsonTransport {
+  Future<Object?> request(String method, String path, {Map<String, Object?>? body, String? bearer});
+  void close();
+}
 class MarbApi {
   MarbApi({required Uri origin, String? bearer, HttpClient Function()? clientFactory})
-    : origin = gatewayOrigin(origin.toString()), _bearer = bearer, _factory = clientFactory ?? HttpClient.new;
+    : origin = gatewayOrigin(origin.toString()), _bearer = bearer, _factory = clientFactory ?? HttpClient.new, _transport = null;
+  MarbApi.withTransport({required Uri origin, required MarbJsonTransport transport, String? bearer})
+    : origin = gatewayOrigin(origin.toString()), _bearer = bearer, _factory = HttpClient.new, _transport = transport;
+  final MarbJsonTransport? _transport;
   final Uri origin;
   final HttpClient Function() _factory;
   String? _bearer;
@@ -92,12 +99,19 @@ class MarbApi {
   void close() {
     _closed = true;
     _bearer = null;
+    _transport?.close();
     for (final client in _active) { client.close(force: true); }
     _active.clear();
   }
   Future<Object?> get(String path) async {
     if (_closed) throw const MarbApiException(0, 'Session closed.');
     final uri = gatewayUri(origin, path);
+    if (_transport != null) {
+      final result = await _transport.request('GET', path, bearer: _bearer);
+      if (_closed) throw const MarbApiException(0, 'Session closed.');
+      return result;
+    }
+    if (_bearer != null) throw const MarbApiException(0, 'Paired credentials require the verified transport.');
     final client = _factory()..connectionTimeout = deadline;
     _active.add(client);
     final timer = Timer(deadline, () => client.close(force: true));
@@ -129,10 +143,128 @@ class MarbApi {
       _active.remove(client);
     }
   }
+  Future<Object?> post(String path, {Map<String,Object?>? body}) async {
+    if (_closed || _transport == null) throw const MarbApiException(0, 'Verified transport required.');
+    gatewayUri(origin, path);
+    final result = await _transport.request('POST', path, body: body, bearer: _bearer);
+    if (_closed) throw const MarbApiException(0, 'Session closed.');
+    return result;
+  }
   Future<MarbServer> server() async => MarbServer.fromJson(await get('/api/v1/server'));
 }
 class MarbFeatureContext {
   const MarbFeatureContext({required this.api, required this.serverId, required this.userId});
   final MarbApi api;
   final String serverId, userId;
+}
+
+String canonicalUuid(Object? raw) {
+  final value=requiredString(raw).toLowerCase();
+  if(!RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$').hasMatch(value) ||
+     value=='00000000-0000-0000-0000-000000000000') throw const FormatException('Invalid identity');
+  return value;
+}
+String sessionToken(Object? raw) {
+  final token=requiredString(raw);
+  if(!RegExp(r'^[0-9a-f]{64}$').hasMatch(token)) throw const FormatException('Invalid credentials');
+  return token;
+}
+DateTime wireTime(Object? raw) {
+  final s=requiredString(raw);
+  if(!RegExp(r'(Z|[+-]\d\d:\d\d)$').hasMatch(s)) throw const FormatException('Invalid timestamp');
+  return DateTime.parse(s).toUtc();
+}
+class MarbSessionTokens {
+  const MarbSessionTokens._(this.userId,this.householdId,this.deviceId,this.sessionId,this.accessToken,this.refreshToken,this.accessExpiresAt,this.refreshExpiresAt);
+  final String userId,householdId,deviceId,sessionId,accessToken,refreshToken;
+  final DateTime accessExpiresAt,refreshExpiresAt;
+  factory MarbSessionTokens.fromJson(Object? value,{DateTime? now,bool allowExpiredAccess=false}) {
+    final v=jsonObject(value), t=(now??DateTime.now()).toUtc();
+    final a=wireTime(v['accessExpiresAt']),r=wireTime(v['refreshExpiresAt']);
+    final access=sessionToken(v['accessToken']),refresh=sessionToken(v['refreshToken']);
+    if((!allowExpiredAccess&&!a.isAfter(t))||!r.isAfter(t)||r.isBefore(a)||access==refresh) throw const FormatException('Invalid or expired session');
+    return MarbSessionTokens._(canonicalUuid(v['userId']),canonicalUuid(v['householdId']),canonicalUuid(v['deviceId']),canonicalUuid(v['sessionId']),access,refresh,a,r);
+  }
+  bool sameIdentity(MarbSessionTokens other)=>userId==other.userId&&householdId==other.householdId&&deviceId==other.deviceId&&sessionId==other.sessionId;
+  Map<String,dynamic> toJson()=>{'userId':userId,'householdId':householdId,'deviceId':deviceId,'sessionId':sessionId,'accessToken':accessToken,'refreshToken':refreshToken,'accessExpiresAt':accessExpiresAt.toIso8601String(),'refreshExpiresAt':refreshExpiresAt.toIso8601String()};
+  @override String toString()=>'MarbSessionTokens [redacted]';
+}
+class MarbUser {
+  const MarbUser(this.userId,this.householdId,this.username,this.displayName,this.role,this.disabled);
+  final String userId,householdId,username,displayName,role;
+  final bool disabled;
+  factory MarbUser.fromJson(Object? value) {
+    final v=jsonObject(value),role=requiredString(v['role']);
+    if(!['admin','member'].contains(role)||v['disabled'] is! bool)throw const FormatException('Invalid user');
+    return MarbUser(canonicalUuid(v['userId']),canonicalUuid(v['householdId']),requiredString(v['username']),requiredString(v['displayName']),role,v['disabled'] as bool);
+  }
+}
+enum StorageScope { privateUser, householdLibrary }
+extension StorageScopeWire on StorageScope {
+  String get wire=>this==StorageScope.privateUser?'PrivateUser':'HouseholdLibrary';
+  String get label=>this==StorageScope.privateUser?'Personal':'Household';
+}
+int byteCount(Object? value) {
+  if(value is! int||value<0)throw const FormatException('Invalid byte count');
+  return value;
+}
+int? optionalCount(Object? value)=>value==null?null:byteCount(value);
+bool boolField(Object? value) {
+  if(value is! bool)throw const FormatException('Invalid flag');
+  return value;
+}
+class MarbStorage {
+  const MarbStorage(this.assetCount,this.logicalBytes,this.enforcementAvailable,this.limitBytes,this.originalBytes,this.derivativeBytes,this.temporaryBytes,this.reservedBytes,this.physicalFreeBytes);
+  final int assetCount,logicalBytes;
+  final bool enforcementAvailable;
+  final int? limitBytes,originalBytes,derivativeBytes,temporaryBytes,reservedBytes,physicalFreeBytes;
+  factory MarbStorage.fromJson(Object? raw,StorageScope expected,MarbUser user) {
+    final v=jsonObject(raw),s=jsonObject(v['scope']),c=jsonObject(v['catalog']);
+    final id=canonicalUuid(s['scopeId']),hh=canonicalUuid(s['householdId']);
+    if(s['kind']!=expected.wire||hh!=user.householdId||id!=(expected==StorageScope.privateUser?user.userId:user.householdId))throw const FormatException('Storage identity mismatch');
+    final enforced=boolField(v['enforcementAvailable']);
+    if(v['quota']==null) {
+      if(enforced)throw const FormatException('Invalid quota enforcement');
+      return MarbStorage(byteCount(c['assetCount']),byteCount(c['logicalBytes']),false,null,null,null,null,null,null);
+    }
+    final q=jsonObject(v['quota']),qs=jsonObject(q['scope']);
+    if(qs['kind']!=s['kind']||canonicalUuid(qs['scopeId'])!=id||canonicalUuid(qs['householdId'])!=hh||boolField(q['enforcementAvailable'])!=enforced)throw const FormatException('Quota scope mismatch');
+    return MarbStorage(byteCount(c['assetCount']),byteCount(c['logicalBytes']),enforced,optionalCount(q['limitBytes']),byteCount(q['originalBytes']),byteCount(q['derivativeBytes']),byteCount(q['temporaryBytes']),byteCount(q['reservedBytes']),optionalCount(q['physicalFreeBytes']));
+  }
+}
+class MarbJob {
+  const MarbJob(this.id,this.type,this.state,this.attempt,this.progress,this.safeErrorCode);
+  final String id,type,state;
+  final int attempt;
+  final num? progress;
+  final String? safeErrorCode;
+  factory MarbJob.fromJson(Object? raw) {
+    final v=jsonObject(raw),state=requiredString(v['state']).toLowerCase(),progress=v['progress'];
+    if(!['queued','running','succeeded','failed','cancelled'].contains(state)||(progress!=null&&(progress is! num||!progress.isFinite)))throw const FormatException('Invalid job');
+    return MarbJob(canonicalUuid(v['id']),requiredString(v['type']),state,byteCount(v['attempt']),progress as num?,optionalString(v['safeErrorCode']));
+  }
+}
+class MarbJobPage {
+  const MarbJobPage(this.items,this.nextCursor);
+  final List<MarbJob> items;
+  final String? nextCursor;
+  factory MarbJobPage.fromJson(Object? raw) {
+    final v=jsonObject(raw),items=v['items'];
+    if(items is! List||items.length>100)throw const FormatException('Invalid job page');
+    final jobs=items.map(MarbJob.fromJson).toList();
+    if(jobs.map((j)=>j.id).toSet().length!=jobs.length)throw const FormatException('Duplicate job IDs');
+    return MarbJobPage(List.unmodifiable(jobs),optionalString(v['nextCursor']));
+  }
+}
+extension MarbCoreReads on MarbApi {
+  Future<MarbUser> me() async=>MarbUser.fromJson(await get('/api/v1/auth/me'));
+  Future<MarbStorage> storage(StorageScope scope,MarbUser user) async=>MarbStorage.fromJson(await get('/api/v1/storage?scopeKind=${scope.wire}'),scope,user);
+  Future<MarbJobPage> jobs(StorageScope scope,{String? cursor}) async=>MarbJobPage.fromJson(await get('/api/v1/jobs?scopeKind=${scope.wire}&limit=50${cursor==null?'':'&cursor=${Uri.encodeQueryComponent(cursor)}'}'));
+  Future<List<MarbUser>> users(MarbUser user) async {
+    final raw=await get('/api/v1/users');
+    if(raw is! List||raw.length>1000)throw const FormatException('Invalid household members');
+    final users=raw.map(MarbUser.fromJson).toList();
+    if(users.any((u)=>u.householdId!=user.householdId)||users.map((u)=>u.userId).toSet().length!=users.length)throw const FormatException('Invalid household members');
+    return List.unmodifiable(users);
+  }
 }
