@@ -14,7 +14,8 @@ namespace Marb.Modules.Files;
 
 public sealed record NewFolder(string? folder,string name);
 public sealed record MoveFile(string locator,string? folder,string name,string etag);
-internal sealed record MutationReceipt(string Fingerprint,FileEntry? Result);
+public sealed record CopyFile(string locator,string? folder,string name,string etag);
+internal sealed record MutationReceipt(string Binding,string Fingerprint,FileEntry? Result);
 
 public sealed class FilesModule : IMarbModule
 {
@@ -41,6 +42,11 @@ public sealed class FilesModule : IMarbModule
     public void MapEndpoints(RouteGroupBuilder routes)
     {
         var group=routes.MapGroup("/files");
+        group.AddEndpointFilter(async (context,next)=>
+        {
+            context.HttpContext.Response.Headers.CacheControl="private, no-store";
+            return await next(context);
+        });
         group.MapGet("",async (string? folder,string? cursor,int? limit,FilesAccess access,CancellationToken ct)=>
             await access.PageAsync(await access.GetAsync("files.read",ct),folder,null,cursor,limit,ct));
         group.MapGet("/search",async (string q,string? folder,string? cursor,int? limit,FilesAccess access,CancellationToken ct)=>
@@ -50,6 +56,8 @@ public sealed class FilesModule : IMarbModule
             await service.MkdirAsync(body,Key(http),ct));
         group.MapPost("/move",async (MoveFile body,HttpContext http,DriveMutations service,CancellationToken ct)=>
             await service.MoveAsync(body,Key(http),ct));
+        group.MapPost("/copy",async (CopyFile body,HttpContext http,UploadService service,CancellationToken ct)=>
+            await service.CopyAsync(body,Key(http),ct));
         group.MapPost("/uploads",async (BeginUpload body,HttpContext http,UploadService service,CancellationToken ct)=>
             await service.BeginAsync(body,Key(http),ct));
         group.MapGet("/uploads/{id:guid}",async (Guid id,UploadService service,CancellationToken ct)=>await service.GetAsync(id,ct));
@@ -82,7 +90,12 @@ public sealed class FilesModule : IMarbModule
         if(http.Request.Headers.TryGetValue("If-Match",out var clientTag)&&
             FilesAccess.StrongTag(clientTag.ToString()).Tag!=tag.Tag)
             throw new MarbException(409,"files_version_conflict","File changed; refresh it before downloading.");
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromHours(1));
+        ct=deadline.Token;
         using var response=await dav.OpenReadAsync(c.Account,item.Path,range,tag,ct);
+        if(item.Size is not long size || size<0)throw new MarbException(503,"files_invalid_provider_response","File size unavailable.");
+        ValidateDownload(response,range,tag,size);
         http.Response.Headers.CacheControl="private, no-store";
         http.Response.Headers["X-Content-Type-Options"]="nosniff";
         http.Response.Headers["Content-Security-Policy"]="default-src 'none'; sandbox";
@@ -98,6 +111,29 @@ public sealed class FilesModule : IMarbModule
         await using var input=await response.Content.ReadAsStreamAsync(ct);
         await input.CopyToAsync(http.Response.Body,128*1024,ct);
     }
+
+    public static void ValidateDownload(HttpResponseMessage response,RangeHeaderValue? range,EntityTagHeaderValue tag,long size)
+    {
+        static MarbException Invalid()=>new(503,"files_invalid_provider_response","Provider download metadata is inconsistent.");
+        if(response.StatusCode==HttpStatusCode.RequestedRangeNotSatisfiable)
+        {
+            if(range is null)throw Invalid();
+            return;
+        }
+        if(response.Headers.ETag is not { IsWeak:false } returned || returned.Tag!=tag.Tag || response.Content.Headers.ContentEncoding.Count!=0)throw Invalid();
+        if(range is null)
+        {
+            if(response.StatusCode!=HttpStatusCode.OK || response.Content.Headers.ContentLength is long length && length!=size)throw Invalid();
+            return;
+        }
+        var part=range.Ranges.Single();
+        if(size<=0||part.From is long start&&start>=size||part.From is null&&part.To is not >0)throw Invalid();
+        var from=part.From??Math.Max(0,size-part.To!.Value);
+        var to=part.From is null?size-1:Math.Min(part.To??size-1,size-1);
+        var actual=response.Content.Headers.ContentRange;
+        if(response.StatusCode!=HttpStatusCode.PartialContent||actual?.Unit!="bytes"||actual.From!=from||actual.To!=to||actual.Length!=size||
+            response.Content.Headers.ContentLength is long count&&count!=to-from+1)throw Invalid();
+    }
 }
 
 public sealed class DriveMutations(FilesAccess access,NextcloudDav dav,FileJournal journal)
@@ -111,13 +147,14 @@ public sealed class DriveMutations(FilesAccess access,NextcloudDav dav,FileJourn
         var old=await FileJournal.ReadAsync<MutationReceipt>(path,ct);
         if(old is not null)
         {
-            if(old.Fingerprint!=fingerprint||old.Result is null)
+            if(old.Binding!=c.Binding||old.Fingerprint!=fingerprint||old.Result is null)
                 throw new MarbException(409,"files_mutation_conflict","Request differs or its earlier result is uncertain. Refresh before retrying.");
-            return old.Result;
+            var current=await access.ResolveAsync(c,old.Result.locator,"files.create",false,ct);
+            return access.Entry(c,current);
         }
-        await FileJournal.WriteAsync(path,new MutationReceipt(fingerprint,null),ct);
+        await FileJournal.WriteAsync(path,new MutationReceipt(c.Binding,fingerprint,null),ct);
         var result=await operation();
-        await FileJournal.WriteAsync(path,new MutationReceipt(fingerprint,result),ct);
+        await FileJournal.WriteAsync(path,new MutationReceipt(c.Binding,fingerprint,result),ct);
         return result;
     }
     public async Task<FileEntry> MkdirAsync(NewFolder request,string key,CancellationToken ct)
@@ -147,7 +184,7 @@ public sealed class DriveMutations(FilesAccess access,NextcloudDav dav,FileJourn
         var old=await FileJournal.ReadAsync<MutationReceipt>(path,ct);
         if(old is not null)
         {
-            if(old.Fingerprint!=fingerprint||old.Result is null)
+            if(old.Binding!=c.Binding||old.Fingerprint!=fingerprint||old.Result is null)
                 throw new MarbException(409,"files_mutation_conflict","Request differs or its earlier result is uncertain. Refresh before retrying.");
             var current=await access.ResolveAsync(c,old.Result.locator,"files.update",false,ct);
             return access.Entry(c,current);

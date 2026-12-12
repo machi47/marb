@@ -22,7 +22,7 @@ public static class DrivePath
             value.Any(c => char.IsControl(c) || c is '/' or '\\' or '%' or ':' or '*' or '?' or '"' or '<' or '>' or '|') ||
             value.EnumerateRunes().Any(r => Rune.GetUnicodeCategory(r) == UnicodeCategory.Format) ||
             Reserved.Contains(value.Split('.')[0].TrimEnd(' ')) ||
-            value.Equals(Stage, StringComparison.OrdinalIgnoreCase))
+            (value.Equals(Stage, StringComparison.OrdinalIgnoreCase) || value.StartsWith(".marb-sync-", StringComparison.OrdinalIgnoreCase)))
             throw new MarbException(400, "files_invalid_name", "File name is not a supported portable name.");
         return value;
     }

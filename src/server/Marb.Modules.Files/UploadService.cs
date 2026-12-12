@@ -18,6 +18,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
     private static readonly TimeSpan Lifetime=TimeSpan.FromHours(24);
     private static readonly SemaphoreSlim FinishSlots=new(4);
     private static readonly SemaphoreSlim AppendSlots=new(8);
+    private static readonly SemaphoreSlim CopySlots=new(2);
     private string Metadata(DriveContext c,Guid id)=>journal.UploadPath(c.Scope,id,".json");
     private string Bytes(DriveContext c,Guid id)=>journal.UploadPath(c.Scope,id,".data");
     private static UploadStatus View(UploadRecord r)=>new(r.Id,r.Size,r.Received,FilesConfiguration.ChunkBytes,r.Phase,r.Result);
@@ -90,8 +91,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
         var r=old??new UploadRecord(id,c.Scope,c.Binding,keyHash,parent.Path,parent.ProviderId,name,request.SizeBytes,hash,0,
             "starting",null,null,null,null,null,null,null);
         await SaveAsync(c,r,ct);
-        // A one-byte reservation for an empty file is conservative; actual committed bytes are zero.
-        long reserve=Math.Max(1,r.Size);
+        long reserve=r.Size; // Lane 08 accepts zero-byte reservations.
         var original=await quotas.ReserveAsync(new ReservationRequest(c.Scope,reserve,StorageClass.Original,
             "files-original-"+keyHash,Lifetime),ct);
         if(original.Scope!=c.Scope||original.State!=ReservationState.Pending||original.Bytes<reserve)
@@ -175,6 +175,9 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
     }
     public async Task<UploadStatus> FinishAsync(Guid id,CancellationToken ct)
     {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromHours(1));
+        ct=deadline.Token;
         var c=await access.GetAsync("files.create",ct);
         if(!await FinishSlots.WaitAsync(TimeSpan.FromSeconds(2),ct))
             throw new MarbException(429,"files_transfer_busy","File transfer capacity is busy.");
@@ -262,7 +265,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
             if(r.Phase=="published")
             {
                 var target=await FindTargetAsync(c,r,ct);
-                if(target is null||target.ProviderId!=r.StageId||target.Size!=r.Size)
+                if(target is null||target.ProviderId!=r.StageId||target.Size!=r.Size||target.ETag!=r.Result?.etag)
                     throw new MarbException(503,"files_publish_changed","Published file needs reconciliation.");
                 var asset=await catalog.RegisterAsync(new AssetRegistration(c.Scope,"file","nextcloud",c.Binding+":"+target.ProviderId,
                     r.Size,"available",r.Sha256),ct);
@@ -282,6 +285,67 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
             return View(r);
         }
         finally{FinishSlots.Release();}
+    }
+
+    // Copy uses the same quota and publication transaction as an upload. No unaccounted
+    // provider COPY, no overwrite, no recursive copies, and no new quota ledger.
+    public async Task<UploadStatus> CopyAsync(CopyFile request,string key,CancellationToken ct)
+    {
+        if(!await CopySlots.WaitAsync(TimeSpan.FromSeconds(2),ct))
+            throw new MarbException(429,"files_transfer_busy","File transfer capacity is busy.");
+        try
+        {
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromHours(1));
+            ct=deadline.Token;
+            var c=await access.GetAsync("files.copy",ct);
+            var source=await access.ResolveAsync(c,request.locator,"files.copy",false,ct);
+            await access.RequireAsync(c,"files.read",source,ct);
+            var parent=await access.ResolveAsync(c,request.folder,"files.create",true,ct);
+            if(!parent.Directory||source.Directory||source.Size is not long length||length<0)
+                throw new MarbException(409,"files_not_file","Only a single file can be copied.");
+            if(length>config.MaximumBytes)throw new MarbException(413,"files_too_large","Copy exceeds the configured limit.");
+            var tag=FilesAccess.StrongTag(request.etag);
+            if(FilesAccess.StrongTag(source.ETag).Tag!=tag.Tag)
+                throw new MarbException(409,"files_version_conflict","File changed; refresh it before copying.");
+            string hash;
+            using(var response=await dav.OpenReadAsync(c.Account,source.Path,null,tag,ct))
+            {
+                FilesModule.ValidateDownload(response,null,tag,length);
+                await using var read=await response.Content.ReadAsStreamAsync(ct);
+                hash=await ReadHashAsync(read,length,ct);
+            }
+            var copyKey="copy-"+FileJournal.Key(c.Scope,key);
+            await access.RevalidateAsync(c,"files.copy",ct);
+            var status=await BeginAsync(new BeginUpload(request.folder,request.name,length,hash),copyKey,ct);
+            if(status.state=="complete")return status;
+            if(status.state=="receiving"&&status.receivedBytes<length)
+            {
+                var offset=status.receivedBytes;
+                var range=offset==0?null:new System.Net.Http.Headers.RangeHeaderValue(offset,null);
+                using var response=await dav.OpenReadAsync(c.Account,source.Path,range,tag,ct);
+                FilesModule.ValidateDownload(response,range,tag,length);
+                await using var read=await response.Content.ReadAsStreamAsync(ct);
+                var buffer=new byte[FilesConfiguration.ChunkBytes];
+                while(offset<length)
+                {
+                    var count=(int)Math.Min(buffer.Length,length-offset);
+                    if(await read.ReadAtLeastAsync(buffer.AsMemory(0,count),count,false,ct)!=count)
+                        throw new MarbException(409,"files_length_mismatch","Source file changed during copy.");
+                    await access.RevalidateAsync(c,"files.copy",ct);
+                    using var chunk=new MemoryStream(buffer,0,count,false);
+                    status=await AppendAsync(status.id,offset,count,chunk,ct);
+                    offset+=count;
+                    if(status.receivedBytes!=offset)
+                        throw new MarbException(409,"files_offset_conflict","Concurrent copy changed upload state.");
+                }
+                if(await read.ReadAsync(buffer.AsMemory(0,1),ct)!=0)
+                    throw new MarbException(409,"files_length_mismatch","Source file changed during copy.");
+            }
+            await access.RevalidateAsync(c,"files.copy",ct);
+            return await FinishAsync(status.id,ct);
+        }
+        finally{CopySlots.Release();}
     }
 
     public async Task<UploadStatus> CancelAsync(Guid id,CancellationToken ct)

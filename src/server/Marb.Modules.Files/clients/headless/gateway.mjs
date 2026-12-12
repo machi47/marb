@@ -11,14 +11,14 @@ const MAX_JSON=1024*1024;
 class HttpError extends Error {constructor(status){super('Gateway HTTP '+status);this.status=status;}}
 const retryable=e=>e instanceof HttpError?[408,429,502,503,504].includes(e.status):e instanceof TypeError||e?.name==='TimeoutError';
 function entry(v){
-  if(!v||!UUID.test(v.id)||typeof v.locator!=='string'||v.locator.length>16384||!v.locator||
+  if(!v||typeof v.id!=='string'||!UUID.test(v.id)||typeof v.locator!=='string'||v.locator.length>16384||!v.locator||
      typeof v.directory!=='boolean'||typeof v.name!=='string'||v.name.includes('/')||(!v.directory&&(!Number.isSafeInteger(v.sizeBytes)||v.sizeBytes<0)))throw Error('Invalid gateway file entry');
   portablePath(v.name);
   if(typeof v.etag!=='string'||!v.etag||v.etag.startsWith('W/'))throw Error('Missing strong version');
   return v;
 }
 function uploadStatus(v,size){
-  if(!v||!UUID.test(v.id)||v.sizeBytes!==size||!Number.isSafeInteger(v.receivedBytes)||v.receivedBytes<0||v.receivedBytes>size||
+  if(!v||typeof v.id!=='string'||!UUID.test(v.id)||v.sizeBytes!==size||!Number.isSafeInteger(v.receivedBytes)||v.receivedBytes<0||v.receivedBytes>size||
     !Number.isSafeInteger(v.chunkBytes)||v.chunkBytes<1||v.chunkBytes>CHUNK||
     !['starting','receiving','staged','charging','charged','published','catalogued','complete','cancelling','cancelled'].includes(v.state))throw Error('Invalid upload status');
   if(v.state==='complete'){if(v.receivedBytes!==size||!v.file||entry(v.file).sizeBytes!==size)throw Error('Invalid completed upload');}
@@ -28,7 +28,7 @@ export class Gateway {
   #bearer;#origin;#verified=false;#lifetime=new AbortController();
   constructor({origin,bearer,serverId,userId,fetcher=fetch}){
     const u=new URL(origin);
-    if(u.protocol!=='https:'||u.username||u.password||u.pathname!=='/'||u.search||u.hash||!UUID.test(serverId)||!UUID.test(userId)||!bearer||/[\r\n]/.test(bearer))throw Error('Verified HTTPS session required');
+    if(u.protocol!=='https:'||u.username||u.password||u.pathname!=='/'||u.search||u.hash||!UUID.test(serverId)||!UUID.test(userId)||typeof bearer!=='string'||!bearer||/[\r\n]/.test(bearer))throw Error('Verified HTTPS session required');
     this.#origin=u.origin;this.#bearer=bearer;this.serverId=serverId;this.userId=userId;this.fetcher=fetcher;
   }
   close(){this.#verified=false;this.#bearer=null;this.#lifetime.abort();}
@@ -52,7 +52,7 @@ export class Gateway {
   }
   async verify(signal){
     const [server,user]=await Promise.all([this.#json('/api/v1/server',{signal,unverified:true}),this.#json('/api/v1/auth/me',{signal,unverified:true})]);
-    if(server?.id?.toLowerCase()!==this.serverId.toLowerCase()||user?.userId?.toLowerCase()!==this.userId.toLowerCase()||user.disabled!==false)throw Error('Gateway identity mismatch');
+    if(typeof server?.id!=='string'||typeof user?.userId!=='string'||server.id.toLowerCase()!==this.serverId.toLowerCase()||user.userId.toLowerCase()!==this.userId.toLowerCase()||user.disabled!==false)throw Error('Gateway identity mismatch');
     this.#verified=true;
   }
   async snapshot(signal,max=10000){
@@ -97,15 +97,16 @@ export class Gateway {
       if(count!==remote.size)throw Error('Remote content incomplete');return h.digest('hex');
     }finally{stream.destroy();}
   }
-  async upload({root,path,folder,name,expectedHash,state,signal,onProgress=()=>{}}){
+  async upload({root,path,folder,folderId=null,name,expectedHash,state,signal,onProgress=()=>{}}){
+    if((folder===null)!==(folderId===null)||(folderId!==null&&!UUID.test(folderId)))throw Error('Stable folder identity required');
     if(!SHA.test(expectedHash))throw Error('Upload hash required');
     portablePath(name);if(name.includes('/'))throw Error('Expected leaf');
     const source=await safePath(root,path),before=await hashFile(source,signal);
     if(before.sha256!==expectedHash)throw Error('Local file changed');
-    const recordId='transfer:'+JSON.stringify([path,name,folder,expectedHash]);
+    const recordId='transfer:'+JSON.stringify([path,name,folderId,expectedHash]);
     let saved=await state.load(recordId);
-    if(!saved){saved={key:randomUUID(),id:null,size:before.size,hash:expectedHash,folder,name};await state.save(recordId,saved);}
-    if(saved.hash!==expectedHash||saved.size!==before.size||saved.folder!==folder||saved.name!==name||!UUID.test(saved.key)||(saved.id!==null&&!UUID.test(saved.id)))throw Error('Invalid durable transfer record');
+    if(!saved){saved={key:randomUUID(),id:null,size:before.size,hash:expectedHash,folderId,name};await state.save(recordId,saved);}
+    if(saved.hash!==expectedHash||saved.size!==before.size||saved.folderId!==folderId||saved.name!==name||!UUID.test(saved.key)||(saved.id!==null&&!UUID.test(saved.id)))throw Error('Invalid durable transfer record');
     const start=async()=>uploadStatus(await this.#mutate('/api/v1/files/uploads',{folder,name,sizeBytes:before.size,sha256:expectedHash},saved.key,signal),before.size);
     const status=async()=>uploadStatus(await this.#json('/api/v1/files/uploads/'+saved.id,{signal}),before.size);
     const attempt=async(fn)=>{for(let n=0;;n++){signal?.throwIfAborted();try{return await fn();}catch(e){if(n>=4||!retryable(e))throw e;await delay(retryDelay(n),undefined,{signal});}}};

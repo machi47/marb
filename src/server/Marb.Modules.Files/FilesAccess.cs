@@ -25,7 +25,9 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
         var scope=new OwnerScope(principal.HouseholdId,ScopeKind.PrivateUser,principal.UserId);
         if(!await authorizer.AuthorizeAsync(principal,scope,operation,null,ct))Deny();
         var account=config.Account(await credentials.ResolveAsync(principal,scope,"nextcloud",operation,null,ct));
-        if(!await dav.IsCompatibleAsync(account.BaseUri,ct))
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        if(!await dav.IsCompatibleAsync(account.BaseUri,deadline.Token))
             throw new MarbException(503,"files_provider_version","The pinned file provider is unavailable or incompatible.");
         return new(principal,scope,account,FilesConfiguration.Binding(account));
     }
