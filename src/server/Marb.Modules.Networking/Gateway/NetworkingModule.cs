@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Marb.Contracts;
 using Marb.Core;
+using Marb.Modules.Identity;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -17,8 +18,8 @@ namespace Marb.Modules.Networking.Gateway;
 public interface IPairingIdentity
 {
     ValueTask<bool> CanInviteAsync(Principal principal, CancellationToken cancellation);
-    Task<JsonElement> EnrollAndIssueAsync(Enrollment enrollment, CancellationToken cancellation);
-    Task<JsonElement> ListDevicesAsync(Principal principal, CancellationToken cancellation);
+    Task<SessionTokens> EnrollAndIssueAsync(Enrollment enrollment, CancellationToken cancellation);
+    Task<IReadOnlyList<DeviceInfo>> ListDevicesAsync(Principal principal, Guid userId, CancellationToken cancellation);
     Task RevokeAsync(Principal principal, Guid deviceId, string idempotencyKey, CancellationToken cancellation);
 }
 
@@ -31,6 +32,7 @@ public sealed class NetworkingModule : IMarbModule
         services.TryAddSingleton(TimeProvider.System);
         // Host composition must register GatewayIdentity from actual ingress certificate.
         services.TryAddSingleton<PairingStore>();
+        services.TryAddScoped<IPairingIdentity, IdentityPairingAuthority>();
     }
     public void MapEndpoints(RouteGroupBuilder routes)
     {
@@ -38,7 +40,7 @@ public sealed class NetworkingModule : IMarbModule
         {
             var http = context.HttpContext;
             http.Response.Headers.CacheControl = "no-store";
-            if (!http.Request.IsHttps) throw new MarbException(400, "https_required", "HTTPS is required.");
+            RequireHttps(http);
             if (!BootstrapRequests.Wait(0)) throw new MarbException(429, "pairing_busy", "Pairing is busy.");
             try { return await next(context); }
             catch (PairingFault fault) { throw new MarbException(fault.Status, fault.Code, "Pairing request could not be completed."); }
@@ -77,10 +79,11 @@ public sealed class NetworkingModule : IMarbModule
             return Results.Json(await authority.EnrollAndIssueAsync(enrollment, http.RequestAborted));
         }).AllowAnonymous();
 
-        routes.MapGet("/devices", async (HttpContext http) =>
+        routes.MapGet("/devices", async (Guid? userId, HttpContext http) =>
         {
             RequireHttps(http);
-            return Results.Json(await Authority(http).ListDevicesAsync(await Current(http), http.RequestAborted));
+            var principal = await Current(http);
+            return Results.Json(await Authority(http).ListDevicesAsync(principal, userId ?? principal.UserId, http.RequestAborted));
         });
         routes.MapDelete("/devices/{id:guid}", async (Guid id, HttpContext http) =>
         {
@@ -146,6 +149,9 @@ public sealed class NetworkingModule : IMarbModule
     private static void RequireHttps(HttpContext http)
     {
         http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers.Pragma = "no-cache";
+        if (http.Request.Headers.TryGetValue("Sec-Fetch-Site", out var site) && site.Any(v => v == "cross-site"))
+            throw new MarbException(403, "forbidden", "Cross-site requests are not permitted.");
         if (!http.Request.IsHttps) throw new MarbException(400, "https_required", "HTTPS is required.");
     }
     private static string Idempotency(HttpContext http)
@@ -157,7 +163,8 @@ public sealed class NetworkingModule : IMarbModule
     }
     private static MarbException Unavailable() => new(503, "pairing_unavailable", "Pairing is not configured.");
     private static IPairingIdentity Authority(HttpContext http) =>
-        http.RequestServices.GetService<IPairingIdentity>() ?? throw Unavailable();
+        http.RequestServices.GetService<IdentityService>() is null ? throw Unavailable() :
+            http.RequestServices.GetService<IPairingIdentity>() ?? throw Unavailable();
     private static PairingStore Store(HttpContext http)
     {
         if (http.RequestServices.GetService<GatewayIdentity>() is null) throw Unavailable();
