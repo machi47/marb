@@ -1,0 +1,89 @@
+using System.Net;
+using Marb.Contracts;
+using Marb.Core;
+using Marb.Persistence;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Npgsql;
+
+var app = Program.Build(args);
+await app.RunAsync();
+
+public partial class Program
+{
+    // Lane 12 adds explicit project references and module constructors here after review.
+    // No reflection-based assembly loading or arbitrary service configuration.
+    public static WebApplication Build(string[] args, IReadOnlyList<IMarbModule>? modules = null,
+        Action<WebApplicationBuilder>? configure = null)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.HttpLogging", LogLevel.Warning);
+        builder.Logging.AddJsonConsole();
+        builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true);
+        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
+        builder.WebHost.ConfigureKestrel(o =>
+        {
+            o.AddServerHeader = false;
+            o.Limits.MaxRequestBodySize = 1024L * 1024;
+        });
+        configure?.Invoke(builder);
+        var connection = builder.Configuration.GetConnectionString("Marb");
+        if (string.IsNullOrWhiteSpace(connection))
+            throw new InvalidOperationException("ConnectionStrings:Marb is required.");
+        builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connection));
+        builder.Services.AddSingleton<CoreRuntime>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<CoreRuntime>());
+        builder.Services.AddSingleton<PostgresJobQueue>();
+        builder.Services.AddSingleton<IJobQueue>(sp => sp.GetRequiredService<PostgresJobQueue>());
+        builder.Services.AddSingleton<IAssetCatalog, PostgresAssetCatalog>();
+        builder.Services.AddSingleton<IOutbox, PostgresOutbox>();
+        builder.Services.AddSingleton(MigrationRunner.CoreMigration());
+        builder.Services.AddScoped<CapabilityService>();
+        builder.Services.AddOpenApi("v1");
+        builder.Services.AddHttpContextAccessor();
+
+        var registered = modules ?? Array.Empty<IMarbModule>();
+        builder.Services.RegisterMarbModules(builder.Configuration, registered);
+
+        var app = builder.Build();
+        app.UseMiddleware<SafeErrors>();
+        // A trusted HTTPS origin is mandatory. Only loopback development HTTP is allowed.
+        // No forwarded-header trust is inferred; production deployment must terminate TLS here
+        // or explicitly configure a verified proxy before this check.
+        app.Use(async (ctx, next) =>
+        {
+            var ip = ctx.Connection.RemoteIpAddress;
+            if (!ctx.Request.IsHttps && !(app.Environment.IsDevelopment() &&
+                ip is not null && IPAddress.IsLoopback(ip)))
+                throw new MarbException(400,"https_required","HTTPS is required.");
+            await next(ctx);
+        });
+        app.UseStatusCodePages(async status =>
+        {
+            var ctx = status.HttpContext;
+            await SafeErrors.WriteAsync(ctx,ctx.Response.StatusCode,
+                ctx.Response.StatusCode switch { 404 => "not_found", 405 => "method_not_allowed",
+                    401 => "unauthenticated", 403 => "forbidden", 429 => "rate_limited", _ => "request_failed" },
+                "The request could not be completed.");
+        });
+        app.MapGet("/health/live", () => TypedResults.Ok(new HealthResponse("live")));
+        app.MapGet("/health/ready", async (CoreRuntime runtime, CancellationToken ct) =>
+            await runtime.ProbeAsync(ct)
+                ? Results.Ok(new HealthResponse("ready"))
+                : Results.Json(new HealthResponse("not_ready"),statusCode:503))
+            .Produces<HealthResponse>(200).Produces<HealthResponse>(503);
+        if (app.Environment.IsDevelopment())
+            app.MapOpenApi(); // development only, subject to HTTPS/loopback gate above
+        var api = app.MapMarbApi();
+        api.AddEndpointFilter(async (context,next) =>
+        {
+            if (!context.HttpContext.RequestServices.GetRequiredService<CoreRuntime>().Ready)
+                throw new MarbException(503,"core_not_ready","Core persistence is not ready.");
+            return await next(context);
+        });
+        CoreRoutes.Map(api);
+        foreach (var module in registered) module.MapEndpoints(api);
+        return app;
+    }
+}
