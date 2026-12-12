@@ -1,0 +1,37 @@
+import { utf8Length, portablePath, conflictPath, planReconciliation, retryDelay } from '../../src/server/Marb.Modules.Files/clients/headless/planner.mjs';
+function runTests() {
+  let count=0;
+  const expect=(v,m)=>{if(!v)throw new Error(m); count++;};
+  const throws=(fn)=>{let caught=false;try{fn()}catch{caught=true}expect(caught,'expected rejection')};
+  const A='a'.repeat(64),B='b'.repeat(64),C='c'.repeat(64);
+  const local=(path,sha256=A)=>({path,kind:'file',sha256,size:1});
+  const remote=(path,etag='"v1"',sha256=undefined,id='remote-1')=>({path,kind:'file',etag,id,size:1,sha256});
+  const base=(path)=>({path,kind:'file',localHash:A,remoteEtag:'"v1"',remoteId:'remote-1'});
+  const plan=(l,r,b=[])=>planReconciliation({local:l,remote:r,base:b,completeLocal:true,completeRemote:true,clientId:'test-client'});
+  for(const p of ['../x','a/../b','a//b','x\\y','x%2fy','NUL.txt','a.','e\u0301','/abs','.marb-staging/x','.marb-sync-x','a\u202eb'])throws(()=>portablePath(p));
+  expect(portablePath('folder/é.txt')==='folder/é.txt','valid path');
+  throws(()=>plan([local('A'),local('a')],[]));
+  throws(()=>plan([{path:'a',kind:'symlink'}],[]));
+  throws(()=>planReconciliation({local:[],remote:[],base:[],completeLocal:false,completeRemote:true,clientId:'test-client'}));
+  expect(plan([local('a')],[])[0].type==='upload-new','new upload');
+  expect(plan([],[remote('a')])[0].type==='download-new','new download');
+  expect(plan([local('a')],[remote('a','"v1"',A)])[0].type==='adopt','verified equal');
+  expect(plan([local('a')],[remote('a')],[base('a')])[0].type==='adopt','unchanged');
+  expect(plan([local('a',B)],[remote('a')],[base('a')])[0].type==='replace-remote-required','local change requires CAS');
+  expect(plan([local('a')],[remote('a','"v2"')],[base('a')])[0].type==='download-replace','remote change');
+  const conflict=plan([local('a.txt',B)],[remote('a.txt','"v2"',C)],[base('a.txt')])[0];
+  expect(conflict.type==='conflict-copy'&&conflict.conflictPath==='a (conflict test-client bbbbbbbbbbbb).txt','conflict preserves data');
+  expect(plan([local('a.txt',B)],[remote('a.txt','"v2"',C)],[base('a.txt')])[0].conflictPath===conflict.conflictPath,'deterministic conflict');
+  expect(plan([local('a')],[remote('A')])[0].type==='review-case-or-unicode','cross-side case mismatch');
+  expect(plan([],[remote('a')],[base('a')])[0].type==='review-local-deletion','local deletion never remote delete');
+  expect(plan([local('a')],[],[base('a')])[0].type==='review-remote-deletion','remote deletion never local delete');
+  expect(plan([],[],[base('a')])[0].type==='forget-base','both absent');
+  const dir={path:'D',kind:'directory'}, rd={path:'d',kind:'directory',id:'folder',etag:'"1"'};
+  expect(plan([dir,local('D/x')],[rd]).find(a=>a.path==='D/x').type==='review-parent-conflict','descendant barrier');
+  expect(plan([local('a/x'),{path:'a',kind:'directory'}],[])[0].type==='mkdir-remote','parent first');
+  const long='x'.repeat(250)+'.txt';const cp=conflictPath(long,'test-client',A,new Set());
+  expect(utf8Length(cp)<=255,'bounded conflict name');
+  expect(retryDelay(0)===1000&&retryDelay(50)===60000,'bounded retry');
+  return count;
+}
+console.log('Passed ' + runTests() + ' reconciliation assertions');
