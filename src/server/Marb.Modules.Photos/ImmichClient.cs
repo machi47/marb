@@ -52,7 +52,12 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhoto
             if (buffer.Length + n > 1048576) throw PhotoErrors.Unavailable("Unexpected provider response.");
             await buffer.WriteAsync(bytes.AsMemory(0,n),ct);
         }
-        try { using var doc = JsonDocument.Parse(buffer.ToArray()); return doc.RootElement.Clone(); }
+        try
+        {
+            using var doc = JsonDocument.Parse(buffer.ToArray());
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) throw PhotoErrors.Unavailable("Unexpected provider response.");
+            return doc.RootElement.Clone();
+        }
         catch (JsonException) { throw PhotoErrors.Unavailable("Unexpected provider response."); }
     }
     public async Task CheckVersionAsync(CancellationToken ct)
@@ -60,7 +65,10 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhoto
         using var r = await SendAsync(HttpMethod.Get,"api/server/version",null,null,ct);
         var j = await JsonAsync(r,ct);
         if (!j.TryGetProperty("major",out var a) || !j.TryGetProperty("minor",out var b) ||
-            !j.TryGetProperty("patch",out var c) || a.GetInt32()!=3 || b.GetInt32()!=4 || c.GetInt32()!=2)
+            !j.TryGetProperty("patch",out var c) || a.ValueKind != JsonValueKind.Number ||
+            b.ValueKind != JsonValueKind.Number || c.ValueKind != JsonValueKind.Number ||
+            !a.TryGetInt32(out var major) || !b.TryGetInt32(out var minor) || !c.TryGetInt32(out var patch) ||
+            major!=3 || minor!=4 || patch!=2)
             throw PhotoErrors.Unavailable("Immich version is not the pinned compatible release.");
     }
     public async Task<PhotoMapping> OpenAsync(OwnerScope scope, Guid? expected, string operation,
@@ -72,7 +80,7 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhoto
         await CheckVersionAsync(ct);
         using var r = await SendAsync(HttpMethod.Get,"api/users/me",mapping,null,ct);
         var j = await JsonAsync(r,ct);
-        if (!j.TryGetProperty("id",out var id) || !id.TryGetGuid(out var user) || user != mapping.ProviderUserId ||
+        if (!j.TryGetProperty("id",out var id) || id.ValueKind != JsonValueKind.String || !id.TryGetGuid(out var user) || user != mapping.ProviderUserId ||
             !j.TryGetProperty("isAdmin",out var admin) || admin.ValueKind != JsonValueKind.False)
             throw PhotoErrors.Unavailable("Immich account is not the expected non-admin user.");
         return mapping;
@@ -88,8 +96,8 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhoto
         form.Add(new StringContent(transfer.Input.ModifiedAt.UtcDateTime.ToString("O")),"fileModifiedAt");
         using var r = await SendAsync(HttpMethod.Post,"api/assets",mapping,form,ct);
         var j = await JsonAsync(r,ct);
-        if (!j.TryGetProperty("id",out var id) || !id.TryGetGuid(out var result) ||
-            !j.TryGetProperty("status",out var s) || s.GetString() is not ("created" or "duplicate"))
+        if (!j.TryGetProperty("id",out var id) || id.ValueKind != JsonValueKind.String || !id.TryGetGuid(out var result) || result == Guid.Empty ||
+            !j.TryGetProperty("status",out var s) || s.ValueKind != JsonValueKind.String || s.GetString() is not ("created" or "duplicate"))
             throw PhotoErrors.Unavailable("Unexpected Immich upload response.");
         return result;
     }
@@ -97,7 +105,7 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhoto
     {
         using var r = await SendAsync(HttpMethod.Get,$"api/assets/{id:D}",mapping,null,ct);
         var j = await JsonAsync(r,ct);
-        if (!j.TryGetProperty("ownerId",out var owner) || !owner.TryGetGuid(out var ownerId) ||
+        if (!j.TryGetProperty("ownerId",out var owner) || owner.ValueKind != JsonValueKind.String || !owner.TryGetGuid(out var ownerId) ||
             ownerId != mapping.ProviderUserId || !j.TryGetProperty("isTrashed",out var trashed) ||
             trashed.ValueKind != JsonValueKind.False || !j.TryGetProperty("isOffline",out var offline) ||
             offline.ValueKind != JsonValueKind.False)

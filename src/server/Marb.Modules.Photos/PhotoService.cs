@@ -66,6 +66,17 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         }
         return t;
     }
+    // Idempotent reserve replay rechecks live quota coverage and the disk floor before writes.
+    // It does not create a new hold or extend the recorded expiry.
+    private async Task ConfirmReservationsAsync(OwnerScope scope,Transfer t,CancellationToken ct)
+    {
+        var original = await quotas.ReserveAsync(new(scope,t.Input.Size,StorageClass.Original,$"photos:{t.Id:N}:original",Lifetime),ct);
+        var stage = await quotas.ReserveAsync(new(scope,t.Input.Size,StorageClass.Temporary,$"photos:{t.Id:N}:stage",Lifetime),ct);
+        if (original.Id != t.OriginalReservation || stage.Id != t.TemporaryReservation ||
+            original.State != ReservationState.Pending || stage.State != ReservationState.Pending ||
+            original.ExpiresAt <= DateTimeOffset.UtcNow || stage.ExpiresAt <= DateTimeOffset.UtcNow)
+            throw PhotoErrors.Conflict("Photo quota reservations require reconciliation.");
+    }
     private static void RequireActive(Transfer t)
     {
         if (t.Cancelled) throw PhotoErrors.Conflict("Upload was cancelled.");
@@ -136,6 +147,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         if (t.Verified || t.ProviderAttempted || t.ProviderId.HasValue || !t.TemporaryReservation.HasValue || !t.OriginalReservation.HasValue ||
             offset != t.Offset || length > t.Input.Size - offset)
             throw PhotoErrors.Conflict("Upload offset or state changed; read current upload state.");
+        await ConfirmReservationsAsync(scope,t,ct);
         var path = PhotoJournal.DataPath(dir,id);
         await using (var file = new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None,65536,true))
         {
@@ -186,6 +198,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         {
             // Persist intent before sending: a lost response may have committed the provider original.
             RequireActive(t);
+            await ConfirmReservationsAsync(scope,t,ct);
             if (!t.ProviderAttempted)
             {
                 t = t with { ProviderAttempted = true };

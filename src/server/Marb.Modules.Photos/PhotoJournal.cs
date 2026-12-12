@@ -14,6 +14,8 @@ internal sealed class PhotoJournal : IDisposable
     public PhotoJournal(PhotoOptions options)
     {
         if (string.IsNullOrWhiteSpace(options.StagingRoot)) return;
+        if (!Path.IsPathFullyQualified(options.StagingRoot))
+            throw new InvalidOperationException("Photo staging root must be an absolute host-managed path.");
         root = Path.GetFullPath(options.StagingRoot);
         Directory.CreateDirectory(root);
         lease = new FileStream(Path.Combine(root,"gateway.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
@@ -21,6 +23,8 @@ internal sealed class PhotoJournal : IDisposable
     public string Scope(OwnerScope scope)
     {
         if (root is null) throw PhotoErrors.Unavailable("Photo staging storage is not configured.");
+        if (!scope.IsValid || scope.Kind != ScopeKind.PrivateUser)
+            throw PhotoErrors.Invalid("Only a valid private photo scope is supported.");
         var dir = Path.Combine(root, scope.HouseholdId.ToString("N"), scope.ScopeId.ToString("N"));
         Directory.CreateDirectory(dir);
         return dir;

@@ -126,13 +126,14 @@ class PhotoBackup {
   }
   /// Fair bounded page scans. A full sweep repeats from page 0 to catch library mutations.
   /// Previously discovered revisions are not rehashed; MediaStore timestamp granularity can miss same-second edits.
-  Future<void> discover({int pagesPerAlbum=8})async {
+  Future<void> discover({int pagesPerAlbum=8,DateTime? deadline})async {
     if(pagesPerAlbum<1||pagesPerAlbum>100)throw ArgumentError('Invalid discovery budget');
     final selected=await queue.selected();
     for(final folder in await folders()) {
       if(!selected.contains(folder.id))continue;
       var page=await queue.cursor(folder.id);
       for(var i=0;i<pagesPerAlbum;i++){
+        if(deadline!=null&&DateTime.now().isAfter(deadline))return;
         await _requirePermission();
         final assets=await folder.getAssetListPaged(page:page,size:100);
         final end=assets.length<100;
@@ -202,8 +203,9 @@ class PhotoBackup {
       }finally{await reader.close();}
       checkTime();await _requirePermission();
       if(!await queue.stillSelected(row))throw const BackupPaused();
-      state=await api.complete(state.id);
-      _checkState(state,hash,size,id:row['upload'] as String?);
+      final expectedId=state.id;
+      state=await api.complete(expectedId);
+      _checkState(state,hash,size,id:expectedId);
     }
     if(!state.verified||state.assetId==null)throw const BackupBlocked('Gateway did not verify the original.');
     await queue.update(row,{'state':'verified','remote':state.assetId,'offset':size,'error':null},release:true);
@@ -215,7 +217,7 @@ class PhotoBackup {
     _running=true;_stop=false;
     final end=DateTime.now().add(budget);
     try{
-      if(scan)await discover(pagesPerAlbum:4);
+      if(scan)await discover(pagesPerAlbum:4,deadline:end);
       for(var i=0;i<maxAssets&&!_stop&&DateTime.now().isBefore(end);i++){
         final row=await queue.claim();if(row==null)break;
         try{await _one(row,end,onProgress);}

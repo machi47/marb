@@ -50,7 +50,7 @@ public sealed class PhotosModule : IMarbModule
                 !string.Equals(h.Request.ContentType,"application/octet-stream",StringComparison.OrdinalIgnoreCase))
                 throw PhotoErrors.Invalid("A raw chunk, Content-Length and Upload-Offset are required.");
             return await svc.AppendAsync(scope,id,offset,length,h.Request.Body,h.RequestAborted);
-        });
+        }).WithMetadata(new MarbRequestBodyLimit(16L*1024*1024));
         photos.MapPost("/uploads/{id:guid}/complete",async (HttpContext h,Guid id,PhotoService svc) =>
             await svc.FinishAsync(await ScopeAsync(h,"photos.upload"),id,h.RequestAborted));
         photos.MapDelete("/uploads/{id:guid}",async (HttpContext h,Guid id,PhotoService svc) =>

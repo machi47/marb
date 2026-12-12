@@ -4,7 +4,13 @@ using System.Security.Cryptography;
 using Marb.Contracts;
 using Marb.Modules.Photos;
 using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
 
+public sealed class PhotoQualification
+{
+[Fact]
+public async Task StageRestartDedupQuotaCatalogAndScope()
+{
 var ct = CancellationToken.None;
 var dir = Path.Combine(Path.GetTempPath(),"marb-photo-test-"+Guid.NewGuid().ToString("N"));
 var scope = new OwnerScope(Guid.NewGuid(),ScopeKind.PrivateUser,Guid.NewGuid());
@@ -72,16 +78,44 @@ try
     Console.WriteLine("Photo synthetic qualification passed (fake upstream/quota/catalog, NOT device acceptance).");
 }
 finally { if(Directory.Exists(dir)) Directory.Delete(dir,true); }
+}
 
 static void Check(bool pass,string description) { if(!pass) throw new Exception("Failed: "+description); }
 static async Task Fails(int status,Func<Task> action) {
     try { await action(); } catch(MarbException e) when(e.Status==status) { return; }
     throw new Exception("Expected HTTP "+status);
 }
+
+[Fact]
+public async Task ProviderOwnerAndByteIntegrityFailClosed()
+{
+    var ct=CancellationToken.None;
+    var scope=new OwnerScope(Guid.NewGuid(),ScopeKind.PrivateUser,Guid.NewGuid());
+    var account=Guid.NewGuid();
+    byte[] bytes=[1,2,3,4];
+    var handler=new ProviderHandler(account,bytes);
+    using var http=new HttpClient(handler);
+    var client=new ImmichClient(http,new PhotoOptions { ImmichOrigin="https://immich.invalid/" },
+        new TestAccounts(scope,account),NullLogger<ImmichClient>.Instance);
+    var mapping=await client.OpenAsync(scope,account,"photos.upload",null,ct);
+    var input=new PhotoStart("a.jpg","image/jpeg",bytes.Length,Convert.ToHexStringLower(SHA256.HashData(bytes)),DateTimeOffset.UtcNow,DateTimeOffset.UtcNow);
+    await client.VerifyAsync(mapping,handler.AssetId,input,ct);
+    handler.WrongOwner=true;
+    await Fails(503,()=>client.VerifyAsync(mapping,handler.AssetId,input,ct));
+    handler.WrongOwner=false;
+    handler.CorruptOriginal=true;
+    await Fails(409,()=>client.VerifyAsync(mapping,handler.AssetId,input,ct));
+    handler.CorruptOriginal=false;
+    await Fails(409,()=>client.VerifyAsync(mapping,handler.AssetId,input with {Size=3},ct));
+    await Fails(503,()=>client.OpenAsync(scope,Guid.NewGuid(),"photos.upload",null,ct));
+    await Fails(403,()=>client.OpenAsync(scope with {ScopeId=Guid.NewGuid()},null,"photos.upload",null,ct));
+}
+}
 sealed class ProviderHandler(Guid owner,byte[] fixture):HttpMessageHandler
 {
-    public int Uploads; public bool FailNextUploadResponse;
+    public int Uploads; public bool FailNextUploadResponse, WrongOwner, CorruptOriginal;
     private readonly Guid asset = Guid.NewGuid();
+    public Guid AssetId => asset;
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
     {
         var path=request.RequestUri!.AbsolutePath;
@@ -100,9 +134,9 @@ sealed class ProviderHandler(Guid owner,byte[] fixture):HttpMessageHandler
         }
         if(path==$"/api/assets/{asset:D}" && request.Method==HttpMethod.Patch)
             return Json(new {isFavorite=true});
-        if(path==$"/api/assets/{asset:D}") return Json(new {ownerId=owner,isTrashed=false,isOffline=false});
+        if(path==$"/api/assets/{asset:D}") return Json(new {ownerId=WrongOwner?Guid.Empty:owner,isTrashed=false,isOffline=false});
         if(path==$"/api/assets/{asset:D}/original")
-            return new(HttpStatusCode.OK) {Content=new ByteArrayContent(fixture)};
+            return new(HttpStatusCode.OK) {Content=new ByteArrayContent(CorruptOriginal?fixture.Select(b=>(byte)(b^1)).ToArray():fixture)};
         return new(HttpStatusCode.NotFound);
     }
     private static HttpResponseMessage Json(object value)=>new(HttpStatusCode.OK){Content=JsonContent.Create(value)};
