@@ -82,6 +82,8 @@ class PairOffer {
     return PairOffer._(ServerTrust.fromJson(json),
       canonicalId(_text(json, 'pairingId')), secret, expires);
   }
+  PairOffer withConfirmedAddress(String address) => PairOffer._(
+    trust.withConfirmedAddress(address), pairingId, secret, expiresAt);
   @override
   String toString() => 'PairOffer [redacted]';
 }
@@ -104,6 +106,13 @@ class PinnedTransport {
   final ServerTrust trust;
   final Duration timeout;
   final DateTime Function() clock;
+  final Set<HttpClient> _active = {};
+  bool _closed = false;
+  void close() {
+    _closed = true;
+    for (final client in _active) { client.close(force: true); }
+    _active.clear();
+  }
   PinnedTransport(this.trust, {this.timeout = const Duration(seconds: 10), DateTime Function()? clock})
       : clock = clock ?? DateTime.now;
 
@@ -115,10 +124,12 @@ class PinnedTransport {
 
   Future<Object?> _request(String method, String path,
       {Map<String, dynamic>? body, String? bearer}) async {
+    if (_closed) throw const ConnectionFailure(ConnectionState.authorizationRequired);
     final client = HttpClient(context: SecurityContext(withTrustedRoots: false))
       ..connectionTimeout = timeout
       ..findProxy = (_) => 'DIRECT'
       ..autoUncompress = false;
+    _active.add(client);
     var authenticated = false;
     var mismatch = false;
     client.badCertificateCallback = (cert, host, port) {
@@ -163,6 +174,7 @@ class PinnedTransport {
           request.contentLength = 0;
         }
         final response = await request.close();
+        if (_closed) throw const ConnectionFailure(ConnectionState.authorizationRequired);
         final certificate = response.certificate;
         if (certificate == null || !_matches(certificate)) {
           throw const ConnectionFailure(ConnectionState.trustMismatch);
@@ -194,6 +206,7 @@ class PinnedTransport {
     } on HttpException {
       throw ConnectionFailure(mismatch ? ConnectionState.trustMismatch : ConnectionState.unavailable);
     } finally {
+      _active.remove(client);
       client.close(force: true);
     }
   }

@@ -46,15 +46,15 @@ class MarbPairingOnboarding extends StatefulWidget {
   @override State<MarbPairingOnboarding> createState() => _OnboardingState();
 }
 class _OnboardingState extends State<MarbPairingOnboarding> {
-  final _payload = TextEditingController(), _name = TextEditingController();
+  final _payload = TextEditingController(), _name = TextEditingController(), _manual = TextEditingController();
   marb.PairOffer? _offer;
   marb.PairClaim? _claim;
   marb.PairingClient? _client;
   bool _busy = false, _confirmed = false, _approved = false, _complete = false;
   String? _message;
-  @override void dispose() { _payload.dispose(); _name.dispose(); super.dispose(); }
+  @override void dispose() { _client?.transport.close(); _payload.dispose(); _name.dispose(); _manual.dispose(); super.dispose(); }
   void _reset() {
-    _payload.clear(); _offer = null; _claim = null; _client = null;
+    _client?.transport.close(); _payload.clear(); _manual.clear(); _offer = null; _claim = null; _client = null;
     _confirmed = false; _approved = false;
   }
   void _parse(String payload) {
@@ -90,6 +90,12 @@ class _OnboardingState extends State<MarbPairingOnboarding> {
     }
   }
   Future<void> _claimDevice() => _run(() async {
+    if (_manual.text.trim().isNotEmpty) {
+      final offer = _offer!.withConfirmedAddress(_manual.text.trim());
+      _client?.transport.close();
+      _offer = offer;
+      _client = marb.PairingClient(marb.PinnedTransport(offer.trust));
+    }
     final claim = await _client!.claim(_offer!, _name.text);
     if (mounted) setState(() => _claim = claim);
   }, oneShot: true);
@@ -126,7 +132,9 @@ class _OnboardingState extends State<MarbPairingOnboarding> {
         Text('Certificate SHA-256: ${offer.trust.fingerprint}'),
         CheckboxListTile(value: _confirmed, onChanged: _busy ? null : (value) => setState(() => _confirmed = value == true),
           title: const Text('I verified the server and fingerprint with my trusted inviter.')),
-        TextField(controller: _name, maxLength: 80, decoration: const InputDecoration(labelText: 'Device name')),
+        TextField(controller: _manual, enabled: !_busy, autocorrect: false,
+          decoration: const InputDecoration(labelText: 'Alternate trusted HTTPS address (optional)', helperText: 'The same server ID and certificate pin are required.')),
+        TextField(controller: _name, enabled: !_busy, maxLength: 80, decoration: const InputDecoration(labelText: 'Device name')),
         FilledButton(onPressed: !_confirmed || _busy ? null : _claimDevice, child: const Text('Request device approval')),
       ],
       if (claim != null) ...[
