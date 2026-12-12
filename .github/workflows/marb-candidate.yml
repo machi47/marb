@@ -1,0 +1,40 @@
+name: Marb independent candidate qualification
+on:
+  push:
+    branches: ['lane/12-integration']
+    paths:
+      - 'engineering/integration/candidate.json'
+      - 'build/candidate_review.py'
+      - '.github/workflows/marb-candidate.yml'
+permissions:
+  contents: read
+concurrency:
+  group: marb-candidate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.405'
+      - name: Validate ownership and build exact candidate
+        env:
+          MARB_CI_EPHEMERAL_DB: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: python build/candidate_review.py --output "${{ runner.temp }}/marb-candidate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: candidate-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-candidate
+          if-no-files-found: warn
+          retention-days: 14

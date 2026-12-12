@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "stableMain": "bab2e8a679e5b41adda58900e9521a31b8d61d56",
+  "integrationSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+  "milestones": [
+    {
+      "lane": "12",
+      "pr": 9,
+      "headSha": "e794429fd1c3dae68d031d956b11841260e21f9e",
+      "mergedSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+      "reviewedCandidateSha": "cdd3cab3095d86d865f6864346a05231103922ad",
+      "runId": 49002270630,
+      "runUrl": "https://github.com/machi47/marb/actions/runs/49002270630",
+      "status": "PASS_INFRASTRUCTURE_ONLY",
+      "observations": [
+        "all five hosted jobs success",
+        "preflight actual ownership and unit tests success",
+        "repeat source archive hash success",
+        "product projects absent, BLOCKED"
+      ]
+    }
+  ],
+  "qualification": "BLOCKED",
+  "pendingCandidate": {
+    "lane": "01",
+    "pr": 6,
+    "headSha": "6f7541ddb64dec6e5edf022e085bf6384ef88b5d",
+    "baseSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+    "status": "NOT_RUN"
+  },
+  "releaseGates": "No product gate satisfied solely by infrastructure CI."
+}
