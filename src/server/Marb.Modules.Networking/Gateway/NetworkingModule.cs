@@ -32,7 +32,8 @@ public sealed class NetworkingModule : IMarbModule
     {
         services.TryAddSingleton(TimeProvider.System);
         // Host composition must register GatewayIdentity from actual ingress certificate.
-        services.TryAddSingleton<PairingStore>();
+        services.TryAddSingleton<ICanonicalServerIdentity, CoreDatabaseServerIdentity>();
+        services.TryAddSingleton<GatewayState>();
         services.TryAddSingleton<PairingRateLimiter>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IProviderHealth, NetworkingHealth>());
         services.TryAddScoped<IPairingIdentity, IdentityPairingAuthority>();
@@ -55,53 +56,55 @@ public sealed class NetworkingModule : IMarbModule
         pairing.MapPost("/offers", async (HttpContext http) =>
         {
             var p = await Inviter(http);
-            return Results.Json(Store(http).Create(Owner(p), Idempotency(http)));
+            return Results.Json((await Store(http)).Create(Owner(p), Idempotency(http)));
         });
         pairing.MapGet("/offers/{id:guid}", async (Guid id, HttpContext http) =>
-            Results.Json(Store(http).Inspect(Owner(await Inviter(http)), id), Json));
+            Results.Json((await Store(http)).Inspect(Owner(await Inviter(http)), id), Json));
         pairing.MapPost("/offers/{id:guid}/decision", async (Guid id, HttpContext http) =>
         {
             var p = await Inviter(http);
             var input = await Body<Decision>(http);
-            Store(http).Decide(Owner(p), id, input.Approve, input.ComparisonCode);
+            (await Store(http)).Decide(Owner(p), id, input.Approve, input.ComparisonCode);
             return Results.NoContent();
         });
         pairing.MapPost("/offers/{id:guid}/claim", async (Guid id, HttpContext http) =>
         {
             _ = Authority(http);
             var input = await Body<Claim>(http);
-            return Results.Json(Store(http).Claim(id, input.ServerId, input.Fingerprint, input.Secret, input.DeviceName));
+            return Results.Json((await Store(http)).Claim(id, input.ServerId, input.Fingerprint, input.Secret, input.DeviceName));
         }).AllowAnonymous();
         pairing.MapPost("/offers/{id:guid}/status", async (Guid id, HttpContext http) =>
         {
             var input = await Body<Proof>(http);
-            return Results.Json(new { state = Store(http).Poll(id, input.ClaimSecret) }, Json);
+            return Results.Json(new { state = (await Store(http)).Poll(id, input.ClaimSecret) }, Json);
         }).AllowAnonymous();
         pairing.MapPost("/offers/{id:guid}/redeem", async (Guid id, HttpContext http) =>
         {
             var authority = Authority(http);
             var input = await Body<Proof>(http);
-            var enrollment = Store(http).Consume(id, input.ClaimSecret);
+            var enrollment = (await Store(http)).Consume(id, input.ClaimSecret);
             return Results.Json(await authority.EnrollAndIssueAsync(enrollment, http.RequestAborted));
         }).AllowAnonymous();
 
         routes.MapGet("/devices", async (Guid? userId, HttpContext http) =>
         {
             RequireHttps(http);
+            _ = await State(http);
             var principal = await Current(http);
             return Results.Json(await Authority(http).ListDevicesAsync(principal, userId ?? principal.UserId, http.RequestAborted));
         });
         routes.MapDelete("/devices/{id:guid}", async (Guid id, HttpContext http) =>
         {
             RequireHttps(http);
+            _ = await State(http);
             await Authority(http).RevokeAsync(await Current(http), id, Idempotency(http), http.RequestAborted);
             return Results.NoContent();
         });
-        routes.MapGet("/network", (HttpContext http) =>
+        routes.MapGet("/network", async (HttpContext http) =>
         {
             RequireHttps(http);
-            var identity = http.RequestServices.GetService<GatewayIdentity>();
-            return identity is null || identity.ValidUntil <= http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow() ? throw Unavailable() : Results.Json(new
+            var identity = (await State(http)).Identity;
+            return Results.Json(new
             {
                 serverId = identity.ServerId,
                 origin = identity.Origin.AbsoluteUri,
@@ -111,6 +114,7 @@ public sealed class NetworkingModule : IMarbModule
         routes.MapGet("/network/path", async (HttpContext http) =>
         {
             RequireHttps(http);
+            _ = await State(http);
             var clock = http.RequestServices.GetRequiredService<TimeProvider>();
             var probe = http.RequestServices.GetService<INetworkPathProbe>();
             if (probe is null) return Results.Json(new NetworkPathSnapshot("unknown", "not_configured", clock.GetUtcNow()));
@@ -183,11 +187,9 @@ public sealed class NetworkingModule : IMarbModule
     private static IPairingIdentity Authority(HttpContext http) =>
         http.RequestServices.GetService<IdentityService>() is null ? throw Unavailable() :
             http.RequestServices.GetService<IPairingIdentity>() ?? throw Unavailable();
-    private static PairingStore Store(HttpContext http)
-    {
-        if (http.RequestServices.GetService<GatewayIdentity>() is null) throw Unavailable();
-        return http.RequestServices.GetRequiredService<PairingStore>();
-    }
+    private static async ValueTask<GatewayStateSnapshot> State(HttpContext http) =>
+        await http.RequestServices.GetRequiredService<GatewayState>().ResolveAsync(http.RequestAborted) ?? throw Unavailable();
+    private static async ValueTask<PairingStore> Store(HttpContext http) => (await State(http)).Store;
     private static async ValueTask<Principal> Current(HttpContext http)
     {
         var p = await http.RequestServices.GetRequiredService<ICurrentPrincipal>().GetAsync(http.RequestAborted);

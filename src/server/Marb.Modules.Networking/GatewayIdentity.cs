@@ -30,7 +30,7 @@ public sealed class GatewayIdentity
         if (string.IsNullOrWhiteSpace(origin) || origin.Length > 512 ||
             origin.Any(char.IsControl) || origin.Contains('\\') ||
             !Uri.TryCreate(origin, UriKind.Absolute, out var uri) ||
-            uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 ||
+            uri.Scheme != Uri.UriSchemeHttps || uri.Port is < 1 or > 65535 || uri.UserInfo.Length != 0 ||
             uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.AbsolutePath != "/" ||
             uri.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6))
             throw new ArgumentException("An explicit HTTPS origin is required.");
