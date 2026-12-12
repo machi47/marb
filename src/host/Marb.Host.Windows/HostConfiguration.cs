@@ -10,7 +10,7 @@ public sealed record NativeService(string Id, string Name, bool Required = true,
 public sealed record HealthProbe(string Id, string Uri, bool Required = true);
 public sealed class HostConfiguration
 {
-    public const string ServiceName = "MarbHost";
+    public const string ServiceName = HostWire.WindowsServiceName;
     public static string StateRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Marb");
     public int SchemaVersion { get; init; } = 1;
     public string DataRoot { get; init; } = "";

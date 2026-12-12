@@ -132,6 +132,49 @@ public sealed class HostTests
         Assert.True(process.ExitCode == 0, await stdout + "\n" + await stderr);
     }
 
+    [Fact]
+    public async Task CoreAdapterFailsClosedAndUsesExistingPermit()
+    {
+        var clock = new FakeTime();
+        var host = new FakeHost(clock);
+        Marb.Contracts.IWorkloadPolicy contract = new CoreWorkloadPolicy(host, clock,
+            new Dictionary<string, WorkloadKind>(StringComparer.Ordinal)
+            {
+                ["compression"] = WorkloadKind.CpuBackground,
+                ["direct-play"] = WorkloadKind.DirectPlay,
+                ["essential-upload"] = WorkloadKind.EssentialUpload
+            });
+        var policy = Assert.IsType<CoreWorkloadPolicy>(contract);
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Null(await contract.TryAcquireAsync("unregistered", int.MaxValue, ct));
+        var lease = await contract.TryAcquireAsync("compression", 0, ct);
+        Assert.NotNull(lease);
+        Assert.True(await policy.MayContinueAsync("compression", ct));
+        host.Mode = ProfileMode.Gaming;
+        Assert.False(await policy.MayContinueAsync("compression", ct));
+        Assert.Null(await contract.TryAcquireAsync("compression", int.MaxValue, ct));
+        Assert.NotNull(await contract.TryAcquireAsync("essential-upload", 0, ct));
+        host.Unavailable = true;
+        Assert.Null(await contract.TryAcquireAsync("essential-upload", 0, ct));
+        Assert.NotNull(await contract.TryAcquireAsync("direct-play", 0, ct));
+        await lease!.DisposeAsync();
+    }
+
+    private sealed class FakeHost(FakeTime clock) : IHostPlatform
+    {
+        public ProfileMode Mode { get; set; } = ProfileMode.Balanced;
+        public bool Unavailable { get; set; }
+        public ValueTask<HostSnapshot> GetStatusAsync(CancellationToken ct)
+        {
+            if (Unavailable) throw new IOException("synthetic");
+            var policy = new ProfileEvaluator(clock, TimeSpan.Zero).Evaluate(Mode, false, true, true);
+            return ValueTask.FromResult(new HostSnapshot(clock.GetUtcNow(), true, true,
+                new DiskStatus(true, 100, 100, false), policy, []));
+        }
+        public ValueTask<HostSnapshot> SetProfileAsync(ProfileMode mode, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask RequestRecoveryAsync(CancellationToken ct) => throw new NotSupportedException();
+    }
+
     private sealed class FakeTime : TimeProvider
     {
         private long ticks;

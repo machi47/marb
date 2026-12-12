@@ -34,6 +34,7 @@ public interface IHostPlatform
 public static class HostWire
 {
     public const int Version = 1;
+    public const string WindowsServiceName = "MarbHost";
     public const string PipeName = "Marb.Host.Control.v1";
     public const int MaximumMessageBytes = 32768;
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
