@@ -61,7 +61,15 @@ public sealed class QuotaLedger(IdentityDb db,IdentityService identity,IPhysical
         ExecAsync(c,tx,"UPDATE marb_quotas.reservations SET state='Expired',updated_at=@now WHERE state='Pending' AND expires_at<=@now",
             ct,("now",Now));
     /// Expiry fences a stale writer, but holds capacity until explicit verified cleanup/recovery.
-    public Task<int> ExpireAsync(CancellationToken ct)=>LedgerAsync((c,tx)=>Task.FromResult(0),ct);
+    public async Task<int> ExpireAsync(CancellationToken ct)
+    {
+        await using var c=await db.OpenAsync(ct);
+        await using var tx=await c.BeginTransactionAsync(ct);
+        await LockAsync(c,tx,ct);
+        var count=await ExpireWithinAsync(c,tx,ct);
+        await tx.CommitAsync(ct);
+        return count;
+    }
 
     private static Account ReadAccount(NpgsqlDataReader row)=>new(row.GetInt64(0),row.GetInt64(1),row.GetInt64(2),row.GetInt64(3),
         row.GetBoolean(4),row.IsDBNull(5)?null:Time(row,5));
@@ -120,6 +128,13 @@ public sealed class QuotaLedger(IdentityDb db,IdentityService identity,IPhysical
             {
                 if(existing.Reservation.Bytes!=request.Bytes||existing.Reservation.Class!=request.Class||
                    existing.LifetimeTicks!=request.Lifetime.Ticks)throw Conflict();
+                if(existing.Reservation.State==ReservationState.Pending)
+                {
+                    var oldAccount=await AccountAsync(c,tx,s,ct);
+                    var currentFree=Free();
+                    if(oldAccount?.Verified!=true||currentFree is null)throw Unavailable();
+                    if(currentFree.Value<options.Value.MinimumFreeBytes)throw Full();
+                }
                 return existing.Reservation;
             }
             var account=await AccountAsync(c,tx,s,ct);
@@ -231,13 +246,13 @@ public sealed class QuotaLedger(IdentityDb db,IdentityService identity,IPhysical
         return LedgerAsync(async(c,tx)=>
         {
             var account=await AccountAsync(c,tx,s,ct)??throw Unavailable();
+            if(account.ReconciledAt is DateTimeOffset previous&&snapshot.ObservedAt<=previous)throw Conflict();
             if(!snapshot.CoverageComplete)
             {
-                await ExecAsync(c,tx,$"UPDATE marb_quotas.accounts SET coverage_verified=false WHERE {ScopeSql}",ct,Args(s));
+                await ExecAsync(c,tx,$"UPDATE marb_quotas.accounts SET coverage_verified=false,reconciled_at=@observed WHERE {ScopeSql}",ct,Args(s,("observed",snapshot.ObservedAt)));
                 await AuditAsync(c,tx,Now,s.HouseholdId,Guid.Empty,s.ScopeId,"quota.coverage.unverified",ct);
                 return true;
             }
-            if(account.ReconciledAt is DateTimeOffset previous&&snapshot.ObservedAt<=previous)throw Conflict();
             var held=await HoldsAsync(c,tx,s,ct);
             if(held.Count>0)throw Conflict();
             // Refuse snapshots older than any ledger mutation which could otherwise
@@ -259,9 +274,12 @@ public sealed class QuotaLedger(IdentityDb db,IdentityService identity,IPhysical
 
     /// Trusted provider verifies permanent deletion, then accounts it once.
     /// Trash/version retention still consumes space until actual removal.
-    public Task RecordDeletionAsync(OwnerScope s,StorageClass storageClass,long bytes,string idempotencyKey,CancellationToken ct)
+    public Task RecordDeletionAsync(OwnerScope s,StorageClass storageClass,long bytes,string idempotencyKey,DateTimeOffset providerObservedAt,CancellationToken ct)
     {
-        Validate(s);Key(idempotencyKey);var column=Column(storageClass);if(bytes<=0)throw Bad();
+        Validate(s);Key(idempotencyKey);var column=Column(storageClass);
+        if(bytes<=0||providerObservedAt.Offset!=TimeSpan.Zero||providerObservedAt>Now)throw Bad();
+        // PostgreSQL timestamptz has microsecond precision.
+        providerObservedAt=new DateTimeOffset(providerObservedAt.Ticks-providerObservedAt.Ticks%10,TimeSpan.Zero);
         return LedgerAsync(async(c,tx)=>
         {
             var account=await AccountAsync(c,tx,s,ct)??throw Unavailable();
@@ -270,20 +288,36 @@ public sealed class QuotaLedger(IdentityDb db,IdentityService identity,IPhysical
                 """,r=>new Deletion(r.GetString(0),r.GetInt64(1),Time(r,2)),ct,Args(s,("key",idempotencyKey)));
             if(existing is not null)
             {
-                if(existing.Class!=storageClass.ToString()||existing.Bytes!=bytes)throw Conflict();
+                if(existing.Class!=storageClass.ToString()||existing.Bytes!=bytes||existing.ObservedAt!=providerObservedAt)throw Conflict();
                 return true;
             }
+            if(account.ReconciledAt is DateTimeOffset previous&&providerObservedAt<=previous)throw Conflict();
             var used=storageClass switch{StorageClass.Original=>account.Original,StorageClass.Derivative=>account.Derivative,_=>account.Temporary};
             if(bytes>used)throw Conflict();
             await ExecAsync(c,tx,$"UPDATE marb_quotas.accounts SET {column}={column}-@bytes WHERE {ScopeSql}",ct,Args(s,("bytes",bytes)));
             await ExecAsync(c,tx,"""
                 INSERT INTO marb_quotas.deletions(household_id,scope_kind,scope_id,idempotency_key,class,bytes,observed_at)
                 VALUES(@h,@kind,@scope,@key,@class,@bytes,@now)
-                """,ct,Args(s,("key",idempotencyKey),("class",storageClass.ToString()),("bytes",bytes),("now",Now)));
+                """,ct,Args(s,("key",idempotencyKey),("class",storageClass.ToString()),("bytes",bytes),("now",providerObservedAt)));
             return true;
         },ct);
     }
 
+    /// Trusted upload adapter checks the lease before external writes. This cannot
+    /// fence a provider operation already in flight; provider-side fencing is still required.
+    public Task<Reservation> EnsurePendingAsync(OwnerScope s,Guid id,CancellationToken ct)
+    {
+        Validate(s);if(id==Guid.Empty)throw Bad();
+        return LedgerAsync(async(c,tx)=>
+        {
+            var row=await ByIdAsync(c,tx,s,id,ct)??throw Missing();
+            if(row.Reservation.State!=ReservationState.Pending)throw Conflict();
+            var account=await AccountAsync(c,tx,s,ct);var free=Free();
+            if(account?.Verified!=true||free is null)throw Unavailable();
+            if(free.Value<options.Value.MinimumFreeBytes)throw Full();
+            return row.Reservation;
+        },ct);
+    }
     public async Task<IReadOnlyList<Reservation>> ListExpiredAsync(OwnerScope s,int limit,CancellationToken ct)
     {
         Validate(s);if(limit is <1 or >100)throw Bad();

@@ -14,6 +14,7 @@ public sealed class AuthorizationModule:IMarbModule
     public string Id=>"authorization";
     public void RegisterServices(IServiceCollection services,IConfiguration configuration)
     {
+        services.AddSingleton(ResourceAuthorization.Migration());
         services.AddScoped<ResourceAuthorization>();
         services.AddScoped<IResourceAuthorizer>(s=>s.GetRequiredService<ResourceAuthorization>());
         services.AddScoped<ProviderCredentialStore>();
@@ -24,8 +25,9 @@ public sealed class AuthorizationModule:IMarbModule
         shares.AddEndpointFilter(async(ctx,next)=>{IdentityModule.SecureResponse(ctx.HttpContext);return await next(ctx);});
         shares.MapGet("",async(ICurrentPrincipal current,ResourceAuthorization auth,CancellationToken ct)=>
             await auth.ListGrantsAsync(await IdentityModule.RequireAsync(current,ct),ct));
-        shares.MapPost("",async(GrantRequest request,HttpContext http,ICurrentPrincipal current,ResourceAuthorization auth,CancellationToken ct)=>
+        shares.MapPost("",async(HttpContext http,ICurrentPrincipal current,ResourceAuthorization auth,CancellationToken ct)=>
         {
+            var request=await IdentityModule.ReadBodyAsync<GrantRequest>(http,ct);
             var key=http.Request.Headers["Idempotency-Key"];
             if(key.Count!=1||!Guid.TryParse(key[0],out var id))throw IdentityRules.Bad();
             if(request.LifetimeMinutes is <1 or >43200)throw IdentityRules.Bad();

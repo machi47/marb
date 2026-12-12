@@ -87,6 +87,15 @@ public sealed class ProviderCredentialStore(IdentityDb db,IdentityService identi
         return db.WriteAsync(async(c,tx)=>
         {
             if(!await authorizer.AuthorizeWithinAsync(c,tx,p,scope,operation,resourceId,ct))throw IdentityRules.Forbidden();
+            // A grantee can use only the provider associated with the authorized catalog asset.
+            if(scope.Kind==ScopeKind.PrivateUser&&scope.ScopeId!=p.UserId)
+            {
+                if(resourceId is not Guid resource||await OneAsync(c,tx,"""
+                    SELECT id FROM marb_core.assets WHERE id=@id AND household_id=@h AND scope_kind='PrivateUser'
+                    AND scope_id=@scope AND provider=@provider
+                    """,row=>new Existing(row.GetGuid(0)),ct,("id",resource),("h",scope.HouseholdId),
+                    ("scope",scope.ScopeId),("provider",provider)) is null)throw IdentityRules.Forbidden();
+            }
             var row=await OneAsync(c,tx,"""
                 SELECT account_reference,protected_credential FROM marb_authorization.provider_bindings
                 WHERE household_id=@h AND scope_kind=@kind AND scope_id=@scope AND provider=@provider

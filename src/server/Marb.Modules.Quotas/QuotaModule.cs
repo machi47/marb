@@ -16,6 +16,7 @@ public sealed class QuotaModule:IMarbModule
     public string Id=>"quotas";
     public void RegisterServices(IServiceCollection services,IConfiguration configuration)
     {
+        services.AddSingleton(QuotaLedger.Migration());
         services.Configure<QuotaOptions>(configuration.GetSection("Marb:Quotas"));
         services.TryAddSingleton<IPhysicalSpaceProbe,HostPhysicalSpaceProbe>();
         services.AddSingleton<QuotaLedger>();
@@ -42,14 +43,16 @@ public sealed class QuotaModule:IMarbModule
             if(id!=p.UserId&&await identity.CurrentRoleAsync(p,ct)!=IdentityRules.Admin)throw IdentityRules.Forbidden();
             return await ledger.GetUsageAsync(new(p.HouseholdId,ScopeKind.PrivateUser,id),ct);
         });
-        q.MapPut("/users/{id:guid}/limit",async(Guid id,LimitRequest body,ICurrentPrincipal current,QuotaLedger ledger,CancellationToken ct)=>
+        q.MapPut("/users/{id:guid}/limit",async(Guid id,HttpContext http,ICurrentPrincipal current,QuotaLedger ledger,CancellationToken ct)=>
         {
+            var body=await IdentityModule.ReadBodyAsync<LimitRequest>(http,ct);
             var p=await IdentityModule.RequireAsync(current,ct);
             await ledger.SetLimitAsync(p,new(p.HouseholdId,ScopeKind.PrivateUser,id),body.LimitBytes,ct);
             return Results.NoContent();
         });
-        q.MapPut("/shared/limit",async(LimitRequest body,ICurrentPrincipal current,QuotaLedger ledger,CancellationToken ct)=>
+        q.MapPut("/shared/limit",async(HttpContext http,ICurrentPrincipal current,QuotaLedger ledger,CancellationToken ct)=>
         {
+            var body=await IdentityModule.ReadBodyAsync<LimitRequest>(http,ct);
             var p=await IdentityModule.RequireAsync(current,ct);
             await ledger.SetLimitAsync(p,new(p.HouseholdId,ScopeKind.HouseholdLibrary,p.HouseholdId),body.LimitBytes,ct);
             return Results.NoContent();

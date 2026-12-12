@@ -17,11 +17,12 @@ public sealed record RecoveryEnrollment(UserInfo User, string RecoveryCode)
 {
     public override string ToString() => "RecoveryEnrollment { credentials = [REDACTED] }";
 }
-public sealed record OneTimeCode(string Code, DateTimeOffset ExpiresAt)
+public sealed record OneTimeCode(Guid InviteId,string Code, DateTimeOffset ExpiresAt)
 {
     public override string ToString() => "OneTimeCode { credentials = [REDACTED] }";
 }
 
+public sealed record InviteInfo(Guid InviteId,string Role,DateTimeOffset ExpiresAt,DateTimeOffset? ConsumedAt);
 public static partial class IdentityRules
 {
     public const string Admin = "admin";
@@ -51,7 +52,10 @@ public static partial class IdentityRules
         password is not null && password.Length is >0 and <=1024 && Encoding.UTF8.GetByteCount(password)<=1024;
     public static void NewPassword(string? password)
     {
-        if(!AcceptablePassword(password)||password!.EnumerateRunes().Count()<15) throw Bad();
+        if(!AcceptablePassword(password))throw Bad();
+        var length=0;
+        foreach(var rune in password!.EnumerateRunes())length++;
+        if(length<15)throw Bad();
     }
     public static string NewToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
     public static byte[]? TryDigest(string? token)

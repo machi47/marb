@@ -9,6 +9,7 @@ CREATE TABLE marb_authorization.grants (
     issuer_id uuid NOT NULL,
     operation text NOT NULL,
     expires_at timestamptz NOT NULL,
+    lifetime_ticks bigint NOT NULL CHECK(lifetime_ticks>0),
     revoked_at timestamptz,
     FOREIGN KEY(household_id,grantee_id) REFERENCES marb_identity.users(household_id,id),
     FOREIGN KEY(household_id,issuer_id) REFERENCES marb_identity.users(household_id,id)

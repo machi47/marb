@@ -165,14 +165,14 @@ public sealed class IdentityService
         await using var c=await db.OpenAsync(ct);
         return (await FindLiveAsync(c,null,principal,ct))?.Role;
     }
-    private Task<Live?> FindLiveAsync(NpgsqlConnection c,NpgsqlTransaction? tx,Principal p,CancellationToken ct) =>
+    private Task<Live?> FindLiveAsync(NpgsqlConnection c,NpgsqlTransaction? tx,Principal p,CancellationToken ct,bool requireFreshAccess=true) =>
         OneAsync(c,tx,"SELECT s.user_id,s.household_id,s.device_id,s.id,u.role,s.absolute_expires_at "+
-            LiveJoin+" WHERE "+LiveWhere+" AND s.access_expires_at>@now AND s.id=@s AND s.user_id=@u AND s.household_id=@h AND s.device_id=@d",
+            LiveJoin+" WHERE "+LiveWhere+(requireFreshAccess?" AND s.access_expires_at>@now":"")+" AND s.id=@s AND s.user_id=@u AND s.household_id=@h AND s.device_id=@d",
             ReadLive,ct,("now",Now),("s",p.SessionId),("u",p.UserId),("h",p.HouseholdId),("d",p.DeviceId));
-    public async Task<string> RequireCurrentAsync(NpgsqlConnection c,NpgsqlTransaction? tx,Principal p,bool admin,CancellationToken ct)
+    public async Task<string> RequireCurrentAsync(NpgsqlConnection c,NpgsqlTransaction? tx,Principal p,bool admin,CancellationToken ct,bool requireFreshAccess=true)
     {
         if(!p.IsValid)throw Invalid();
-        var live=await FindLiveAsync(c,tx,p,ct);
+        var live=await FindLiveAsync(c,tx,p,ct,requireFreshAccess);
         if(live is null)throw Invalid();
         if(admin&&live.Role!=Admin)throw Forbidden();
         return live.Role;
@@ -217,21 +217,40 @@ public sealed class IdentityService
         return true;
     },ct);
 
-    public Task<OneTimeCode> CreateInviteAsync(Principal p,string role,CancellationToken ct)
+    public Task<OneTimeCode> CreateInviteAsync(Principal p,string role,Guid requestId,CancellationToken ct)
     {
-        role=Role(role);
+        role=Role(role);if(requestId==Guid.Empty)throw Bad();
         return db.WriteAsync(async(c,tx)=>
         {
             await RequireCurrentAsync(c,tx,p,true,ct);
             var now=Now;var code=NewToken();var expiry=now.AddHours(24);
-            await ExecAsync(c,tx,"""
-                INSERT INTO marb_identity.invites(token_hash,household_id,issuer_id,role,expires_at)
-                VALUES(@hash,@h,@u,@role,@expiry)
-                """,ct,("hash",Digest(code)),("h",p.HouseholdId),("u",p.UserId),("role",role),("expiry",expiry));
-            await AuditAsync(c,tx,now,p.HouseholdId,p.UserId,Guid.Empty,"invite.create."+role,ct);
-            return new OneTimeCode(code,expiry);
+            var inserted=await ExecAsync(c,tx,"""
+                INSERT INTO marb_identity.invites(id,token_hash,household_id,issuer_id,role,expires_at)
+                VALUES(@id,@hash,@h,@u,@role,@expiry) ON CONFLICT(id) DO NOTHING
+                """,ct,("id",requestId),("hash",Digest(code)),("h",p.HouseholdId),("u",p.UserId),("role",role),("expiry",expiry));
+            if(inserted!=1)throw Conflict(); // never persist/replay plaintext invite code
+            await AuditAsync(c,tx,now,p.HouseholdId,p.UserId,requestId,"invite.create."+role,ct);
+            return new OneTimeCode(requestId,code,expiry);
         },ct);
     }
+    public async Task<IReadOnlyList<InviteInfo>> ListInvitesAsync(Principal p,CancellationToken ct)
+    {
+        await using var c=await db.OpenAsync(ct);
+        await RequireCurrentAsync(c,null,p,true,ct);
+        return await ManyAsync(c,null,"SELECT id,role,expires_at,consumed_at FROM marb_identity.invites WHERE household_id=@h ORDER BY expires_at DESC LIMIT 100",
+            row=>new InviteInfo(row.GetGuid(0),row.GetString(1),Time(row,2),row.IsDBNull(3)?null:Time(row,3)),ct,("h",p.HouseholdId));
+    }
+    public Task RevokeInviteAsync(Principal p,Guid id,CancellationToken ct)=>db.WriteAsync(async(c,tx)=>
+    {
+        await RequireCurrentAsync(c,tx,p,true,ct);
+        var existing=await OneAsync(c,tx,"SELECT id FROM marb_identity.invites WHERE id=@id AND household_id=@h",
+            row=>new UserId(row.GetGuid(0)),ct,("id",id),("h",p.HouseholdId));
+        if(existing is null)throw Forbidden();
+        var n=await ExecAsync(c,tx,"UPDATE marb_identity.invites SET consumed_at=@now WHERE id=@id AND consumed_at IS NULL",
+            ct,("id",id),("now",Now));
+        if(n>0)await AuditAsync(c,tx,Now,p.HouseholdId,p.UserId,id,"invite.revoke",ct);
+        return true;
+    },ct);
     private sealed record Invite(Guid Household,Guid Issuer,string Role);
     public async Task<RecoveryEnrollment> RedeemInviteAsync(string? code,string username,string displayName,string password,IPAddress? ip,CancellationToken ct)
     {

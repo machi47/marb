@@ -58,7 +58,7 @@ public sealed class ResourceAuthorization(IdentityDb db,IdentityService identity
         if(!p.IsValid||!scope.IsValid||p.HouseholdId!=scope.HouseholdId||
            (!Operations.IsRead(op)&&!Operations.IsWrite(op))||resource==Guid.Empty)return false;
         string role;
-        try { role=await identity.RequireCurrentAsync(c,tx,p,false,ct); }
+        try { role=await identity.RequireCurrentAsync(c,tx,p,false,ct,requireFreshAccess:false); }
         catch(MarbException e) when(e.Status is 401 or 403){return false;}
         // Consumers must resolve/query the resource under the canonical scope, even
         // for owner and household access. A supplied UUID never proves ownership.
@@ -106,7 +106,9 @@ public sealed class ResourceAuthorization(IdentityDb db,IdentityService identity
             var existing=await OneAsync(c,tx,$"SELECT {GrantColumns} FROM marb_authorization.grants WHERE id=@id",ReadGrant,ct,("id",requestId));
             if(existing is not null)
             {
-                if(existing.OwnerScope!=scope||existing.ResourceId!=resourceId||existing.GranteeId!=granteeId||existing.Operation!=operation)
+                await using var replay=Command(c,tx,"SELECT lifetime_ticks FROM marb_authorization.grants WHERE id=@id",("id",requestId));
+                var ticks=(long)(await replay.ExecuteScalarAsync(ct))!;
+                if(existing.OwnerScope!=scope||existing.ResourceId!=resourceId||existing.GranteeId!=granteeId||existing.Operation!=operation||ticks!=lifetime.Ticks)
                     throw IdentityRules.Conflict();
                 return existing;
             }
@@ -117,9 +119,9 @@ public sealed class ResourceAuthorization(IdentityDb db,IdentityService identity
             if(grantee is null||canonical is null)throw IdentityRules.Forbidden();
             var expiry=clock.GetUtcNow().Add(lifetime);
             await ExecAsync(c,tx,"""
-                INSERT INTO marb_authorization.grants(id,household_id,scope_kind,scope_id,resource_id,grantee_id,issuer_id,operation,expires_at)
-                VALUES(@id,@h,'PrivateUser',@u,@resource,@grantee,@u,@op,@expiry)
-                """,ct,("id",requestId),("h",p.HouseholdId),("u",p.UserId),("resource",resourceId),("grantee",granteeId),("op",operation),("expiry",expiry));
+                INSERT INTO marb_authorization.grants(id,household_id,scope_kind,scope_id,resource_id,grantee_id,issuer_id,operation,expires_at,lifetime_ticks)
+                VALUES(@id,@h,'PrivateUser',@u,@resource,@grantee,@u,@op,@expiry,@ticks)
+                """,ct,("id",requestId),("h",p.HouseholdId),("u",p.UserId),("resource",resourceId),("grantee",granteeId),("op",operation),("expiry",expiry),("ticks",lifetime.Ticks));
             await AuditAsync(c,tx,clock.GetUtcNow(),p.HouseholdId,p.UserId,requestId,"share.create",ct);
             return new ResourceGrant(requestId,scope,resourceId,granteeId,operation,expiry,null);
         },ct);

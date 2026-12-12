@@ -32,7 +32,8 @@ CREATE TABLE marb_identity.used_refresh (
     session_id uuid NOT NULL REFERENCES marb_identity.sessions(id) ON DELETE CASCADE
 );
 CREATE TABLE marb_identity.invites (
-    token_hash bytea PRIMARY KEY CHECK(octet_length(token_hash)=32),
+    id uuid PRIMARY KEY,
+    token_hash bytea UNIQUE NOT NULL CHECK(octet_length(token_hash)=32),
     household_id uuid NOT NULL, issuer_id uuid NOT NULL,
     role text NOT NULL CHECK(role IN ('admin','member')),
     expires_at timestamptz NOT NULL, consumed_at timestamptz,
