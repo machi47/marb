@@ -3,3 +3,5 @@ Exports Feature.svelte(context: FeatureContext, thumbnail?, onOpenAsset?) for la
 Run node tests/photos/web-client.test.mjs from repository root. Exact pure client function bodies ran 16 synthetic assertions in connector JavaScript before commit. Two additional Node Blob assertions and browser/Svelte build remain unrun. Lane 12/11 own CI/root scripts.
 
 Paired stills show a motion label from optional motionVideoAssetId. The video retains its own Marb asset identity and authorization; never assume a still grant includes its video.
+
+Executed exact current source/test blobs with Node v22.16.0: 22 assertions passed; see tests/photos/README.md. Full SvelteKit build and live gateway remain blocked on shell integration.
