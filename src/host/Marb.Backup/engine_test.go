@@ -175,7 +175,7 @@ func setup(t *testing.T) (Engine, *fakeRestic) {
 	write(t, secret, []byte("test-password-not-for-production"))
 	write(t, exe, []byte("test only"))
 	id := strings.Repeat("b", 64)
-	c := Config{"server-1", exe, repo, id, secret, work, r, []string{filepath.Dir(r)}, 1024, 60, 60}
+	c := Config{ServerID: "server-1", Restic: exe, Repository: repo, RepositoryID: id, PasswordFile: secret, Workspace: work, Bundle: r, SourceRoots: []string{filepath.Dir(r)}, MinFreeBytes: 1024, IntervalMinutes: 60, TimeoutMinutes: 60}
 	f := &fakeRestic{t: t, root: r, id: id}
 	e := Engine{c, f, func(p string) (string, error) {
 		if p == repo {
@@ -284,5 +284,48 @@ func TestStaleCaptureIsNotNewBackup(t *testing.T) {
 	next, x := e.runBackup(context.Background(), true)
 	if x == nil || next.ErrorCode != "fresh_capture_required" || next.LastVerifiedAt == nil || !next.LastVerifiedAt.Equal(*s.LastVerifiedAt) {
 		t.Fatal(next, x)
+	}
+}
+
+func TestStatusProjectionExcludesInternalIDs(t *testing.T) {
+	e, _ := setup(t)
+	dir := filepath.Join(t.TempDir(), "projection")
+	must(t, os.Mkdir(dir, 0750))
+	e.C.StatusDirectory = dir
+	must(t, e.validate())
+	s, x := e.runBackup(context.Background(), false)
+	must(t, x)
+	raw, x := os.ReadFile(filepath.Join(dir, "status.json"))
+	must(t, x)
+	for _, secret := range []string{s.SnapshotID, s.CaptureID, e.C.Repository, e.C.PasswordFile, "snapshotId", "captureId"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatal("private value exposed")
+		}
+	}
+	var p Projection
+	must(t, json.Unmarshal(raw, &p))
+	if p.State != "verified-export" || p.CapturedAt == nil || p.LastVerifiedAt == nil {
+		t.Fatal(p)
+	}
+	must(t, e.publishStatus())
+	must(t, os.Chmod(dir, 0777))
+	if e.validate() == nil {
+		t.Fatal("accepted writable status projection")
+	}
+}
+
+func TestUnavailableRepositoryReportsFailure(t *testing.T) {
+	e, _ := setup(t)
+	first, err := e.runBackup(context.Background(), false)
+	must(t, err)
+	must(t, os.Remove(e.C.Repository))
+	next, err := e.runBackup(context.Background(), false)
+	if err == nil || next.State != "failed" || next.LastVerifiedAt == nil || !next.LastVerifiedAt.Equal(*first.LastVerifiedAt) {
+		t.Fatalf("expected failed attempt retaining verified capture: %+v %v", next, err)
+	}
+	var saved Status
+	must(t, readJSON(filepath.Join(e.C.Workspace, "status.json"), 1<<20, &saved))
+	if saved.State != "failed" {
+		t.Fatal("failed state not persisted")
 	}
 }

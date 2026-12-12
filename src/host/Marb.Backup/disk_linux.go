@@ -81,3 +81,61 @@ func lockFile(path string) (func(), error) {
 	}
 	return func() { f.Close() }, nil
 }
+
+type DriveCandidate struct {
+	Mount      string `json:"mount"`
+	FreeBytes  uint64 `json:"freeBytes"`
+	TotalBytes uint64 `json:"totalBytes"`
+}
+
+// Host-only diagnostics; no writes, no suggestion that a discovered filesystem is empty or safe to format.
+func discover(sources []string) ([]DriveCandidate, error) {
+	if len(sources) == 0 || len(sources) > 128 {
+		return nil, errors.New("source_inventory_required")
+	}
+	sourceDisks := map[string]bool{}
+	for _, p := range sources {
+		if e := canonical(p, true); e != nil {
+			return nil, e
+		}
+		d, e := diskID(p)
+		if e != nil {
+			return nil, errors.New("source_disk_unproven")
+		}
+		sourceDisks[d] = true
+	}
+	b, e := os.ReadFile("/proc/self/mountinfo")
+	if e != nil {
+		return nil, e
+	}
+	out := []DriveCandidate{}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(b), "\n") {
+		s := strings.SplitN(line, " - ", 2)
+		if len(s) != 2 {
+			continue
+		}
+		a, z := strings.Fields(s[0]), strings.Fields(s[1])
+		if len(a) < 6 || len(z) == 0 || (z[0] != "ext4" && z[0] != "xfs") || !contains(strings.Split(a[5], ","), "rw") {
+			continue
+		}
+		p := strings.NewReplacer("\\040", " ", "\\011", "\t", "\\012", "\n", "\\134", "\\").Replace(a[4])
+		if seen[p] || canonical(p, true) != nil {
+			continue
+		}
+		seen[p] = true
+		d, e := diskID(p)
+		if e != nil || sourceDisks[d] {
+			continue
+		}
+		var st syscall.Statfs_t
+		if e = syscall.Statfs(p, &st); e != nil {
+			continue
+		}
+		out = append(out, DriveCandidate{p, st.Bavail * uint64(st.Bsize), st.Blocks * uint64(st.Bsize)})
+		if len(out) >= 128 {
+			break
+		}
+	}
+	return out, nil
+}

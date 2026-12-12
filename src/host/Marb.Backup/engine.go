@@ -29,6 +29,7 @@ type Config struct {
 	MinFreeBytes    uint64   `json:"minFreeBytes"`
 	IntervalMinutes int      `json:"intervalMinutes"`
 	TimeoutMinutes  int      `json:"timeoutMinutes"`
+	StatusDirectory string   `json:"statusDirectory,omitempty"`
 }
 type Runner interface {
 	Run(context.Context, string, ...string) ([]byte, error)
@@ -153,6 +154,11 @@ func (e Engine) validateWorkspace() error {
 			return x
 		}
 	}
+	if c.StatusDirectory != "" {
+		if x := validateProjection(c); x != nil {
+			return x
+		}
+	}
 	return nil
 }
 func (e Engine) validate() error {
@@ -169,7 +175,7 @@ func (e Engine) validate() error {
 	if _, x := secretFile(c.PasswordFile); x != nil {
 		return x
 	}
-	if overlap(c.Repository, c.Workspace) || within(c.Repository, c.PasswordFile) || within(c.Workspace, c.PasswordFile) {
+	if overlap(c.Repository, c.Workspace) || within(c.Repository, c.PasswordFile) || within(c.Workspace, c.PasswordFile) || (c.StatusDirectory != "" && within(c.StatusDirectory, c.PasswordFile)) {
 		return errors.New("unsafe_repository_layout")
 	}
 	return nil

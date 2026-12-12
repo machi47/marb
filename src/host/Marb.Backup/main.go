@@ -39,7 +39,8 @@ func code(e error) string {
 	}
 	return "operation_failed"
 }
-func saveJSON(path string, s any) error {
+func saveJSON(path string, s any) error { return saveJSONMode(path, s, 0600) }
+func saveJSONMode(path string, s any, mode os.FileMode) error {
 	f, e := os.CreateTemp(filepath.Dir(path), ".status-")
 	if e != nil {
 		return e
@@ -47,6 +48,9 @@ func saveJSON(path string, s any) error {
 	defer os.Remove(f.Name())
 	defer f.Close()
 	if e = json.NewEncoder(f).Encode(s); e != nil {
+		return e
+	}
+	if e = f.Chmod(mode); e != nil {
 		return e
 	}
 	if e = f.Sync(); e != nil {
@@ -90,7 +94,7 @@ func (e Engine) runBackup(ctx context.Context, tick bool) (Status, error) {
 			s.State = "failed"
 			s.UpdatedAt = now
 			s.ErrorCode = "fresh_capture_required"
-			if x := saveJSON(p, s); x != nil {
+			if x := e.persistBackup(p, s); x != nil {
 				return s, x
 			}
 			return s, errors.New("fresh_capture_required")
@@ -99,10 +103,15 @@ func (e Engine) runBackup(ctx context.Context, tick bool) (Status, error) {
 	s.State = "running"
 	s.UpdatedAt = now
 	s.ErrorCode = ""
-	if x := saveJSON(p, s); x != nil {
+	if x := e.persistBackup(p, s); x != nil {
 		return s, x
 	}
-	id, capture, x := e.backup(ctx)
+	var id string
+	var capture Capture
+	x := e.validate()
+	if x == nil {
+		id, capture, x = e.backup(ctx)
+	}
 	now = time.Now().UTC()
 	s.UpdatedAt = now
 	if x != nil {
@@ -116,7 +125,7 @@ func (e Engine) runBackup(ctx context.Context, tick bool) (Status, error) {
 		captured := capture.CapturedAt.UTC()
 		s.CapturedAt = &captured
 	}
-	if y := saveJSON(p, s); y != nil {
+	if y := e.persistBackup(p, s); y != nil {
 		return s, y
 	}
 	return s, x
@@ -136,14 +145,14 @@ func run(ctx context.Context, args []string) (any, error) {
 		return nil, x
 	}
 	e := Engine{c, Process{Executable: c.Restic}, diskID, freeBytes, lockFile}
-	if args[1] == "recover-peer" {
+	if args[1] == "recover-peer" || args[1] == "discover" || args[1] == "publish-status" || args[1] == "backup" || args[1] == "tick" {
 		if x := e.validateWorkspace(); x != nil {
 			return nil, x
 		}
 	} else if x := e.validate(); x != nil {
 		return nil, x
 	}
-	if c.Bundle != "" && within(c.Bundle, args[0]) {
+	if (c.Bundle != "" && within(c.Bundle, args[0])) || (c.StatusDirectory != "" && within(c.StatusDirectory, args[0])) {
 		return nil, errors.New("config_inside_capture")
 	}
 	unlock, x := e.Lock(filepath.Join(c.Workspace, "operation.lock"))
@@ -157,6 +166,10 @@ func run(ctx context.Context, args []string) (any, error) {
 		return nil, errors.New("unexpected_arguments")
 	}
 	switch args[1] {
+	case "discover":
+		return discover(e.C.SourceRoots)
+	case "publish-status":
+		return map[string]string{"state": "status_published"}, e.publishStatus()
 	case "replicate", "recover-peer":
 		if len(args) != 4 {
 			return nil, errors.New("peer_config_and_full_snapshot_required")

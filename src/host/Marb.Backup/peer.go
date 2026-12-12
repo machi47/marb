@@ -37,6 +37,13 @@ func secretFile(p string) ([]byte, error) {
 		return nil, e
 	}
 	defer f.Close()
+	info, e := f.Stat()
+	if e != nil {
+		return nil, e
+	}
+	if info.Size() > 4097 {
+		return nil, errors.New("invalid_secret_file")
+	}
 	b, e := io.ReadAll(io.LimitReader(f, 4097))
 	if e != nil {
 		return nil, e
@@ -77,7 +84,7 @@ func loadPeer(c Config, path string) (Peer, error) {
 		if e := private(s); e != nil {
 			return p, e
 		}
-		if within(c.Repository, s) || within(c.Workspace, s) || (c.Bundle != "" && within(c.Bundle, s)) {
+		if within(c.Repository, s) || within(c.Workspace, s) || (c.Bundle != "" && within(c.Bundle, s)) || (c.StatusDirectory != "" && within(c.StatusDirectory, s)) {
 			return p, errors.New("peer_secret_inside_data")
 		}
 	}
@@ -112,22 +119,37 @@ func (p Peer) engine(src Engine, recovery bool) (Engine, error) {
 }
 
 type ReplicationStatus struct {
-	Format           int       `json:"format"`
-	ServerID         string    `json:"serverId"`
-	PeerID           string    `json:"peerId"`
-	State            string    `json:"state"`
-	UpdatedAt        time.Time `json:"updatedAt"`
-	SourceSnapshotID string    `json:"sourceSnapshotId,omitempty"`
-	PeerSnapshotID   string    `json:"peerSnapshotId,omitempty"`
-	CaptureID        string    `json:"captureId,omitempty"`
-	ErrorCode        string    `json:"errorCode,omitempty"`
+	Format           int        `json:"format"`
+	ServerID         string     `json:"serverId"`
+	PeerID           string     `json:"peerId"`
+	State            string     `json:"state"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+	SourceSnapshotID string     `json:"sourceSnapshotId,omitempty"`
+	PeerSnapshotID   string     `json:"peerSnapshotId,omitempty"`
+	CaptureID        string     `json:"captureId,omitempty"`
+	ErrorCode        string     `json:"errorCode,omitempty"`
+	LastVerifiedAt   *time.Time `json:"lastVerifiedAt,omitempty"`
+	CapturedAt       *time.Time `json:"capturedAt,omitempty"`
 }
 
-func saveReplication(path string, s ReplicationStatus) error { return saveJSON(path, s) }
 func (e Engine) replicate(ctx context.Context, dest Engine, peerID, id string) (ReplicationStatus, error) {
-	s := ReplicationStatus{Format: 1, ServerID: e.C.ServerID, PeerID: peerID, State: "running", UpdatedAt: time.Now().UTC()}
 	path := filepath.Join(e.C.Workspace, "replication-status.json")
-	if x := saveReplication(path, s); x != nil {
+	s := ReplicationStatus{Format: 1, ServerID: e.C.ServerID, PeerID: peerID}
+	var previous ReplicationStatus
+	if x := readJSON(path, 1<<20, &previous); x == nil {
+		if previous.Format != 1 || previous.ServerID != e.C.ServerID {
+			return s, errors.New("invalid_status")
+		}
+		if previous.PeerID == peerID {
+			s = previous
+		}
+	} else if !os.IsNotExist(x) {
+		return s, x
+	}
+	s.State = "running"
+	s.ErrorCode = ""
+	s.UpdatedAt = time.Now().UTC()
+	if x := e.persistReplication(path, s); x != nil {
 		return s, x
 	}
 	work := func() error {
@@ -175,6 +197,8 @@ func (e Engine) replicate(ctx context.Context, dest Engine, peerID, id string) (
 		s.SourceSnapshotID = id
 		s.PeerSnapshotID = ids[0]
 		s.CaptureID = m.Capture.CaptureID
+		captured := m.Capture.CapturedAt.UTC()
+		s.CapturedAt = &captured
 		return nil
 	}
 	x := work()
@@ -184,8 +208,10 @@ func (e Engine) replicate(ctx context.Context, dest Engine, peerID, id string) (
 		s.ErrorCode = code(x)
 	} else {
 		s.State = "verified-export"
+		t := s.UpdatedAt
+		s.LastVerifiedAt = &t
 	}
-	if y := saveReplication(path, s); y != nil {
+	if y := e.persistReplication(path, s); y != nil {
 		return s, y
 	}
 	return s, x
