@@ -32,6 +32,7 @@ try {
     $src=Join-Path $fixture 'source.bin'
     $dst=Join-Path $fixture 'copy.bin'
     [IO.File]::WriteAllBytes($src,[byte[]]@(1,2,3))
+    if ((Get-MarbSha $src) -ne '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81') { throw 'Known SHA-256 fixture mismatch.' }
     Copy-MarbCheckedFile $src $dst (Get-MarbSha $src) 3
     if ((Get-MarbSha $src) -ne (Get-MarbSha $dst)) { throw 'Payload mismatch' }
     $rejected=$false

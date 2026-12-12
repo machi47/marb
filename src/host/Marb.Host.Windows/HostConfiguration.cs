@@ -27,7 +27,9 @@ public sealed class HostConfiguration
     }
     public static HostConfiguration Read(string path)
     {
-        if (new FileInfo(path).Length > 65536) throw new InvalidDataException("Host configuration too large.");
+        var info = new FileInfo(path);
+        if (info.Length > 65536 || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidDataException("Host configuration too large or a reparse point.");
         var config = JsonSerializer.Deserialize<HostConfiguration>(File.ReadAllBytes(path), HostWire.Json)
             ?? throw new InvalidDataException("Missing host configuration.");
         config.Validate();

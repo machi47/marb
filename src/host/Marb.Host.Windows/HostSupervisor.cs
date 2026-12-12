@@ -56,7 +56,8 @@ public sealed class HostSupervisor : BackgroundService, IHostPlatform
     {
         ct.ThrowIfCancellationRequested();
         var current = Volatile.Read(ref snapshot);
-        if (clock.GetUtcNow() - current.ObservedAt > TimeSpan.FromSeconds(30))
+        var age = clock.GetUtcNow() - current.ObservedAt;
+        if (age < TimeSpan.FromSeconds(-5) || age > TimeSpan.FromSeconds(30))
             current = current with { Ready = false, Policy = current.Policy with
                 { DiskWritable = false, BackgroundConcurrency = 0 } };
         return ValueTask.FromResult(current);
@@ -149,7 +150,9 @@ public sealed class HostSupervisor : BackgroundService, IHostPlatform
     {
         try
         {
-            if (!Directory.Exists(config.DataRoot) || !File.Exists(Path.Combine(config.DataRoot, ".marb-data")))
+            if (!Directory.Exists(config.DataRoot) || !File.Exists(Path.Combine(config.DataRoot, ".marb-data")) ||
+                File.GetAttributes(config.DataRoot).HasFlag(FileAttributes.ReparsePoint) ||
+                File.GetAttributes(Path.Combine(config.DataRoot, ".marb-data")).HasFlag(FileAttributes.ReparsePoint))
                 return new(false, null, null, true);
             var drive = new DriveInfo(Path.GetPathRoot(config.DataRoot)!);
             if (!drive.IsReady || drive.DriveType != DriveType.Fixed ||

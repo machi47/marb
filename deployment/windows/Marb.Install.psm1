@@ -121,7 +121,12 @@ function Get-MarbPreflight {
                        (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'))
     }
 }
-function Get-MarbSha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Get-MarbSha([string]$Path) {
+    $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+    finally { $hash.Dispose(); $stream.Dispose() }
+}
 function Assert-MarbHash([string]$Expected) {
     if ($Expected -notmatch '^[a-fA-F0-9]{64}$') { throw 'A trusted SHA-256 is required.' }
 }

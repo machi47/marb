@@ -69,6 +69,12 @@ function Stop-Keepalive {
         finally { $script:keepalive.Dispose(); $script:keepalive=$null }
     }
 }
+function Get-MarbSha([string]$Path) {
+    $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+    finally { $hash.Dispose(); $stream.Dispose() }
+}
 function Ensure-Distro {
     if ($null -ne (Get-RegisteredDistro)) { return }
     if (Test-Path -LiteralPath $config.installPath) {
@@ -76,7 +82,7 @@ function Ensure-Distro {
             throw 'Unregistered WSL data exists. Refusing import or deletion; manual recovery required.'
         }
     } else { [void][IO.Directory]::CreateDirectory($config.installPath) }
-    $actual = (Get-FileHash -LiteralPath $config.rootfsPath -Algorithm SHA256).Hash
+    $actual = Get-MarbSha $config.rootfsPath
     if ($actual -ne $config.rootfsSha256) { throw 'WSL rootfs digest mismatch.' }
     $arguments = '--import MarbRuntime "' + $config.installPath + '" "' + $config.rootfsPath + '" --version 2'
     if ((Invoke-Wsl $arguments 900) -ne 0 -or $null -eq (Get-RegisteredDistro)) {
