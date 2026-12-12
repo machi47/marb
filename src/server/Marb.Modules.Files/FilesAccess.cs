@@ -3,17 +3,18 @@ using System.Text;
 using System.Text.Json;
 using System.Net.Http.Headers;
 using Marb.Contracts;
+using Marb.Modules.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 
 namespace Marb.Modules.Files;
 
 public sealed record FileEntry(Guid id,string locator,string name,bool directory,long? sizeBytes,string? etag,DateTimeOffset? modifiedAt);
-internal sealed record FileLocator(OwnerScope Scope,string Path,string ProviderId);
-internal sealed record FileCursor(OwnerScope Scope,string Folder,string Query,string After);
-internal sealed record DriveContext(Principal Principal,OwnerScope Scope,NextcloudAccount Account);
+internal sealed record FileLocator(OwnerScope Scope,string Binding,string Path,string ProviderId);
+internal sealed record FileCursor(OwnerScope Scope,string Binding,string Folder,string Query,string After);
+internal sealed record DriveContext(Principal Principal,OwnerScope Scope,NextcloudAccount Account,string Binding);
 
 public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer authorizer,
-    FilesConfiguration config,NextcloudDav dav,IDataProtectionProvider protection)
+    FilesConfiguration config,NextcloudDav dav,IDataProtectionProvider protection,ProviderCredentialStore credentials)
 {
     private readonly IDataProtector locators=protection.CreateProtector("Marb.Files.Locator.v1");
     private readonly IDataProtector cursors=protection.CreateProtector("Marb.Files.Cursor.v1");
@@ -23,20 +24,29 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
         if(principal is null||!principal.IsValid)throw new MarbException(401,"unauthenticated","A valid Marb session is required.");
         var scope=new OwnerScope(principal.HouseholdId,ScopeKind.PrivateUser,principal.UserId);
         if(!await authorizer.AuthorizeAsync(principal,scope,operation,null,ct))Deny();
-        var account=config.Account(scope);
-        if(!await dav.IsCompatibleAsync(account,ct))
+        var account=config.Account(await credentials.ResolveAsync(principal,scope,"nextcloud",operation,null,ct));
+        if(!await dav.IsCompatibleAsync(account.BaseUri,ct))
             throw new MarbException(503,"files_provider_version","The pinned file provider is unavailable or incompatible.");
-        return new(principal,scope,account);
+        return new(principal,scope,account,FilesConfiguration.Binding(account));
     }
     private static void Deny()=>throw new MarbException(403,"forbidden","Access is not permitted.");
-    internal static Guid ResourceId(OwnerScope scope,string providerId)=>
-        new(SHA256.HashData(Encoding.UTF8.GetBytes($"marb-files/v1/{scope.HouseholdId:N}/{scope.ScopeId:N}/{providerId}"))[..16]);
+    internal static Guid ResourceId(DriveContext c,string providerId)=>
+        new(SHA256.HashData(Encoding.UTF8.GetBytes($"marb-files/v1/{c.Scope.HouseholdId:N}/{c.Scope.ScopeId:N}/{c.Binding}/{providerId}"))[..16]);
+    internal async Task RevalidateAsync(DriveContext c,string operation,CancellationToken ct)
+    {
+        var principal=await current.GetAsync(ct);
+        if(principal is null||!principal.IsValid||principal.SessionId!=c.Principal.SessionId||
+            principal.UserId!=c.Principal.UserId||principal.HouseholdId!=c.Principal.HouseholdId)Deny();
+        var account=config.Account(await credentials.ResolveAsync(principal!,c.Scope,"nextcloud",operation,null,ct));
+        if(FilesConfiguration.Binding(account)!=c.Binding || account.Password!=c.Account.Password)
+            throw new MarbException(409,"files_binding_changed","Provider binding changed. Retry the request.");
+    }
     internal async Task RequireAsync(DriveContext c,string operation,DavItem item,CancellationToken ct)
     {
         if(!await PermittedAsync(c,operation,item,ct))Deny();
     }
     internal ValueTask<bool> PermittedAsync(DriveContext c,string operation,DavItem item,CancellationToken ct)=>
-        authorizer.AuthorizeAsync(c.Principal,c.Scope,operation,ResourceId(c.Scope,item.ProviderId),ct);
+        authorizer.AuthorizeAsync(c.Principal,c.Scope,operation,ResourceId(c,item.ProviderId),ct);
     private static T Unprotect<T>(IDataProtector protector,string value) where T:class
     {
         if(string.IsNullOrEmpty(value)||value.Length>16384)
@@ -45,8 +55,8 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
         catch(Exception e) when(e is CryptographicException or JsonException or FormatException)
         {throw new MarbException(404,"files_not_found","File or folder not found.");}
     }
-    internal FileEntry Entry(DriveContext c,DavItem item)=>new(ResourceId(c.Scope,item.ProviderId),
-        locators.Protect(JsonSerializer.Serialize(new FileLocator(c.Scope,item.Path,item.ProviderId))),
+    internal FileEntry Entry(DriveContext c,DavItem item)=>new(ResourceId(c,item.ProviderId),
+        locators.Protect(JsonSerializer.Serialize(new FileLocator(c.Scope,c.Binding,item.Path,item.ProviderId))),
         item.Path.Length==0?"Files":DrivePath.Leaf(item.Path),item.Directory,item.Size,item.ETag,item.Modified);
     internal async Task<DavItem> ResolveAsync(DriveContext c,string? token,string operation,bool allowRoot,CancellationToken ct)
     {
@@ -57,8 +67,8 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
             return root;
         }
         var reference=Unprotect<FileLocator>(locators,token??"");
-        if(reference.Scope!=c.Scope)throw new MarbException(404,"files_not_found","File or folder not found.");
-        if(!await authorizer.AuthorizeAsync(c.Principal,c.Scope,operation,ResourceId(c.Scope,reference.ProviderId),ct))Deny();
+        if(reference.Scope!=c.Scope||reference.Binding!=c.Binding)throw new MarbException(404,"files_not_found","File or folder not found.");
+        if(!await authorizer.AuthorizeAsync(c.Principal,c.Scope,operation,ResourceId(c,reference.ProviderId),ct))Deny();
         var item=await dav.StatAsync(c.Account,reference.Path,ct);
         if(item.ProviderId!=reference.ProviderId)throw new MarbException(409,"files_stale_locator","File changed; refresh its folder.");
         return item;
@@ -74,7 +84,7 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
         if(cursor is not null)
         {
             var state=Unprotect<FileCursor>(cursors,cursor);
-            if(state.Scope!=c.Scope||state.Folder!=parent.ProviderId||state.Query!=query)
+            if(state.Scope!=c.Scope||state.Binding!=c.Binding||state.Folder!=parent.ProviderId||state.Query!=query)
                 throw new MarbException(400,"files_invalid_cursor","Cursor does not match this query.");
             after=state.After;
         }
@@ -88,7 +98,7 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
         }
         var page=visible.Take(limit).ToArray();
         return new Page<FileEntry>(page.Select(x=>Entry(c,x)).ToArray(),
-            visible.Count>limit?cursors.Protect(JsonSerializer.Serialize(new FileCursor(c.Scope,parent.ProviderId,query,page[^1].Path))):null);
+            visible.Count>limit?cursors.Protect(JsonSerializer.Serialize(new FileCursor(c.Scope,c.Binding,parent.ProviderId,query,page[^1].Path))):null);
     }
     internal async Task EnsureFreeNameAsync(DriveContext c,string folder,string name,CancellationToken ct)
     {

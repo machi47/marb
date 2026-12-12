@@ -6,7 +6,7 @@ namespace Marb.Modules.Files;
 
 public sealed record BeginUpload(string? folder,string name,long SizeBytes,string sha256);
 public sealed record UploadStatus(Guid id,long sizeBytes,long receivedBytes,int chunkBytes,string state,FileEntry? file);
-internal sealed record UploadRecord(Guid Id,OwnerScope Scope,string Key,string ParentPath,string ParentId,string Name,long Size,
+internal sealed record UploadRecord(Guid Id,OwnerScope Scope,string Binding,string Key,string ParentPath,string ParentId,string Name,long Size,
     string Sha256,long Received,string Phase,Guid? OriginalReservation,Guid? TemporaryReservation,
     DateTimeOffset? Expires,string? StageId,string? StageTag,Guid? CatalogId,FileEntry? Result);
 
@@ -17,6 +17,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
 {
     private static readonly TimeSpan Lifetime=TimeSpan.FromHours(24);
     private static readonly SemaphoreSlim FinishSlots=new(4);
+    private static readonly SemaphoreSlim AppendSlots=new(8);
     private string Metadata(DriveContext c,Guid id)=>journal.UploadPath(c.Scope,id,".json");
     private string Bytes(DriveContext c,Guid id)=>journal.UploadPath(c.Scope,id,".data");
     private static UploadStatus View(UploadRecord r)=>new(r.Id,r.Size,r.Received,FilesConfiguration.ChunkBytes,r.Phase,r.Result);
@@ -25,6 +26,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
     {
         var r=await FileJournal.ReadAsync<UploadRecord>(Metadata(c,id),ct);
         if(r is null||r.Scope!=c.Scope||r.Id!=id)throw new MarbException(404,"files_upload_not_found","Upload not found.");
+        if(r.Binding!=c.Binding)throw new MarbException(409,"files_binding_changed","Upload belongs to a different provider binding; reconciliation required.");
         if(r.Received<0||r.Received>r.Size||r.Size<0||r.Size>FilesConfiguration.HardMaximumBytes)
             throw new MarbException(503,"files_journal_invalid","Upload state needs repair.");
         return r;
@@ -80,12 +82,12 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
         var parent=await access.ResolveAsync(c,request.folder,"files.create",true,ct);
         if(!parent.Directory)throw new MarbException(409,"files_not_directory","Expected a folder.");
         var old=await FileJournal.ReadAsync<UploadRecord>(Metadata(c,id),ct);
-        if(old is not null && (old.Key!=keyHash||old.Scope!=c.Scope||old.ParentId!=parent.ProviderId||
+        if(old is not null && (old.Key!=keyHash||old.Scope!=c.Scope||old.Binding!=c.Binding||old.ParentId!=parent.ProviderId||
             old.Name!=name||old.Size!=request.SizeBytes||old.Sha256!=hash))
             throw new MarbException(409,"files_idempotency_conflict","Idempotency key was used for a different upload.");
         if(old is not null && old.Phase!="starting")return View(old);
         await access.EnsureFreeNameAsync(c,parent.Path,name,ct);
-        var r=old??new UploadRecord(id,c.Scope,keyHash,parent.Path,parent.ProviderId,name,request.SizeBytes,hash,0,
+        var r=old??new UploadRecord(id,c.Scope,c.Binding,keyHash,parent.Path,parent.ProviderId,name,request.SizeBytes,hash,0,
             "starting",null,null,null,null,null,null,null);
         await SaveAsync(c,r,ct);
         // A one-byte reservation for an empty file is conservative; actual committed bytes are zero.
@@ -124,6 +126,10 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
     {
         if(offset<0||length<1||length>FilesConfiguration.ChunkBytes)
             throw new MarbException(413,"files_chunk_limit","Invalid chunk size or offset.");
+        if(!await AppendSlots.WaitAsync(TimeSpan.FromSeconds(2),ct))
+            throw new MarbException(429,"files_transfer_busy","File transfer capacity is busy.");
+        try
+        {
         var c=await access.GetAsync("files.create",ct);
         await using var lease=await journal.LockAsync(c.Scope,ct);
         var r=await LoadAsync(c,id,ct);
@@ -153,6 +159,8 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
         r=r with{Received=r.Received+length};
         await SaveAsync(c,r,ct);
         return View(r);
+        }
+        finally{AppendSlots.Release();}
     }
 
     private async Task<DavItem?> FindTargetAsync(DriveContext c,UploadRecord r,CancellationToken ct)
@@ -188,6 +196,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                 await access.EnsureFreeNameAsync(c,r.ParentPath,r.Name,ct);
                 await using var stream=FileJournal.OpenBytes(Bytes(c,id),FileMode.Open,FileAccess.Read);
                 VerifyHash(await ReadHashAsync(stream,r.Size,ct),r.Sha256);
+                await access.RevalidateAsync(c,"files.create",ct);
                 await dav.EnsureStageAsync(c.Account,ct);
                 var stage=await dav.StatStageAsync(c.Account,id,ct);
                 if(stage is null)
@@ -209,11 +218,16 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                 // Commit the verified staged bytes before making them visible. A later
                 // MOVE failure retains the charged staged object for retry/reconciliation.
                 await access.EnsureFreeNameAsync(c,r.ParentPath,r.Name,ct);
+                if(r.Expires is null||r.Expires<DateTimeOffset.UtcNow.AddMinutes(2))
+                    throw new MarbException(409,"files_upload_expired","Upload reservation expired before charging. Cancel the staged upload.");
+                await access.RevalidateAsync(c,"files.create",ct);
+                await ParentAsync(c,r,ct);
                 r=r with{Phase="charging"};
                 await SaveAsync(c,r,ct);
             }
             if(r.Phase=="charging")
             {
+                await access.RevalidateAsync(c,"files.create",ct);
                 var charge=await quotas.CommitAsync(c.Scope,r.OriginalReservation!.Value,r.Size,ct);
                 if(charge.State!=ReservationState.Committed||charge.Scope!=c.Scope)
                     throw new MarbException(503,"files_reservation_invalid","Original storage accounting needs reconciliation.");
@@ -229,6 +243,8 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                     var stage=await dav.StatStageAsync(c.Account,id,ct);
                     if(stage is null||stage.ProviderId!=r.StageId||stage.ETag!=r.StageTag)
                         throw new MarbException(503,"files_stage_changed","Provider staging state needs reconciliation.");
+                    await access.RevalidateAsync(c,"files.create",ct);
+                    await ParentAsync(c,r,ct);
                     await dav.PublishStageAsync(c.Account,id,Target(r),FilesAccess.StrongTag(r.StageTag),ct);
                     target=await FindTargetAsync(c,r,ct);
                 }
@@ -248,7 +264,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                 var target=await FindTargetAsync(c,r,ct);
                 if(target is null||target.ProviderId!=r.StageId||target.Size!=r.Size)
                     throw new MarbException(503,"files_publish_changed","Published file needs reconciliation.");
-                var asset=await catalog.RegisterAsync(new AssetRegistration(c.Scope,"file","nextcloud",target.ProviderId,
+                var asset=await catalog.RegisterAsync(new AssetRegistration(c.Scope,"file","nextcloud",c.Binding+":"+target.ProviderId,
                     r.Size,"available",r.Sha256),ct);
                 r=r with{Phase="catalogued",CatalogId=asset.Id,Result=access.Entry(c,target)};
                 await SaveAsync(c,r,ct);
@@ -283,9 +299,12 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
         var stage=await dav.StatStageAsync(c.Account,id,ct);
         if(stage is not null)
         {
-            // Nextcloud DELETE may retain the stage in trash. Do not pretend it
-            // freed storage or release the original reservation without a verified purge seam.
-            throw new MarbException(409,"files_stage_reconcile_required","Provider staging cleanup requires reconciliation.");
+            // Only this upload's generated stage, never a user path. If we have
+            // already persisted an identity, refuse to delete a replaced object.
+            if(r.StageId is not null && (r.StageId!=stage.ProviderId||r.StageTag!=stage.ETag))
+                throw new MarbException(409,"files_stage_reconcile_required","Provider staging cleanup requires reconciliation.");
+            await access.RevalidateAsync(c,"files.create",ct);
+            await dav.DeleteStageAsync(c.Account,id,FilesAccess.StrongTag(stage.ETag),ct);
         }
         FileJournal.DeleteBytes(Bytes(c,id));
         if(r.OriginalReservation is Guid original)

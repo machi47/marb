@@ -9,7 +9,10 @@ using Marb.Contracts;
 
 namespace Marb.Modules.Files;
 
-public sealed record NextcloudAccount(Uri BaseUri, string User, string Password);
+public sealed record NextcloudAccount(Uri BaseUri, string User, string Password)
+{
+    public override string ToString()=>"[REDACTED Nextcloud account]";
+}
 public sealed record DavItem(string Path, string ProviderId, bool Directory, long? Size, string? ETag,
     DateTimeOffset? Modified, string? OriginalLocation = null, DateTimeOffset? Deleted = null);
 
@@ -80,9 +83,10 @@ public sealed class NextcloudDav(HttpClient http)
         };
     }
 
-    public async Task<bool> IsCompatibleAsync(NextcloudAccount a, CancellationToken ct)
+    public async Task<bool> IsCompatibleAsync(Uri origin, CancellationToken ct)
     {
-        using var req = Request(a, "GET", Endpoint(a, "status.php"));
+        using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(origin,"status.php"));
+        req.Headers.AcceptEncoding.ParseAdd("identity");
         using var res = await SendAsync(req, ct);
         Ensure(res, 200);
         if (res.Content.Headers.ContentLength is > 65536) return false;
@@ -98,7 +102,7 @@ public sealed class NextcloudDav(HttpClient http)
             document.RootElement.TryGetProperty("needsDbUpgrade", out var upgrade) && upgrade.ValueKind == JsonValueKind.False;
     }
 
-    private static string DecodeHref(NextcloudAccount a, Uri root, string href, bool internalPaths)
+    internal static string DecodeHref(NextcloudAccount a, Uri root, string href, bool internalPaths)
     {
         if (!Uri.TryCreate(a.BaseUri, href, out var uri) ||
             !string.Equals(uri.GetLeftPart(UriPartial.Authority), root.GetLeftPart(UriPartial.Authority),
@@ -271,8 +275,18 @@ public sealed class NextcloudDav(HttpClient http)
     }
     internal Task PublishStageAsync(NextcloudAccount a,Guid id,string target,EntityTagHeaderValue expected,CancellationToken ct) =>
         SimpleAsync(a,"MOVE",StageUri(a,id),FileUri(a,target),expected,ct,201);
-    internal Task DeleteStageAsync(NextcloudAccount a,Guid id,EntityTagHeaderValue expected,CancellationToken ct) =>
-        SimpleAsync(a,"DELETE",StageUri(a,id),null,expected,ct,204);
+    // Tagged Nextcloud 33.0.12 Storage.php supports this header. It is never
+    // forwarded from an incoming request, and can only address our UUID stage.
+    internal async Task DeleteStageAsync(NextcloudAccount a,Guid id,EntityTagHeaderValue expected,CancellationToken ct)
+    {
+        using var request=Request(a,"DELETE",StageUri(a,id));
+        request.Headers.IfMatch.Add(expected);
+        request.Headers.TryAddWithoutValidation("X-NC-Skip-Trashbin","true");
+        using var response=await SendAsync(request,ct);
+        Ensure(response,204,404);
+        if(await StatStageAsync(a,id,ct) is not null)
+            throw new MarbException(503,"files_stage_cleanup","Staged bytes still exist.");
+    }
 
     // Provider-only primitives; quota/restore and common share policy must be integrated before exposing mutations.
     internal Task<IReadOnlyList<DavItem>> ListTrashAsync(NextcloudAccount a,CancellationToken ct)

@@ -26,6 +26,7 @@ public sealed class FilesModule : IMarbModule
         services.AddDataProtection();
         services.AddSingleton<FileJournal>();
         services.AddHttpClient<NextcloudDav>(client=>client.Timeout=TimeSpan.FromMinutes(10))
+            .RemoveAllLoggers() // Provider URLs contain private file names.
             .ConfigurePrimaryHttpMessageHandler(()=>new SocketsHttpHandler
             {
                 AllowAutoRedirect=false,UseCookies=false,UseProxy=false,
@@ -129,6 +130,7 @@ public sealed class DriveMutations(FilesAccess access,NextcloudDav dav,FileJourn
         return await ExecuteAsync(c,key,Fingerprint(new{kind="mkdir",parent.ProviderId,target}),async()=>
         {
             await access.EnsureFreeNameAsync(c,parent.Path,request.name,ct);
+            await access.RevalidateAsync(c,"files.create",ct);
             await dav.MkdirAsync(c.Account,target,ct);
             var item=await dav.StatAsync(c.Account,target,ct);
             if(!item.Directory)throw new MarbException(503,"files_provider_error","Folder creation needs reconciliation.");
@@ -164,6 +166,8 @@ public sealed class DriveMutations(FilesAccess access,NextcloudDav dav,FileJourn
         return await ExecuteAsync(c,key,fingerprint,async()=>
         {
             await access.EnsureFreeNameAsync(c,parent.Path,request.name,ct);
+            await access.RevalidateAsync(c,"files.update",ct);
+            await access.RequireAsync(c,"files.create",parent,ct);
             await dav.MoveAsync(c.Account,source.Path,target,expected,ct);
             var item=await dav.StatAsync(c.Account,target,ct);
             if(item.ProviderId!=source.ProviderId)throw new MarbException(503,"files_move_uncertain","Move needs reconciliation.");
@@ -177,12 +181,11 @@ public sealed class FilesHealth(FilesConfiguration config,NextcloudDav dav,FileJ
     public string CapabilityId=>"files";
     public async ValueTask<Capability> CheckAsync(CancellationToken ct)
     {
-        if(config.Accounts.Count==0)return new(CapabilityId,CapabilityState.Unavailable,"files_account_unavailable",NextcloudDav.Version);
+        if(config.BaseUri is null)return new(CapabilityId,CapabilityState.Unavailable,"files_provider_unavailable",NextcloudDav.Version);
         try
         {
             _=journal.Root();
-            foreach(var account in config.Accounts.Values)
-                if(!await dav.IsCompatibleAsync(account,ct))return new(CapabilityId,CapabilityState.Unavailable,"files_provider_version",NextcloudDav.Version);
+            if(!await dav.IsCompatibleAsync(config.BaseUri,ct))return new(CapabilityId,CapabilityState.Unavailable,"files_provider_version",NextcloudDav.Version);
             return new(CapabilityId,CapabilityState.Degraded,"files_partial_features",NextcloudDav.Version);
         }
         catch(Exception e) when(e is MarbException or IOException or UnauthorizedAccessException or JsonException)
