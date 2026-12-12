@@ -91,7 +91,7 @@ export class BrowserSession {
       await this.ensureFresh();
       if(epoch!==this.epoch)throw new GatewayError(0,'Sign-out cancelled.');
       const client=this.client();this.active=client;
-      try{if(await client.post('/api/v1/auth/logout')!==null)throw new GatewayError(0,'Unexpected sign-out response.');}
+      try{await client.postNoContent('/api/v1/auth/logout');}
       finally{client.close();}
     }finally{if(epoch===this.epoch)this.clear();}
   }

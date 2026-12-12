@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { Dashboard, type DashboardState } from '$lib/shell/dashboard';
   import { navigation, routeFromHash, type RouteId } from '$lib/shell/navigation';
-  import { features, featureState, type FeatureId } from '$lib/shell/features';
+  import { features, featureState, propsForFeature, type FeatureId } from '$lib/shell/features';
   import { BrowserSession, secureWebOrigin } from '$lib/api/identity';
   import { GatewayError } from '$lib/api/transport';
   import { formatBytes, type StorageScope } from '$lib/api/storage';
@@ -139,13 +139,13 @@
           {@const component=features[item.id]}
           <section class="panel"><div class="section-title"><h2>{item.label}</h2><span class="status">{server?featureState(server.capabilities,item.id):'unavailable'}</span></div><p>{item.description}</p>
             {#if component && context && server && ['available','degraded'].includes(capabilityState(server.capabilities,item.id))}
-              {#key context}<svelte:component this={component} {context}/>{/key}
+              {#key context}<svelte:component this={component} {...propsForFeature(item.id,context)}/>{/key}
             {:else}<p class="muted">This experience is not connected. No changes can be made here.</p>{/if}
           </section>
         {/each}
       {:else if featureId}
         {#if feature && context && server && ['available','degraded'].includes(featureState(server.capabilities,featureId))}
-          {#key context}<svelte:component this={feature} {context}/>{/key}
+          {#key context}<svelte:component this={feature} {...propsForFeature(featureId!,context)}/>{/key}
         {:else}<section class="panel"><h2>{heading} is not available in this client yet</h2><p>Gateway capability: {server?capabilityState(server.capabilities,featureId):'unavailable'}. A verified session and registered feature interface are required.</p><button onclick={()=>refresh()} disabled={offline}>Check availability</button></section>{/if}
       {/if}
     </main>

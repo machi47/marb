@@ -13,12 +13,13 @@ const root=fileURLToPath(new URL('../../',import.meta.url));
 const output=mkdtempSync(join(tmpdir(),'marb-web-test-'));
 after(()=>rmSync(output,{recursive:true,force:true}));
 const source=resolve(root,'apps/web/src/lib');
-execFileSync('tsc',['--strict','--target','es2022','--module','commonjs','--lib','es2022,dom','--outDir',output,...['api/types','api/transport','api/storage','api/identity','shell/dashboard'].map(p=>join(source,p+'.ts'))],{stdio:'inherit'});
+execFileSync('tsc',['--strict','--target','es2022','--module','commonjs','--lib','es2022,dom','--outDir',output,...['api/types','api/transport','api/storage','api/identity','api/feature-transport','shell/dashboard'].map(p=>join(source,p+'.ts'))],{stdio:'inherit'});
 const require=createRequire(import.meta.url);
 const {GatewayClient,GatewayError,gatewayPath,MAX_JSON_BYTES}=require(join(output,'api/transport.js'));
 const {decodeCapabilities,decodeJobs}=require(join(output,'api/types.js'));
 const {decodeStorage}=require(join(output,'api/storage.js'));
 const {BrowserSession,decodeUsers}=require(join(output,'api/identity.js'));
+const {photoThumbnail,mediaActions,pairingWriter}=require(join(output,'api/feature-transport.js'));
 const {Dashboard}=require(join(output,'shell/dashboard.js'));
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const user={userId:id(1),householdId:id(2),username:'test',displayName:'Test',role:'member',disabled:false};
@@ -103,4 +104,26 @@ test('dashboard rejects stale responses after lock and clears on unauthorized',a
 test('dashboard deduplicates paged jobs and rejects repeated cursor',async()=>{
   let state;const fetcher=async path=>{if(path.endsWith('/me'))return json(user);if(path.endsWith('/server'))return json(server);if(path.includes('/storage'))return json(storage);if(path.includes('cursor=second'))return json({items:[job(9)],nextCursor:'second'});if(path.includes('cursor=first'))return json({items:[job(8),job(9)],nextCursor:'second'});return json({items:[job(8)],nextCursor:'first'});};
   const dash=new Dashboard(s=>state=s,()=>new GatewayClient(fetcher));await dash.refresh();const context=dash.context;await dash.loadMore();assert.equal(dash.context,context);assert.equal(state.jobs.data.length,2);await dash.loadMore();assert.ok(state.moreError);assert.equal(state.jobs.data.length,2);dash.lock();
+});
+
+test('explicit no-content confirmation rejects JSON null and clears local credentials',async()=>{
+  const session=new BrowserSession(async path=>path.endsWith('/login')?json(token()):path.endsWith('/me')?json(user):json(null),()=>now);
+  await session.signIn('test','test');await assert.rejects(session.logout());assert.equal(session.signedIn,false);
+});
+test('authenticated byte/mutation seams enforce scoped routes, headers, limits and cancellation',async()=>{
+  const seen=[];const session=new AbortController();
+  const client=new GatewayClient(async(path,init)=>{seen.push([path,init]);if(init.method==='GET')return new Response(new Uint8Array([1,2,3]),{headers:{'content-type':'image/png','content-length':'3'}});if(path.endsWith('/decision'))return rejected(204);return json({ok:true});},'secret');
+  const photo=photoThumbnail(client,session.signal),media=mediaActions(client,session.signal),pair=pairingWriter(client,session.signal);
+  assert.equal((await photo('/api/v1/photos/assets/'+id(8)+'/thumbnail')).size,3);
+  await assert.rejects(photo('/api/v1/photos/assets/'+id(8)+'/original'));
+  await assert.rejects(media.json('POST','/api/v1/imports',{},session.signal));
+  await assert.rejects(media.json('POST','/api/v1/imports',{},session.signal,{Authorization:'foreign'}));
+  await media.json('POST','/api/v1/imports',{},session.signal,{'Idempotency-Key':'test-key'});
+  assert.equal(seen.at(-1)[1].headers['Idempotency-Key'],'test-key');
+  await pair.post('/api/v1/pairing/offers/'+id(8)+'/decision',{approve:false,comparisonCode:null},{});
+  await assert.rejects(pair.post('/api/v1/auth/logout',{},{}));
+  session.abort();await assert.rejects(photo('/api/v1/photos/assets/'+id(8)+'/thumbnail'));
+  const tooLarge=new GatewayClient(async()=>new Response(new Uint8Array(4)),'secret');
+  const response=await tooLarge.bytes('/api/v1/media/streams/'+ 'a'.repeat(16),3,undefined,10);
+  await assert.rejects(response.arrayBuffer());tooLarge.close();client.close();
 });
