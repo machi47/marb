@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:marb_api/marb_api.dart';
@@ -16,16 +17,47 @@ MarbApiException _connectionError(net.ConnectionFailure error) {
 
 /// The pinned delegate verifies TLS before sending each bearer. No CA-only
 /// fallback, redirect, or secondary credential store is permitted.
-class _PinnedGateway implements MarbJsonTransport {
+class _PinnedGateway implements MarbTransferTransport {
   _PinnedGateway(this.transport);
   final net.PinnedTransport transport;
+  final Set<net.PinnedTransport> _extra={};
+  bool _closed=false;
   @override Future<Object?> request(String method,String path,{Map<String,Object?>? body,String? bearer}) async {
-    if(method!='GET'||body!=null)throw const MarbApiException(503,'This native transport does not yet expose authenticated mutations.');
     if(bearer==null)throw const MarbApiException(401,'A trusted session is required.');
-    try{return await transport.getJson(path,bearer);}
+    return jsonRequest(method,path,bearer:bearer,body:body);
+  }
+  @override Future<Object?> jsonRequest(String method,String path,{required String bearer,Map<String,Object?>? body,
+      String? idempotencyKey,Duration deadline=const Duration(seconds:30)})async{
+    if(_closed)throw const MarbApiException(0,'Session closed.');
+    final delegate=net.PinnedTransport(transport.trust,timeout:deadline);
+    _extra.add(delegate);
+    try{return await delegate.requestJson(method,path,bearer:bearer,body:body,idempotencyKey:idempotencyKey);}
+    on net.ConnectionFailure catch(e){throw _connectionError(e);}
+    finally{_extra.remove(delegate);delegate.close();}
+  }
+  @override Future<Object?> uploadChunk(String method,String path,{required String bearer,required int offset,
+      required int length,required Stream<List<int>> source,String? idempotencyKey,
+      Duration deadline=const Duration(minutes:2)})async{
+    if(_closed)throw const MarbApiException(0,'Session closed.');
+    try{return await transport.uploadChunk(method,path,bearer:bearer,offset:offset,length:length,source:source,
+      idempotencyKey:idempotencyKey,deadline:deadline);}
     on net.ConnectionFailure catch(e){throw _connectionError(e);}
   }
-  @override void close()=>transport.close();
+  MarbDownloadMetadata _metadata(net.DownloadMetadata m)=>MarbDownloadMetadata(m.status,m.length,m.contentType,m.etag,m.contentRange);
+  @override Future<MarbDownloadReceipt> download(String path,{required String bearer,required int maxBytes,
+      required FutureOr<void> Function(MarbDownloadMetadata) onHeaders,required FutureOr<void> Function(List<int>) onChunk,
+      int? rangeStart,int? rangeEnd,String? ifMatch,Duration deadline=const Duration(minutes:2)})async{
+    if(_closed)throw const MarbApiException(0,'Session closed.');
+    try{
+      final result=await transport.download(path,bearer:bearer,maxBytes:maxBytes,
+        onHeaders:(m)=>onHeaders(_metadata(m)),onChunk:onChunk,rangeStart:rangeStart,
+        rangeEnd:rangeEnd,ifMatch:ifMatch,deadline:deadline);
+      return MarbDownloadReceipt(_metadata(result.metadata),result.bytes);
+    }on net.ConnectionFailure catch(e){throw _connectionError(e);}
+  }
+  @override void close(){
+    _closed=true;transport.close();for(final delegate in _extra){delegate.close();}_extra.clear();
+  }
 }
 
 /// One instance per app isolate. All durable credential changes and reads are
@@ -46,7 +78,7 @@ class NativeConnectionPort implements ConnectionPort,NativePairingView {
     return result;
   }
   @override bool get available=>true;
-  @override bool get supportsRemoteSignOut=>false;
+  @override bool get supportsRemoteSignOut=>true;
   void _checkPair(int epoch){
     if(epoch!=_pairEpoch)throw const MarbApiException(0,'Pairing was cancelled. Request a new invitation.');
   }
@@ -147,14 +179,23 @@ class NativeConnectionPort implements ConnectionPort,NativePairingView {
     if(trust==null||trust.origin!=account.origin)throw const MarbApiException(401,'Trusted server record is missing or changed. Pair again.');
     net.EnrolledSession? session;
     try{session=await _vault.readSession(trust,account.userId);}
-    on FormatException{throw const MarbApiException(401,'Stored session expired or is invalid. Remove the account and pair again.');}
-    if(session==null||!session.accessExpiresAt.isAfter(DateTime.now().toUtc())){
-      throw const MarbApiException(401,'Stored access session expired. Native refresh is not connected yet; pair again.');
-    }
+    on FormatException{throw const MarbApiException(401,'Stored refresh session expired or is invalid. Remove the account and pair again.');}
+    if(session==null)throw const MarbApiException(401,'Session unavailable or a previous rotation was interrupted. Pair again.');
+    session=await _fresh(trust,session);
     final api=MarbApi.withTransport(origin:trust.origin,
       transport:_PinnedGateway(net.PinnedTransport(trust)),bearer:session.accessToken);
     return ConnectedSession(account:account,householdId:session.householdId,api:api,accessExpiresAt:session.accessExpiresAt);
   });
+  Future<net.EnrolledSession> _fresh(net.ServerTrust trust,net.EnrolledSession previous)async{
+    if(previous.accessExpiresAt.isAfter(DateTime.now().toUtc().add(const Duration(seconds:30))))return previous;
+    final transport=net.PinnedTransport(trust);
+    try{
+      // Lane 09 persists a rotation tombstone before sending the token and
+      // atomically writes the validated replacement. Never replay after error.
+      return await _vault.refreshSession(trust,previous,transport);
+    }on net.ConnectionFailure catch(e){throw _connectionError(e);}
+    finally{transport.close();}
+  }
   Future<void> _remove(TrustedAccount account)async{
     await _vault.forgetSession(account.serverId,account.userId);
     if(!(await _accounts()).any((item)=>item.serverId==account.serverId)){
@@ -163,8 +204,19 @@ class NativeConnectionPort implements ConnectionPort,NativePairingView {
   }
   @override Future<void> forget(TrustedAccount account)=>_serial(()=>_remove(account));
   @override Future<bool> signOut(TrustedAccount account)=>_serial(()async{
-    // No public pinned POST at the pinned peer revision. Do not bypass TLS
-    // verification or claim revocation; remove local credentials only.
+    // Request real revocation, but the peer's generic JSON return conflates
+    // HTTP 204 and 200 JSON null. Do not report confirmed revocation yet.
+    try{
+      final trust=await _vault.readTrust(account.serverId);
+      if(trust!=null&&trust.origin==account.origin){
+        final prior=await _vault.readSession(trust,account.userId);
+        if(prior!=null){
+          final session=await _fresh(trust,prior),transport=net.PinnedTransport(trust);
+          try{await transport.requestJson('POST','/api/v1/auth/logout',bearer:session.accessToken);}
+          finally{transport.close();}
+        }
+      }
+    }catch(_){/* No remote success claim. Local removal must still complete. */}
     await _remove(account);return false;
   });
 }

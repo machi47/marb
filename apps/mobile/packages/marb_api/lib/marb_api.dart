@@ -83,6 +83,30 @@ abstract interface class MarbJsonTransport {
   Future<Object?> request(String method, String path, {Map<String, Object?>? body, String? bearer});
   void close();
 }
+class MarbDownloadMetadata {
+  const MarbDownloadMetadata(this.status,this.length,this.contentType,this.etag,this.contentRange);
+  final int status;
+  final int? length;
+  final String contentType;
+  final String? etag,contentRange;
+}
+class MarbDownloadReceipt {
+  const MarbDownloadReceipt(this.metadata,this.bytes);
+  final MarbDownloadMetadata metadata;
+  final int bytes;
+}
+/// Optional session-owned streaming transport. Features receive no bearer.
+abstract interface class MarbTransferTransport implements MarbJsonTransport {
+  Future<Object?> jsonRequest(String method,String path,{required String bearer,Map<String,Object?>? body,
+    String? idempotencyKey,Duration deadline=const Duration(seconds:30)});
+  Future<Object?> uploadChunk(String method,String path,{required String bearer,required int offset,
+    required int length,required Stream<List<int>> source,String? idempotencyKey,
+    Duration deadline=const Duration(minutes:2)});
+  Future<MarbDownloadReceipt> download(String path,{required String bearer,required int maxBytes,
+    required FutureOr<void> Function(MarbDownloadMetadata) onHeaders,
+    required FutureOr<void> Function(List<int>) onChunk,int? rangeStart,int? rangeEnd,String? ifMatch,
+    Duration deadline=const Duration(minutes:2)});
+}
 class MarbApi {
   MarbApi({required Uri origin, String? bearer, HttpClient Function()? clientFactory})
     : origin = gatewayOrigin(origin.toString()), _bearer = bearer, _factory = clientFactory ?? HttpClient.new, _transport = null;
@@ -102,6 +126,37 @@ class MarbApi {
     _transport?.close();
     for (final client in _active) { client.close(force: true); }
     _active.clear();
+  }
+  bool get supportsTransfers=>!_closed&&_bearer!=null&&_transport is MarbTransferTransport;
+  MarbTransferTransport _streaming(String path){
+    if(!supportsTransfers)throw const MarbApiException(503,'Session-owned transfer transport unavailable.');
+    gatewayUri(origin,path);
+    return _transport! as MarbTransferTransport;
+  }
+  void _live(){if(_closed)throw const MarbApiException(0,'Session closed.');}
+  Future<Object?> jsonRequest(String method,String path,{Map<String,Object?>? body,String? idempotencyKey,
+      Duration deadline=const Duration(seconds:30)})async{
+    final transport=_streaming(path);
+    final result=await transport.jsonRequest(method,path,bearer:_bearer!,body:body,idempotencyKey:idempotencyKey,deadline:deadline);
+    _live();return result;
+  }
+  Future<Object?> uploadChunk(String method,String path,{required int offset,required int length,
+      required Stream<List<int>> source,String? idempotencyKey,Duration deadline=const Duration(minutes:2)})async{
+    final transport=_streaming(path);
+    final result=await transport.uploadChunk(method,path,bearer:_bearer!,offset:offset,length:length,
+      source:source,idempotencyKey:idempotencyKey,deadline:deadline);
+    _live();return result;
+  }
+  Future<MarbDownloadReceipt> download(String path,{required int maxBytes,
+      required FutureOr<void> Function(MarbDownloadMetadata) onHeaders,
+      required FutureOr<void> Function(List<int>) onChunk,int? rangeStart,int? rangeEnd,
+      String? ifMatch,Duration deadline=const Duration(minutes:2)})async{
+    final transport=_streaming(path);
+    final result=await transport.download(path,bearer:_bearer!,maxBytes:maxBytes,
+      onHeaders:(meta)async{_live();await onHeaders(meta);_live();},
+      onChunk:(chunk)async{_live();await onChunk(chunk);_live();},
+      rangeStart:rangeStart,rangeEnd:rangeEnd,ifMatch:ifMatch,deadline:deadline);
+    _live();return result;
   }
   Future<Object?> get(String path) async {
     if (_closed) throw const MarbApiException(0, 'Session closed.');
