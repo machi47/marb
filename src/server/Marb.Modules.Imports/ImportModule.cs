@@ -1,0 +1,107 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Marb.Contracts;
+using Marb.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+
+namespace Marb.Modules.Imports;
+
+public sealed class ImportOptions
+{
+    public bool Enabled { get; set; }
+    public string Root { get; set; } = "";
+    public bool AllowHttp { get; set; }
+    public long MaxBytes { get; set; } = 8L * 1024 * 1024 * 1024;
+    public int TimeoutMinutes { get; set; } = 30;
+    public bool Ready => Enabled && Path.IsPathFullyQualified(Root) &&
+        Directory.Exists(Root) && MaxBytes >= 16 && TimeoutMinutes is >= 1 and <= 60;
+}
+public sealed record ImportRequest(string Url, long MaxBytes, string Format, string Destination,
+    string? ExpectedSha256, bool AuthorizedSource);
+public sealed record ImportPayload(string Url, long MaxBytes, string? ExpectedSha256,
+    Guid ReservationId, Guid UserId, Guid DeviceId, Guid SessionId);
+public sealed class ImportModule : IMarbModule
+{
+    public const string JobType = "media.url_import";
+    public string Id => "imports";
+    public void RegisterServices(IServiceCollection services, IConfiguration configuration)
+    {
+        services.Configure<ImportOptions>(configuration.GetSection("Marb:Imports"));
+        services.AddSingleton<BoundedDownload>();
+        services.AddSingleton<IProviderHealth, ImportHealth>();
+        services.AddHostedService<ImportWorker>();
+    }
+
+    public void MapEndpoints(RouteGroupBuilder routes)
+    {
+        var group = routes.MapGroup("/imports");
+        group.MapPost("", SubmitAsync);
+        group.MapGet("/{id:guid}", GetAsync);
+        group.MapPost("/{id:guid}/cancel", CancelAsync);
+    }
+
+    private static async Task<OwnerScope> ScopeAsync(HttpContext http, string operation)
+    {
+        var p = await http.RequestServices.GetRequiredService<ICurrentPrincipal>().GetAsync(http.RequestAborted);
+        if (p is null || !p.IsValid) throw new MarbException(401, "unauthenticated", "A Marb session is required.");
+        var scope = new OwnerScope(p.HouseholdId, ScopeKind.PrivateUser, p.UserId);
+        await ModuleComposition.RequireScopeAsync(http, scope, operation);
+        return scope;
+    }
+    private static async Task<IResult> SubmitAsync(HttpContext http, ImportRequest input,
+        IOptions<ImportOptions> options, IQuotaReservations quota, IJobQueue jobs)
+    {
+        var ct = http.RequestAborted;
+        var scope = await ScopeAsync(http, "imports.write");
+        var p = (await http.RequestServices.GetRequiredService<ICurrentPrincipal>().GetAsync(ct))!;
+        var config = options.Value;
+        if (!config.Ready) throw new MarbException(503, "imports_unavailable", "Import storage is not configured.");
+        if (!input.AuthorizedSource || input.Format != "original" || input.Destination != "personal-media")
+            throw new MarbException(400, "import_unsupported_request",
+                "An authorized source, original format and personal-media destination are required.");
+        if (input.MaxBytes < 16 || input.MaxBytes > config.MaxBytes ||
+            (input.ExpectedSha256 is not null && (input.ExpectedSha256.Length != 64 || !input.ExpectedSha256.All(Uri.IsHexDigit))))
+            throw new MarbException(400, "invalid_import", "Invalid byte limit or expected SHA-256.");
+        var uri = PublicNetwork.Parse(input.Url, config.AllowHttp);
+        var key = http.Request.Headers["Idempotency-Key"].ToString();
+        if (key.Length is < 8 or > 128 || !key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
+            throw new MarbException(400, "invalid_idempotency_key", "A valid Idempotency-Key is required.");
+        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+        var reservation = await quota.ReserveAsync(new ReservationRequest(scope, input.MaxBytes,
+            StorageClass.Original, "import-" + digest, TimeSpan.FromHours(24)), ct);
+        // Do not release here on an ambiguous enqueue error: a concurrent identical
+        // request may already own the reservation. The quota lease expires/reconciles.
+        var payload = new ImportPayload(uri.AbsoluteUri, input.MaxBytes, input.ExpectedSha256?.ToLowerInvariant(),
+            reservation.Id, p.UserId, p.DeviceId, p.SessionId);
+        var job = await jobs.EnqueueAsync(new JobRequest(JobType, scope, JsonSerializer.SerializeToElement(payload),
+            digest, 3), ct);
+        return Results.Accepted("/api/v1/imports/" + job.Id, job);
+    }
+    private static async Task<IResult> GetAsync(HttpContext http, Guid id, IJobQueue jobs)
+    {
+        var scope = await ScopeAsync(http, "imports.read");
+        var job = await jobs.GetAsync(scope, id, http.RequestAborted);
+        return job?.Type == JobType ? Results.Ok(job) : Results.NotFound();
+    }
+    private static async Task<IResult> CancelAsync(HttpContext http, Guid id, IJobQueue jobs)
+    {
+        var scope = await ScopeAsync(http, "imports.write");
+        var job = await jobs.GetAsync(scope, id, http.RequestAborted);
+        if (job?.Type != JobType) return Results.NotFound();
+        return Results.Ok(await jobs.CancelAsync(scope, id, http.RequestAborted));
+    }
+}
+public sealed class ImportHealth(IOptions<ImportOptions> options) : IProviderHealth
+{
+    public string CapabilityId => "imports";
+    public ValueTask<Capability> CheckAsync(CancellationToken ct) =>
+        ValueTask.FromResult(new Capability(CapabilityId, options.Value.Ready ? CapabilityState.Degraded :
+            CapabilityState.Unavailable, options.Value.Ready ? "original_media_only_pending_integrated_qualification" :
+            "import_storage_not_configured", "0.1"));
+}
