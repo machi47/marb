@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "dataRoot": "D:\\MarbData",
+  "minimumFreeBytes": 10737418240,
+  "gameProcessNames": [
+    "ExampleGame"
+  ],
+  "balancedConcurrency": 2,
+  "nativeServices": [],
+  "healthProbes": [],
+  "wslEnabled": false,
+  "gatewaySid": null
+}

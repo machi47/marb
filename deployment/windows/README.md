@@ -24,3 +24,17 @@ The bundle is a self-contained win-x64 .NET publish; the manifest hashes each fi
 Microsoft documents that systemd services alone do not keep a WSL instance alive: https://learn.microsoft.com/windows/wsl/systemd/. WSL distro registration is per Windows user; use a dedicated non-admin local account and Task Scheduler password-logon task, not interactive sign-in or LocalSystem's unrelated distro list. The dedicated-account boot behavior is not yet demonstrated on Windows. A foreground keepalive, explicit systemd unit reconciliation, heartbeat expiry and bounded retries are required. Linux engine DBs must live in the ext4 VHD (not /mnt/c or /mnt/d); dedicated distro registration, VHD and user data are not removed during uninstall. Lane 03 owns actual Linux service manifests and runtime image. Do not enable WSL features implicitly; `Enable-MarbWslPrerequisites.ps1` is an explicit separate action with no auto reboot.
 
 WSL NAT and mirrored networking differ: https://learn.microsoft.com/windows/wsl/networking. Do not proxy or publish engine admin ports externally, modify global .wslconfig or weaken Hyper-V/Windows firewall. Validate numeric loopback host-side readiness with lane 09's actual gateway; guest localhost must not be assumed to be Windows localhost. No automatic DNS/network reconfiguration. See qualification checklist once implemented.
+
+### Register WSL
+
+Lane 03 must supply a verified Linux rootfs tar with WSL systemd enabled, a supported pinned container runtime, and the agreed `marb-stack.service` unit. It must keep persistent DBs inside ext4 and expose only approved ingress/loopback endpoints. No Docker Desktop subscription is required by this design. No rootfs is bundled here.
+
+Create a dedicated local non-administrator account (not a regular desktop login), grant batch logon through normal Windows policy if required, and run:
+
+```powershell
+.\Register-MarbWsl.ps1 -Credential (Get-Credential) -RootfsTar C:\MarbBuild\rootfs.tar -RootfsSha256 <trusted-sha> -RootfsSource <verified-https-url> -RootfsVersion <exact-version> -RootfsLicense <license>
+```
+
+Task Scheduler stores the password using its password-logon facility, not a Marb file. The account imports/starts its own distro in the selected disk's WSL data subtree. The worker respects PowerShell execution policy; production signing is required. The worker verifies distro identity/path/version, uses a foreground lifetime anchor, starts/probes the fixed systemd unit, publishes heartbeat and retries. Windows host health probes are still required. Stop through `Stop-MarbWsl.ps1`, which requires a nonce-bound unit-inactive acknowledgement before disabling the task. No unregister or VHD deletion. After host upgrade/reinstall, explicitly re-run registration with the same account to bind the worker to the new slot. No rootfs replacement or account migration.
+
+Use `Set-MarbHostConfiguration.ps1 -ConfigurationPath <json>` for validated configuration replacement and rollback if the service fails readiness. `host.example.json` is only a schema example; actual SCM names, health URLs and gateway SID require lane 01/03/06/09 coordination.

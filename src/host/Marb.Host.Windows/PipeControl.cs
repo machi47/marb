@@ -74,8 +74,10 @@ public sealed class HostPipeClient : IHostPlatform
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        using var pipe = new NamedPipeClientStream(".", HostWire.PipeName, PipeDirection.InOut,
-            PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+        using var pipe = new NamedPipeClientStream(".", HostWire.PipeName,
+            PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes |
+            PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
+            PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
         await pipe.ConnectAsync(deadline.Token).ConfigureAwait(false);
         // Never send privileged operations to an untrusted process squatting on the pipe.
         if (!NativeMethods.GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint pid) ||

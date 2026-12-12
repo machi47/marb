@@ -23,7 +23,10 @@ public sealed class HostConfiguration
     public string? GatewaySid { get; init; }
     public static HostConfiguration Load()
     {
-        var path = Path.Combine(StateRoot, "host.json");
+        return Read(Path.Combine(StateRoot, "host.json"));
+    }
+    public static HostConfiguration Read(string path)
+    {
         if (new FileInfo(path).Length > 65536) throw new InvalidDataException("Host configuration too large.");
         var config = JsonSerializer.Deserialize<HostConfiguration>(File.ReadAllBytes(path), HostWire.Json)
             ?? throw new InvalidDataException("Missing host configuration.");

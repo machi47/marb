@@ -7,6 +7,12 @@ using Microsoft.Extensions.Hosting;
 if (!OperatingSystem.IsWindows()) return 1;
 try
 {
+    if (args.Length == 2 && args[0] == "validate-config")
+    {
+        _ = HostConfiguration.Read(args[1]);
+        Console.WriteLine("Configuration valid.");
+        return 0;
+    }
     if (args.Length > 0)
     {
         var client = new HostPipeClient();
@@ -32,7 +38,7 @@ try
     builder.Services.AddSingleton(TimeProvider.System);
     builder.Services.AddSingleton<HostSupervisor>();
     builder.Services.AddSingleton<IHostPlatform>(sp => sp.GetRequiredService<HostSupervisor>());
-    builder.Services.AddHostedService(sp => sp.GetRequiredService<HostSupervisor>());
+    builder.Services.AddHostedService<HostSupervisor>(sp => sp.GetRequiredService<HostSupervisor>());
     builder.Services.AddHostedService<PipeControl>();
     using var host = builder.Build();
     await host.RunAsync();
