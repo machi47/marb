@@ -1,0 +1,343 @@
+# Windows PowerShell 5.1, x64, elevated. Never import modules from the payload.
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$script:SystemSid = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$script:AdminsSid = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+
+function Assert-MarbAdmin {
+    if (-not [Environment]::Is64BitProcess -or [Environment]::OSVersion.Platform -ne 'Win32NT') {
+        throw 'Run in native x64 Windows PowerShell.'
+    }
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Explicit elevation required. Open Windows PowerShell as administrator; no automatic elevation.'
+    }
+}
+function Get-MarbPaths {
+    $state = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Marb'
+    $program = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Marb'
+    [pscustomobject]@{ State=$state; Program=$program; Slots=(Join-Path $program 'slots')
+        Journal=(Join-Path $state 'install.json'); Config=(Join-Path $state 'host.json')
+        WslControl=(Join-Path $state 'wsl-control'); WslStatus=(Join-Path $state 'wsl-status') }
+}
+function Assert-MarbNoReparse([string]$Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    while ($full) {
+        if (Test-Path -LiteralPath $full) {
+            if ((Get-Item -LiteralPath $full -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Reparse point not allowed: $full"
+            }
+        }
+        $parent = [IO.Path]::GetDirectoryName($full)
+        if (-not $parent -or $parent -eq $full) { break }
+        $full = $parent
+    }
+}
+function New-MarbAcl {
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($script:AdminsSid)
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach ($sid in @($script:SystemSid,$script:AdminsSid)) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl',
+            'ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    $acl
+}
+function Assert-MarbPrivateDirectory([string]$Path) {
+    Assert-MarbNoReparse $Path
+    $item = Get-Item -LiteralPath $Path -Force
+    if (-not $item.PSIsContainer) { throw "Not a directory: $Path" }
+    $acl = Get-Acl -LiteralPath $Path
+    if (-not $acl.AreAccessRulesProtected) { throw "Unexpected inherited ACL: $Path" }
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($script:SystemSid.Value,$script:AdminsSid.Value)) {
+        throw "Unexpected owner: $Path"
+    }
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin @($script:SystemSid.Value,$script:AdminsSid.Value)) {
+            throw "Unexpected access grant: $Path"
+        }
+    }
+}
+function Initialize-MarbDirectory([string]$Path,[string]$Marker = '.marb-owned') {
+    Assert-MarbNoReparse $Path
+    if (Test-Path -LiteralPath $Path) {
+        Assert-MarbPrivateDirectory $Path
+        if (-not (Test-Path -LiteralPath (Join-Path $Path $Marker) -PathType Leaf)) {
+            throw "Will not adopt an existing unmarked directory: $Path"
+        }
+        return
+    }
+    if (-not (Test-Path -LiteralPath ([IO.Path]::GetDirectoryName($Path)) -PathType Container)) {
+        throw "Parent must already exist: $Path"
+    }
+    [void][IO.Directory]::CreateDirectory($Path,(New-MarbAcl))
+    Assert-MarbPrivateDirectory $Path
+    [IO.File]::WriteAllText((Join-Path $Path $Marker),"Marb v1")
+}
+function Assert-MarbDataRoot([string]$Path) {
+    if (-not $Path -or $Path -notmatch '^[A-Za-z]:\\[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$' -or
+        $Path.EndsWith('.') -or $Path.EndsWith(' ')) {
+        throw 'Select one dedicated top-level directory on a local fixed NTFS volume, e.g. D:\MarbData.'
+    }
+    if ([IO.Path]::GetFileNameWithoutExtension($Path) -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') {
+        throw 'Reserved Windows filename.'
+    }
+    Assert-MarbNoReparse $Path
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path))
+    if (-not $drive.IsReady -or $drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') {
+        throw 'Data volume must be ready, fixed, local NTFS.'
+    }
+    if ($drive.AvailableFreeSpace -lt 10GB) { throw 'At least 10 GiB of free capacity is required for install.' }
+    $drive
+}
+function Write-MarbJson([string]$Path,$Value) {
+    $temp = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
+    $encoding = [Text.UTF8Encoding]::new($false)
+    try {
+        $bytes = $encoding.GetBytes(($Value | ConvertTo-Json -Depth 20 -Compress))
+        $stream = [IO.FileStream]::new($temp,'CreateNew','Write','None',4096,[IO.FileOptions]::WriteThrough)
+        try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temp,$Path,$null) }
+        else { [IO.File]::Move($temp,$Path) }
+    } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+}
+function Read-MarbJson([string]$Path,[long]$MaxBytes = 1048576) {
+    Assert-MarbNoReparse $Path
+    if ((Get-Item -LiteralPath $Path).Length -gt $MaxBytes) { throw 'JSON input exceeds size bound.' }
+    Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+}
+function Get-MarbPreflight {
+    $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 15
+    $volumes = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 'Fixed' -and $_.DriveFormat -eq 'NTFS' } |
+        ForEach-Object { [pscustomobject]@{ root=$_.RootDirectory.FullName; freeBytes=$_.AvailableFreeSpace; totalBytes=$_.TotalSize } })
+    $features = @('Microsoft-Windows-Subsystem-Linux','VirtualMachinePlatform' | ForEach-Object {
+        $f = Get-WindowsOptionalFeature -Online -FeatureName $_
+        [pscustomobject]@{ name=$_; state=[string]$f.State }
+    })
+    [pscustomobject]@{ supportedWindows=([int]$os.BuildNumber -ge 22000 -and $os.ProductType -eq 1)
+        build=$os.BuildNumber; x64=([Environment]::Is64BitOperatingSystem -and $env:PROCESSOR_ARCHITECTURE -eq 'AMD64')
+        volumes=$volumes; wslFeatures=$features; wslExecutable=[IO.File]::Exists((Join-Path $env:SystemRoot 'System32\wsl.exe'))
+        pendingReboot=((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+                       (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'))
+    }
+}
+function Get-MarbSha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Assert-MarbHash([string]$Expected) {
+    if ($Expected -notmatch '^[a-fA-F0-9]{64}$') { throw 'A trusted SHA-256 is required.' }
+}
+function Get-MarbManifest([string]$Directory,[string]$Expected) {
+    Assert-MarbHash $Expected
+    $manifestPath = Join-Path $Directory 'release.json'
+    Assert-MarbNoReparse $manifestPath
+    $info = Get-Item -LiteralPath $manifestPath
+    if ($info.Length -gt 1048576) { throw 'Oversized release manifest.' }
+    $bytes = [IO.File]::ReadAllBytes($manifestPath)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $actual = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    if ($actual -ne $Expected) { throw 'Release manifest digest mismatch.' }
+    $m = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+    if ($m.schemaVersion -ne 1 -or $m.hostConfigSchema -ne 1 -or $m.dataSchema -ne 1 -or $m.runtime -ne 'win-x64' -or
+        $m.version -notmatch '^[0-9A-Za-z][0-9A-Za-z.-]{0,49}$' -or @($m.files).Count -notin (1..4000)) {
+        throw 'Unsupported manifest or schema; no implicit data migration.'
+    }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    [long]$total = 0
+    foreach ($file in $m.files) {
+        $path = [string]$file.path
+        if ($path.Length -gt 180 -or $path -notmatch '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$' -or
+            $path -eq 'release.json' -or -not $seen.Add($path)) { throw 'Invalid or duplicate artifact path.' }
+        foreach ($segment in $path.Split('/')) {
+            if ($segment -in @('.','..') -or $segment.EndsWith('.') -or
+                [IO.Path]::GetFileNameWithoutExtension($segment) -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') {
+                throw 'Unsafe artifact path.'
+            }
+        }
+        Assert-MarbHash $file.sha256
+        if ($file.length -lt 0 -or $file.length -gt 2GB) { throw 'Invalid artifact size.' }
+        $total += [long]$file.length
+    }
+    if ($total -gt 4GB -or -not $seen.Contains('Marb.Host.Windows.exe') -or -not $seen.Contains('Marb.Wsl.Worker.ps1')) {
+        throw 'Incomplete or oversized host bundle.'
+    }
+    $m
+}
+function Copy-MarbCheckedFile([string]$Source,[string]$Destination,[string]$Hash,[long]$Length) {
+    Assert-MarbNoReparse $Source
+    Assert-MarbNoReparse $Destination
+    $inputStream = [IO.FileStream]::new($Source,'Open','Read','Read')
+    try {
+        if ($inputStream.Length -ne $Length) { throw 'Artifact length mismatch.' }
+        $outputStream = [IO.FileStream]::new($Destination,'CreateNew','Write','None')
+        try { $inputStream.CopyTo($outputStream); $outputStream.Flush($true) } finally { $outputStream.Dispose() }
+    } finally { $inputStream.Dispose() }
+    if ((Get-MarbSha $Destination) -ne $Hash) { throw 'Copied artifact digest mismatch.' }
+}
+function New-MarbSlot([string]$PackageDirectory,[string]$ManifestSha256) {
+    $paths = Get-MarbPaths
+    $manifest = Get-MarbManifest $PackageDirectory $ManifestSha256
+    $name = "$($manifest.version)-$([Guid]::NewGuid().ToString('N'))"
+    $destination = Join-Path $paths.Slots $name
+    Initialize-MarbDirectory $destination
+    # Incomplete slots remain inert and are never activated. No recursive cleanup of data.
+    foreach ($file in $manifest.files) {
+        $src = Join-Path $PackageDirectory $file.path
+        $dst = Join-Path $destination $file.path
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst))
+        Copy-MarbCheckedFile $src $dst $file.sha256 $file.length
+    }
+    $srcManifest = Join-Path $PackageDirectory 'release.json'
+    Copy-MarbCheckedFile $srcManifest (Join-Path $destination 'release.json') $ManifestSha256 (Get-Item -LiteralPath $srcManifest).Length
+    [pscustomobject]@{ slot=$name; version=$manifest.version; manifestSha256=$ManifestSha256.ToLowerInvariant() }
+}
+function Get-MarbSlotPath($Slot) {
+    if ($null -eq $Slot -or $Slot.slot -notmatch '^[0-9A-Za-z][0-9A-Za-z.-]{0,49}-[a-f0-9]{32}$') { throw 'Invalid slot identity.' }
+    $path = Join-Path (Get-MarbPaths).Slots $Slot.slot
+    Assert-MarbNoReparse $path
+    $path
+}
+function Test-MarbSlot($Slot) {
+    $dir = Get-MarbSlotPath $Slot
+    $m = Get-MarbManifest $dir $Slot.manifestSha256
+    if ($m.version -ne $Slot.version) { throw 'Slot version mismatch.' }
+    foreach ($file in $m.files) {
+        $path = Join-Path $dir $file.path
+        Assert-MarbNoReparse $path
+        if ((Get-Item -LiteralPath $path).Length -ne $file.length -or (Get-MarbSha $path) -ne $file.sha256) {
+            throw "Slot payload failed integrity check: $($file.path)"
+        }
+    }
+    # A DLL not listed in the manifest could otherwise be loaded by a trusted executable.
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in $m.files) { [void]$expected.Add(([string]$file.path).Replace('/','\')) }
+    [void]$expected.Add('release.json'); [void]$expected.Add('.marb-owned')
+    foreach ($item in Get-ChildItem -LiteralPath $dir -Recurse -Force) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point in slot.' }
+        if (-not $item.PSIsContainer -and -not $expected.Remove($item.FullName.Substring($dir.Length+1))) {
+            throw 'Unexpected file in slot.'
+        }
+    }
+    if ($expected.Count -ne 0) { throw 'Missing slot files.' }
+    Join-Path $dir 'Marb.Host.Windows.exe'
+}
+function Get-MarbService {
+    Get-CimInstance Win32_Service -Filter "Name='MarbHost'" -OperationTimeoutSec 15
+}
+function Get-MarbImagePath($Slot) { '"' + (Join-Path (Get-MarbSlotPath $Slot) 'Marb.Host.Windows.exe') + '"' }
+function Assert-MarbServiceOwned($Service,$Slots) {
+    if ($null -eq $Service) { return }
+    if ($Service.StartName -notin @('LocalSystem','NT AUTHORITY\SYSTEM')) { throw 'Unexpected service identity.' }
+    $allowed = @($Slots | Where-Object { $null -ne $_ } | ForEach-Object { Get-MarbImagePath $_ })
+    if ($Service.PathName -notin $allowed) { throw 'Existing MarbHost service does not match the installer journal.' }
+}
+function Stop-MarbService {
+    $service = Get-Service -Name MarbHost -ErrorAction Stop
+    if ($service.Status -ne 'Stopped') {
+        $service.Stop()
+        $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped,[TimeSpan]::FromSeconds(30))
+    }
+}
+function Set-MarbService($Slot,$AllowedSlots) {
+    $exe = Test-MarbSlot $Slot
+    $image = '"' + $exe + '"'
+    $service = Get-MarbService
+    Assert-MarbServiceOwned $service $AllowedSlots
+    if ($null -eq $service) {
+        [void](New-Service -Name MarbHost -BinaryPathName $image -DisplayName 'Marb Host Supervisor' -StartupType Automatic)
+    } else {
+        Stop-MarbService
+        $result = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{ PathName=$image; StartMode='Automatic' } -OperationTimeoutSec 15
+        if ($result.ReturnValue -ne 0) { throw "SCM configuration failed ($($result.ReturnValue))." }
+    }
+    if (-not [Diagnostics.EventLog]::SourceExists('MarbHost')) {
+        New-EventLog -LogName Application -Source MarbHost
+    } elseif ([Diagnostics.EventLog]::LogNameFromSourceName('MarbHost','.') -ne 'Application') {
+        throw 'Existing event source is not the expected application log.'
+    }
+    $sc = Join-Path $env:SystemRoot 'System32\sc.exe'
+    & $sc failure MarbHost reset= 86400 actions= restart/5000/restart/15000/restart/60000 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot configure service recovery.' }
+    & $sc failureflag MarbHost 1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot configure service failure flag.' }
+    Start-Service -Name MarbHost
+    (Get-Service -Name MarbHost).WaitForStatus([ServiceProcess.ServiceControllerStatus]::Running,[TimeSpan]::FromSeconds(30))
+}
+function Remove-MarbService($AllowedSlots) {
+    $service = Get-MarbService
+    if ($null -eq $service) { return }
+    Assert-MarbServiceOwned $service $AllowedSlots
+    Stop-MarbService
+    & (Join-Path $env:SystemRoot 'System32\sc.exe') delete MarbHost | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Service deletion failed.' }
+}
+function Get-MarbStatus([string]$Exe) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Exe,'status')
+    $start.UseShellExecute=$false; $start.CreateNoWindow=$true
+    $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $out = $process.StandardOutput.ReadToEndAsync()
+        $err = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(12000)) { $process.Kill(); throw 'Host IPC status timed out.' }
+        if ($process.ExitCode -ne 0) { throw 'Host IPC status failed.' }
+        if (-not $out.Wait(2000) -or -not $err.Wait(2000)) { throw 'Host IPC output timeout.' }
+        if ($out.Result.Length -gt 65536) { throw 'Oversized host status.' }
+        $reply = $out.Result | ConvertFrom-Json
+        if ($reply.version -ne 1 -or -not $reply.ok -or $null -eq $reply.status) { throw 'Invalid status reply.' }
+        $reply.status
+    } finally { $process.Dispose() }
+}
+function Wait-MarbHost($Slot,[bool]$RequireReady) {
+    $exe = Join-Path (Get-MarbSlotPath $Slot) 'Marb.Host.Windows.exe'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $status = Get-MarbStatus $exe
+            if ($status.initialized -and ($status.ready -or -not $RequireReady)) { return $status }
+        } catch { Write-Verbose "Host not ready: $($_.Exception.GetType().Name)" }
+        Start-Sleep -Milliseconds 1000
+    } while ($timer.Elapsed.TotalSeconds -lt 60)
+    throw 'Host did not reach the required readiness state.'
+}
+function Restore-MarbPending($State) {
+    if ($null -eq $State.pending) { return }
+    $paths = Get-MarbPaths
+    $p = $State.pending
+    if ($p.oldInstalled) {
+        Set-MarbService $p.oldActive @($p.oldActive,$p.candidate)
+        [void](Wait-MarbHost $p.oldActive ([bool]$p.requireReady))
+    } else {
+        Remove-MarbService @($p.candidate)
+    }
+    $State.active=$p.oldActive; $State.previous=$p.oldPrevious; $State.installed=$p.oldInstalled
+    $State.pending=$null
+    Write-MarbJson $paths.Journal $State
+}
+function Request-MarbWslStop {
+    $task = Get-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($null -eq $task) { return }
+    $paths = Get-MarbPaths
+    $config = Read-MarbJson (Join-Path $paths.WslControl 'worker.json')
+    # Task identity/action must still match the journal created by registration.
+    if (@($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ne $config.taskExecutable -or
+        $task.Actions[0].Arguments -ne $config.taskArguments -or $task.Principal.UserId -notin @($config.accountName,$config.accountSid)) {
+        throw 'Unexpected WSL task; refusing to control it.'
+    }
+    $nonce = [Guid]::NewGuid().ToString('N')
+    Write-MarbJson (Join-Path $paths.WslControl 'stop.json') @{ nonce=$nonce }
+    Enable-ScheduledTask -InputObject $task | Out-Null
+    Start-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $ack = Read-MarbJson (Join-Path $paths.WslStatus 'stopped.json') 4096
+            if ($ack.nonce -eq $nonce -and $ack.stopped) {
+                Disable-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\' | Out-Null
+                return
+            }
+        } catch { Write-Verbose 'Waiting for WSL stop acknowledgement.' }
+        Start-Sleep -Seconds 2
+    } while ($timer.Elapsed.TotalSeconds -lt 180)
+    throw 'WSL stop not confirmed. Data and registration retained; inspect worker before retrying.'
+}
+Export-ModuleMember -Function *-Marb*
