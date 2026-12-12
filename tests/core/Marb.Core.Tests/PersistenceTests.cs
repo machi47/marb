@@ -99,6 +99,37 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
     }
 
     [Fact]
+    public async Task Durable_idempotency_replay_and_reconciliation_fence()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct=timeout.Token;var store=new PostgresIdempotencyStore(fixture.Db);
+        var request=new IdempotencyRequest(Scope(),Guid.NewGuid(),"fixture.upload","key1",new string('A',64));
+        var claims=await Task.WhenAll(Enumerable.Range(0,12).Select(_=>store.BeginAsync(request,TimeSpan.FromMinutes(1),ct)));
+        var lease=Assert.Single(claims.Where(c=>c.State==IdempotencyState.Acquired)).Lease!;
+        Assert.Equal(11,claims.Count(c=>c.State==IdempotencyState.InProgress));
+        Assert.Equal(409,(await Assert.ThrowsAsync<MarbException>(()=>store.BeginAsync(
+            request with {Fingerprint=new string('B',64)},TimeSpan.FromMinutes(1),ct))).Status);
+        await using(var cmd=fixture.Db.CreateCommand("UPDATE marb_core.idempotency SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=@id"))
+        {
+            cmd.Parameters.AddWithValue("id",lease.Id);Assert.Equal(1,await cmd.ExecuteNonQueryAsync(ct));
+        }
+        var ambiguous=await store.BeginAsync(request,TimeSpan.FromMinutes(1),ct);
+        Assert.Equal(IdempotencyState.RecoveryRequired,ambiguous.State);
+        Assert.False(await store.CompleteAsync(lease,new(200,"{}"),ct));
+        // Synthetic fixture has no external effects; explicit reconciliation is safe here.
+        var recovered=await store.RecoverAsync(ambiguous.Lease!,TimeSpan.FromMinutes(1),ct);
+        Assert.NotNull(recovered);Assert.True(recovered.Fence>lease.Fence);
+        Assert.Null(await store.RecoverAsync(ambiguous.Lease!,TimeSpan.FromMinutes(1),ct));
+        Assert.False(await store.CompleteAsync(lease,new(200,"{}"),ct));
+        var response=new ReplayResponse(201,"{\"synthetic\":true}");
+        Assert.True(await store.CompleteAsync(recovered,response,ct));
+        var replay=await new PostgresIdempotencyStore(fixture.Db).BeginAsync(request,TimeSpan.FromMinutes(1),ct);
+        Assert.Equal(IdempotencyState.Replay,replay.State);Assert.Equal(response,replay.Response);
+        var independent=await store.BeginAsync(request with {ActorId=Guid.NewGuid()},TimeSpan.FromMinutes(1),ct);
+        Assert.Equal(IdempotencyState.Acquired,independent.State);
+    }
+
+    [Fact]
     public async Task Catalog_scope_version_paging_and_transactional_outbox()
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -108,6 +139,8 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
         var assets=await Task.WhenAll(Enumerable.Range(0,10).Select(_=>catalog.RegisterAsync(request,ct)));
         var first=assets[0];Assert.All(assets,a=>Assert.Equal(first.Id,a.Id));
         Assert.Null(await catalog.GetAsync(Scope(),first.Id,ct));
+        Assert.Equal(reference,await catalog.ResolveAsync(scope,first.Id,"fixture",ct));
+        Assert.Null(await catalog.ResolveAsync(Scope(),first.Id,"fixture",ct));
         Assert.Equal(409,(await Assert.ThrowsAsync<MarbException>(()=>
             catalog.RegisterAsync(request with {LogicalSizeBytes=43},ct))).Status);
         var updated=await catalog.UpdateAsync(scope,first.Id,1,50,"ready",null,ct);

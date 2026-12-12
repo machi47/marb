@@ -62,6 +62,17 @@ public sealed class GatewayTests
             Assert.Equal(HttpStatusCode.Forbidden,blocked.StatusCode);
         using(var blocked=await http.GetAsync("/api/v1/jobs/"+job.Id+"?scopeId="+Guid.NewGuid(),ct))
             Assert.Equal(HttpStatusCode.Forbidden,blocked.StatusCode);
+        using(var missingKey=await http.PostAsync("/api/v1/jobs/"+job.Id+"/cancel",null,ct))
+            Assert.Equal(HttpStatusCode.BadRequest,missingKey.StatusCode);
+        http.DefaultRequestHeaders.Add("Idempotency-Key","cancel-fixture");
+        using(var cancelled=await http.PostAsync("/api/v1/jobs/"+job.Id+"/cancel",null,ct))
+        {
+            Assert.Equal(HttpStatusCode.OK,cancelled.StatusCode);
+            var body=await cancelled.Content.ReadAsStringAsync(ct);
+            using var replay=await http.PostAsync("/api/v1/jobs/"+job.Id+"/cancel",null,ct);
+            Assert.Equal(HttpStatusCode.OK,replay.StatusCode);
+            Assert.Equal(body,await replay.Content.ReadAsStringAsync(ct));
+        }
         using(var invalid=await http.GetAsync("/api/v1/jobs?limit=101",ct))
             Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
         using(var caps=JsonDocument.Parse(await http.GetStringAsync("/api/v1/capabilities",ct)))
@@ -121,8 +132,8 @@ public sealed class GatewayTests
                 sp.GetRequiredService<IHttpContextAccessor>(),new Principal(UserId,HouseholdId,
                     Guid.Parse("11111111-1111-4111-8111-111111111111"),Array.Empty<string>(),
                     Guid.Parse("22222222-2222-4222-8222-222222222222"))));
-            services.AddScoped<IResourceAuthorizer,TestAuthorizer>();
-            services.AddScoped<IProviderHealth,TestHealth>();
+            services.AddScoped<IResourceAuthorizer>(_=>new TestAuthorizer());
+            services.AddScoped<IProviderHealth>(_=>new TestHealth());
         }
         public void MapEndpoints(RouteGroupBuilder routes)=>
             routes.MapGet("/test-module/{scopeId:guid}",async (Guid scopeId,HttpContext http)=>

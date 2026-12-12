@@ -24,11 +24,11 @@ public sealed class DatabaseFixture : IAsyncLifetime
         await using(var cmd=Db.CreateCommand("SELECT to_regnamespace('marb_core') IS NULL"))
             Assert.True((bool)(await cmd.ExecuteScalarAsync(timeout.Token))!,"Use a fresh database for each test run.");
         // Prove concurrent fresh migration startup and stable identity, rather than mocking SQL.
-        var migrations=new[]{MigrationRunner.CoreMigration()};
+        var migrations=new[]{MigrationRunner.CoreMigration(),MigrationRunner.IdempotencyMigration()};
         await Task.WhenAll(Enumerable.Range(0,4).Select(_=>
             new MigrationRunner(Db).ApplyAsync(migrations,timeout.Token)));
         await using var count=Db.CreateCommand("SELECT count(*) FROM marb_core.schema_migrations");
-        Assert.Equal(1L,(long)(await count.ExecuteScalarAsync(timeout.Token))!);
+        Assert.Equal(2L,(long)(await count.ExecuteScalarAsync(timeout.Token))!);
     }
     public ValueTask DisposeAsync()=>Db.DisposeAsync(); // no destructive cleanup of any database
 }

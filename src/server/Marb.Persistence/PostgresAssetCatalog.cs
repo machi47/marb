@@ -4,7 +4,7 @@ using NpgsqlTypes;
 
 namespace Marb.Persistence;
 
-public sealed class PostgresAssetCatalog(NpgsqlDataSource db) : IAssetCatalog
+public sealed class PostgresAssetCatalog(NpgsqlDataSource db) : IAssetCatalog, IProviderAssetResolver
 {
     private static Asset Read(NpgsqlDataReader r) => new(r.Uuid("id"),r.ReadScope(),r.Text("kind"),
         r.Text("provider"),r.Long("logical_size_bytes"),r.Text("state"),r.OptionalText("content_hash"),
@@ -66,6 +66,13 @@ public sealed class PostgresAssetCatalog(NpgsqlDataSource db) : IAssetCatalog
             asset.State!=registration.State || asset.ContentHash!=registration.ContentHash?.ToLowerInvariant())
             throw new MarbException(409,"asset_reference_conflict","Provider reference already registered with different metadata.");
         return asset;
+    }
+    public async Task<string?> ResolveAsync(OwnerScope scope,Guid assetId,string provider,CancellationToken ct)
+    {
+        Sql.Token(provider);
+        await using var cmd=db.CreateCommand("SELECT provider_reference FROM marb_core.assets WHERE "+Sql.Scope+" AND id=@id AND provider=@provider");
+        cmd.AddScope(scope);cmd.Parameters.AddWithValue("id",assetId);cmd.Parameters.AddWithValue("provider",provider);
+        return await cmd.ExecuteScalarAsync(ct) as string;
     }
     public async Task<Asset?> GetAsync(OwnerScope scope,Guid id,CancellationToken ct)
     {

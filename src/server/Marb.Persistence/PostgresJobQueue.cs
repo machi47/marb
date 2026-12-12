@@ -67,17 +67,33 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue
         cmd.AddScope(scope); cmd.PageParams(cursor,limit);
         return Sql.Page(await cmd.ReadAsync(Read,ct),limit,j=>j.Id);
     }
-    public async Task<Job?> CancelAsync(OwnerScope scope,Guid id,CancellationToken ct)
-    {
-        await using var cmd = db.CreateCommand("""
+    private const string CancelSql = """
             UPDATE marb_core.jobs SET
               state=CASE WHEN state='Queued' THEN 'Cancelled' ELSE state END,
               cancellation_requested=CASE WHEN state IN ('Queued','Running') THEN true ELSE cancellation_requested END,
               updated_at=CASE WHEN state IN ('Queued','Running') AND NOT cancellation_requested THEN clock_timestamp() ELSE updated_at END
             WHERE
-            """+" "+Sql.Scope+" AND id=@id RETURNING *");
-        cmd.AddScope(scope); cmd.Parameters.AddWithValue("id",id);
+            """+" "+Sql.Scope+" AND id=@id RETURNING *";
+    private static async Task<Job?> CancelCommandAsync(NpgsqlCommand cmd,OwnerScope scope,Guid id,CancellationToken ct)
+    {
+        cmd.AddScope(scope);cmd.Parameters.AddWithValue("id",id);
         return (await cmd.ReadAsync(Read,ct)).SingleOrDefault();
+    }
+    public async Task<Job?> CancelAsync(OwnerScope scope,Guid id,CancellationToken ct)
+    {
+        await using var cmd=db.CreateCommand(CancelSql);
+        return await CancelCommandAsync(cmd,scope,id,ct);
+    }
+    public Task<Job> CancelIdempotentlyAsync(OwnerScope scope,Guid id,Guid actorId,string key,CancellationToken ct)
+    {
+        var fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id.ToString("D"))));
+        return new PostgresIdempotencyStore(db).ExecuteAtomicAsync(
+            new IdempotencyRequest(scope,actorId,"jobs.cancel",key,fingerprint),async (conn,tx,token)=>
+            {
+                await using var cmd=new NpgsqlCommand(CancelSql,conn,tx);
+                return await CancelCommandAsync(cmd,scope,id,token)
+                    ??throw new MarbException(404,"not_found","Job not found.");
+            },ct);
     }
 
     /// Expired leases are recovered in bounded batches. A crashed final attempt fails,

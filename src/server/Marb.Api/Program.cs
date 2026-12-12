@@ -36,9 +36,14 @@ public partial class Program
         builder.Services.AddHostedService(sp => sp.GetRequiredService<CoreRuntime>());
         builder.Services.AddSingleton<PostgresJobQueue>();
         builder.Services.AddSingleton<IJobQueue>(sp => sp.GetRequiredService<PostgresJobQueue>());
-        builder.Services.AddSingleton<IAssetCatalog, PostgresAssetCatalog>();
+        builder.Services.AddSingleton<PostgresAssetCatalog>();
+        builder.Services.AddSingleton<IAssetCatalog>(sp=>sp.GetRequiredService<PostgresAssetCatalog>());
+        builder.Services.AddSingleton<IProviderAssetResolver>(sp=>sp.GetRequiredService<PostgresAssetCatalog>());
+        builder.Services.AddSingleton<IIdempotencyStore,PostgresIdempotencyStore>();
         builder.Services.AddSingleton<IOutbox, PostgresOutbox>();
         builder.Services.AddSingleton(MigrationRunner.CoreMigration());
+        builder.Services.AddSingleton(MigrationRunner.IdempotencyMigration());
+        builder.Services.AddHostedService<JobDispatcher>();
         builder.Services.AddScoped<CapabilityService>();
         builder.Services.AddOpenApi("v1");
         builder.Services.AddHttpContextAccessor();
@@ -57,6 +62,21 @@ public partial class Program
             if (!ctx.Request.IsHttps && !(app.Environment.IsDevelopment() &&
                 ip is not null && IPAddress.IsLoopback(ip)))
                 throw new MarbException(400,"https_required","HTTPS is required.");
+            await next(ctx);
+        });
+        app.UseRouting();
+        app.Use(async (ctx,next)=>
+        {
+            var limit=ctx.GetEndpoint()?.Metadata.GetMetadata<MarbRequestBodyLimit>()?.Bytes;
+            if(limit.HasValue)
+            {
+                var feature=ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+                if(feature is null || feature.IsReadOnly)
+                    throw new MarbException(503,"body_limit_unavailable","Endpoint body limit is unavailable.");
+                feature.MaxRequestBodySize=limit.Value;
+                if(ctx.Request.ContentLength>limit.Value)
+                    throw new MarbException(413,"request_too_large","Request exceeds endpoint size limit.");
+            }
             await next(ctx);
         });
         app.UseStatusCodePages(async status =>

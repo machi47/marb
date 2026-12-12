@@ -10,12 +10,14 @@ namespace Marb.Persistence;
 public sealed record DatabaseMigration(string Id, string Sql);
 public sealed class MigrationRunner(NpgsqlDataSource dataSource)
 {
-    public static DatabaseMigration CoreMigration()
+    public static DatabaseMigration CoreMigration()=>ReadCore("core.001","001_core.sql");
+    public static DatabaseMigration IdempotencyMigration()=>ReadCore("core.002","002_idempotency.sql");
+    private static DatabaseMigration ReadCore(string id,string filename)
     {
         using var stream = typeof(MigrationRunner).Assembly.GetManifestResourceStream(
-            "Marb.Persistence.Migrations.001_core.sql") ?? throw new InvalidOperationException("Missing core migration.");
+            "Marb.Persistence.Migrations."+filename) ?? throw new InvalidOperationException("Missing core migration.");
         using var reader = new StreamReader(stream);
-        return new("core.001", reader.ReadToEnd());
+        return new(id, reader.ReadToEnd());
     }
 
     public async Task ApplyAsync(IEnumerable<DatabaseMigration> migrations, CancellationToken ct)
