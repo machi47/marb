@@ -98,6 +98,20 @@ class ConnectionFailure implements Exception {
   String toString() => 'ConnectionFailure(${state.name})';
 }
 
+/// Non-secret response metadata, supplied before the first payload byte.
+class DownloadMetadata {
+  final int status;
+  final int? length;
+  final String contentType;
+  final String? etag, contentRange;
+  const DownloadMetadata(this.status, this.length, this.contentType, this.etag, this.contentRange);
+}
+class DownloadReceipt {
+  final DownloadMetadata metadata;
+  final int bytes;
+  const DownloadReceipt(this.metadata, this.bytes);
+}
+
 /// A fresh HttpClient per operation, intentionally no default trust roots, cookies,
 /// proxy, redirect, or silent retry. Before sending any HTTP data the callback must
 /// have positively authenticated this exact leaf at this exact origin. A platform
@@ -114,7 +128,11 @@ class PinnedTransport {
     _active.clear();
   }
   PinnedTransport(this.trust, {this.timeout = const Duration(seconds: 10), DateTime Function()? clock})
-      : clock = clock ?? DateTime.now;
+      : clock = clock ?? DateTime.now {
+    if (timeout <= Duration.zero || timeout > const Duration(minutes: 10)) {
+      throw const FormatException('Invalid connection timeout');
+    }
+  }
 
   bool _matches(X509Certificate cert) {
     final now = clock().toUtc();
@@ -122,9 +140,71 @@ class PinnedTransport {
       sha256.convert(cert.der).toString() == trust.fingerprint;
   }
 
-  Future<Object?> _request(String method, String path,
-      {Map<String, dynamic>? body, String? bearer}) async {
+  static const _methods = {'GET', 'POST', 'PUT', 'PATCH', 'DELETE'};
+  static const _maxJson = 1048576;
+  static const _maxUploadChunk = 64 * 1024 * 1024;
+  static const _maxConcurrent = 8;
+
+  Uri _target(String path) {
+    if (path.length > 8192 || !path.startsWith('/api/v1/') ||
+        path.contains(RegExp(r'[\\\x00-\x20\x7f#]'))) {
+      throw const FormatException('Invalid gateway path');
+    }
+    // Check the raw path before URI resolution can normalize dot segments.
+    final rawPath = path.split('?').first;
+    for (final raw in rawPath.substring(1).split('/')) {
+      final part = Uri.decodeComponent(raw);
+      if (part.isEmpty || part == '.' || part == '..' ||
+          part.contains(RegExp(r'[/\\%\x00-\x1f\x7f]'))) {
+        throw const FormatException('Invalid gateway path');
+      }
+    }
+    final uri = trust.origin.resolve(path);
+    if (uri.origin != trust.origin.origin || !uri.path.startsWith('/api/v1/') ||
+        uri.hasFragment) throw const FormatException('Invalid gateway path');
+    return uri;
+  }
+
+  static void _bearer(String? token) {
+    if (token != null && !_hex.hasMatch(token)) {
+      throw const ConnectionFailure(ConnectionState.authorizationRequired);
+    }
+  }
+
+  static void _header(String value) {
+    if (value.isEmpty || value.length > 512 ||
+        value.contains(RegExp(r'[^\x20-\x7e]'))) {
+      throw const FormatException('Invalid request header');
+    }
+  }
+
+  /// Single operation, single explicitly pinned TLS connection. Never follows
+  /// redirects or retries a mutation. The caller supplies stable idempotency
+  /// keys when the endpoint requires them. No arbitrary header or URL injection.
+  Future<T> _exchange<T>(String method, String path, {
+    String? bearer, String? idempotencyKey, String? range, String? ifMatch,
+    int? uploadOffset, int? length, ContentType? contentType,
+    Stream<List<int>>? payload, required Duration deadline,
+    required Future<T> Function(HttpClientResponse, void Function()) consume,
+    String accept = 'application/json',
+  }) async {
+    final uri = _target(path);
+    if (!_methods.contains(method)) throw const FormatException('Invalid gateway method');
+    if (deadline <= Duration.zero || deadline > const Duration(minutes: 10)) {
+      throw const FormatException('Invalid operation deadline');
+    }
+    _bearer(bearer);
+    if (idempotencyKey != null) {
+      if (idempotencyKey.length > 128 || idempotencyKey.contains(' ')) {
+        throw const FormatException('Invalid idempotency key');
+      }
+      _header(idempotencyKey);
+    }
+    if (ifMatch != null) _header(ifMatch);
     if (_closed) throw const ConnectionFailure(ConnectionState.authorizationRequired);
+    if (_active.length >= _maxConcurrent) {
+      throw const ConnectionFailure(ConnectionState.unavailable, 429);
+    }
     final client = HttpClient(context: SecurityContext(withTrustedRoots: false))
       ..connectionTimeout = timeout
       ..findProxy = (_) => 'DIRECT'
@@ -132,49 +212,61 @@ class PinnedTransport {
     _active.add(client);
     var authenticated = false;
     var mismatch = false;
+    var expired = false;
+    void check() {
+      if (_closed) throw const ConnectionFailure(ConnectionState.authorizationRequired);
+      if (expired) throw const ConnectionFailure(ConnectionState.offline);
+    }
     client.badCertificateCallback = (cert, host, port) {
-      authenticated = host.toLowerCase() == trust.origin.host.toLowerCase() &&
+      authenticated = !_closed && !expired &&
+        host.toLowerCase() == trust.origin.host.toLowerCase() &&
         port == trust.origin.port && _matches(cert);
       mismatch = !authenticated;
       return authenticated;
     };
     try {
       return await (() async {
-        final uri = trust.origin.resolve(path);
-        if (uri.origin != trust.origin.origin || !uri.path.startsWith('/api/v1/') ||
-            uri.hasFragment || uri.pathSegments.any((part) => part.contains('/') || part.contains('\\') || part.contains('%') || part == '..' || part == '.')) {
-          throw const FormatException('Invalid gateway path');
-        }
         final request = await client.openUrl(method, uri);
+        check();
         if (!authenticated) {
           request.abort();
           throw const ConnectionFailure(ConnectionState.trustMismatch);
         }
         request.followRedirects = false;
         request.persistentConnection = false;
-        request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        request.headers.set(HttpHeaders.acceptHeader, accept);
         request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-        if (bearer != null) {
-          if (bearer.isEmpty || bearer.length > 8192 || bearer.contains(RegExp(r'[\x00-\x20\x7f]'))) {
-            request.abort();
-            throw const ConnectionFailure(ConnectionState.authorizationRequired);
+        if (bearer != null) request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
+        if (idempotencyKey != null) request.headers.set('Idempotency-Key', idempotencyKey);
+        if (range != null) request.headers.set('Range', range);
+        if (ifMatch != null) request.headers.set('If-Match', ifMatch);
+        if (uploadOffset != null) request.headers.set('Upload-Offset', uploadOffset.toString());
+        if (payload != null) {
+          request.headers.contentType = contentType;
+          request.contentLength = length!;
+          final declared = length!;
+          var sent = 0;
+          // A finite declared length and backpressure; no entire-file buffering.
+          await for (final chunk in payload.timeout(deadline)) {
+            check();
+            if (chunk.length > _maxJson || sent + chunk.length > declared) {
+              request.abort();
+              throw const FormatException('Invalid upload length or chunk size');
+            }
+            sent += chunk.length;
+            request.add(chunk);
+            await request.flush();
           }
-          request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
-        }
-        if (body != null) {
-          final data = utf8.encode(jsonEncode(body));
-          if (data.length > 4096) {
+          check();
+          if (sent != declared) {
             request.abort();
-            throw const FormatException('Pairing request too large');
+            throw const FormatException('Upload shorter than declared length');
           }
-          request.headers.contentType = ContentType.json;
-          request.contentLength = data.length;
-          request.add(data);
-        } else if (method == 'POST') {
+        } else if (method != 'GET') {
           request.contentLength = 0;
         }
         final response = await request.close();
-        if (_closed) throw const ConnectionFailure(ConnectionState.authorizationRequired);
+        check();
         final certificate = response.certificate;
         if (certificate == null || !_matches(certificate)) {
           throw const ConnectionFailure(ConnectionState.trustMismatch);
@@ -183,41 +275,187 @@ class PinnedTransport {
           throw ConnectionFailure(ConnectionState.authorizationRequired, response.statusCode);
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
+          // Includes redirects; do not consume or forward a Location header.
           throw ConnectionFailure(ConnectionState.unavailable, response.statusCode);
         }
-        final max = path.startsWith('/api/v1/pairing/') ? 65536 : 1048576;
-        if (response.contentLength > max) throw const FormatException('Response too large');
-        final bytes = BytesBuilder(copy: false);
-        await for (final chunk in response) {
-          if (bytes.length + chunk.length > max) throw const FormatException('Response too large');
-          bytes.add(chunk);
+        final encoding = response.headers.value(HttpHeaders.contentEncodingHeader);
+        if (encoding != null && encoding.toLowerCase() != 'identity') {
+          throw const FormatException('Unexpected content encoding');
         }
-        if (response.statusCode == 204 && bytes.isEmpty) return null;
-        if (response.headers.contentType?.mimeType != 'application/json') throw const FormatException('Expected JSON');
-        return jsonDecode(utf8.decode(bytes.takeBytes()));
-      })().timeout(timeout, onTimeout: () {
+        final result = await consume(response, check);
+        check();
+        return result;
+      })().timeout(deadline, onTimeout: () {
+        expired = true;
         client.close(force: true);
         throw const ConnectionFailure(ConnectionState.offline);
       });
     } on HandshakeException {
+      check();
       throw const ConnectionFailure(ConnectionState.trustMismatch);
     } on SocketException {
+      check();
+      throw const ConnectionFailure(ConnectionState.offline);
+    } on TimeoutException {
       throw const ConnectionFailure(ConnectionState.offline);
     } on HttpException {
+      check();
       throw ConnectionFailure(mismatch ? ConnectionState.trustMismatch : ConnectionState.unavailable);
     } finally {
+      expired = true;
       _active.remove(client);
       client.close(force: true);
     }
   }
 
-  // Use this actual pinned delegate for shell reads; a separate TLS preflight
-  // does not protect a subsequent default HttpClient.
-  Future<Object?> getJson(String path, String bearer) {
-    if (!path.startsWith('/api/v1/') || path.contains(RegExp(r'[\\\s#]')) || !_hex.hasMatch(bearer)) {
-      throw const FormatException('Invalid gateway request');
+  Future<Object?> _readJson(HttpClientResponse response, void Function() check, int max) async {
+    if (response.contentLength > max) throw const FormatException('Response too large');
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response) {
+      check();
+      if (bytes.length + chunk.length > max) throw const FormatException('Response too large');
+      bytes.add(chunk);
     }
-    return _request('GET', path, bearer: bearer);
+    if (response.statusCode == 204 && bytes.isEmpty) return null;
+    if (response.headers.contentType?.mimeType != 'application/json') {
+      throw const FormatException('Expected JSON');
+    }
+    try {
+      return jsonDecode(utf8.decode(bytes.takeBytes()));
+    } on FormatException {
+      // jsonDecode can include sensitive input in the exception's source.
+      throw const FormatException('Invalid gateway JSON response');
+    }
+  }
+
+  Future<Object?> _request(String method, String path,
+      {Map<String, Object?>? body, String? bearer, String? idempotencyKey}) async {
+    final max = path.startsWith('/api/v1/pairing/') ? 4096 : _maxJson;
+    if (body != null && method == 'GET') throw const FormatException('GET cannot have a JSON body');
+    final data = body == null ? null : utf8.encode(jsonEncode(body));
+    if (data != null && data.length > max) throw const FormatException('JSON request too large');
+    return _exchange(method, path, bearer: bearer, idempotencyKey: idempotencyKey,
+      length: data?.length, contentType: ContentType.json,
+      payload: data == null ? null : Stream.value(data), deadline: timeout,
+      consume: (response, check) => _readJson(response, check,
+        path.startsWith('/api/v1/pairing/') ? 65536 : _maxJson));
+  }
+
+  /// Public shell transport: same-origin JSON, exact pin, bounded body/response,
+  /// query preservation, status-preserving failures, 204 -> null. Authenticated
+  /// requests require an opaque lane 08 access token. The only credential-only
+  /// route exposed here is refresh; pairing uses its separate typed client.
+  Future<Object?> requestJson(String method, String path, {
+    Map<String, Object?>? body, String? bearer, String? idempotencyKey,
+  }) {
+    if (bearer == null) {
+      if (method != 'POST' || path != '/api/v1/auth/refresh' ||
+          body == null || body.length != 1 ||
+          body['refreshToken'] is! String || !_hex.hasMatch(body['refreshToken'] as String)) {
+        throw const ConnectionFailure(ConnectionState.authorizationRequired);
+      }
+    }
+    return _request(method, path, body: body, bearer: bearer, idempotencyKey: idempotencyKey);
+  }
+
+  Future<Object?> getJson(String path, String bearer) =>
+    requestJson('GET', path, bearer: bearer);
+
+  /// Lane 08 rotates the refresh token once and keeps session/device/user IDs.
+  /// Never auto-retry this operation, even on timeout or lost response.
+  Future<EnrolledSession> refresh(EnrolledSession previous) async {
+    if (!previous.refreshExpiresAt.isAfter(clock().toUtc())) {
+      throw const ConnectionFailure(ConnectionState.authorizationRequired, 401);
+    }
+    final result = await requestJson('POST', '/api/v1/auth/refresh',
+      body: {'refreshToken': previous.refreshToken});
+    if (result is! Map<String, dynamic>) throw const FormatException('Invalid session response');
+    final next = EnrolledSession.fromJson(result, now: clock());
+    if (next.userId != previous.userId || next.householdId != previous.householdId ||
+        next.deviceId != previous.deviceId || next.sessionId != previous.sessionId ||
+        next.refreshToken == previous.refreshToken || next.accessToken == previous.accessToken ||
+        next.refreshExpiresAt != previous.refreshExpiresAt) {
+      throw const ConnectionFailure(ConnectionState.authorizationRequired);
+    }
+    return next;
+  }
+
+  /// One bounded octet-stream chunk for lane 04 PATCH or lane 05 PUT.
+  /// Source chunks must be <= 1 MiB; total <= 64 MiB and exact Content-Length.
+  /// Resume only by querying the server's authoritative offset after failure.
+  Future<Object?> uploadChunk(String method, String path, {
+    required String bearer, required int offset, required int length,
+    required Stream<List<int>> source, String? idempotencyKey,
+    Duration deadline = const Duration(minutes: 2),
+  }) {
+    if (!{'PATCH', 'PUT'}.contains(method) || offset < 0 || length <= 0 ||
+        length > _maxUploadChunk) throw const FormatException('Invalid upload chunk');
+    return _exchange(method, path, bearer: bearer, idempotencyKey: idempotencyKey,
+      uploadOffset: offset, length: length, contentType: ContentType.binary,
+      payload: source, deadline: deadline,
+      consume: (response, check) => _readJson(response, check, _maxJson));
+  }
+
+  /// Bounded streamed download into caller-owned staging. No file is committed
+  /// by this transport; caller checks final integrity, version and authorization.
+  /// An explicit range requires a matching 206 Content-Range; a 200 is rejected.
+  Future<DownloadReceipt> download(String path, {
+    required String bearer, required int maxBytes,
+    required FutureOr<void> Function(DownloadMetadata) onHeaders,
+    required FutureOr<void> Function(List<int>) onChunk,
+    int? rangeStart, int? rangeEnd, String? ifMatch,
+    Duration deadline = const Duration(minutes: 2),
+  }) {
+    if (maxBytes <= 0 || maxBytes > (1 << 40) ||
+        (rangeStart == null) != (rangeEnd == null) ||
+        (rangeStart != null && (rangeStart < 0 || rangeEnd! < rangeStart ||
+          rangeEnd! - rangeStart >= maxBytes))) {
+      throw const FormatException('Invalid download bounds');
+    }
+    final range = rangeStart == null ? null : 'bytes=$rangeStart-$rangeEnd';
+    return _exchange('GET', path, bearer: bearer, range: range, ifMatch: ifMatch,
+      deadline: deadline, accept: '*/*', consume: (response, check) async {
+        if (response.statusCode != (range == null ? 200 : 206)) {
+          throw ConnectionFailure(ConnectionState.unavailable, response.statusCode);
+        }
+        int? expected = response.contentLength < 0 ? null : response.contentLength;
+        final contentRange = response.headers.value('Content-Range');
+        if (range != null) {
+          final match = RegExp(r'^bytes ([0-9]+)-([0-9]+)/([0-9]+)$').firstMatch(contentRange ?? '');
+          final start = int.tryParse(match?.group(1) ?? '');
+          final end = int.tryParse(match?.group(2) ?? '');
+          final total = int.tryParse(match?.group(3) ?? '');
+          if (start == null || end == null || total == null || start != rangeStart ||
+              end < start || end >= total || end > rangeEnd! ||
+              (end != rangeEnd && end != total - 1)) {
+            throw const FormatException('Unexpected Content-Range');
+          }
+          final count = end - start + 1;
+          if (expected != null && expected != count) throw const FormatException('Range length mismatch');
+          expected = count;
+        } else if (contentRange != null) {
+          throw const FormatException('Unexpected partial content');
+        }
+        if (expected != null && expected > maxBytes) throw const FormatException('Download too large');
+        final metadata = DownloadMetadata(response.statusCode, expected,
+          response.headers.contentType?.mimeType ?? 'application/octet-stream',
+          response.headers.value('ETag'), contentRange);
+        await onHeaders(metadata);
+        check();
+        var count = 0;
+        await for (final chunk in response) {
+          check();
+          if (count + chunk.length > maxBytes ||
+              (expected != null && count + chunk.length > expected)) {
+            throw const FormatException('Download length exceeded');
+          }
+          await onChunk(chunk);
+          check();
+          count += chunk.length;
+        }
+        if (expected != null && count != expected) throw const FormatException('Incomplete download');
+        return DownloadReceipt(metadata, count);
+      });
   }
 
   // Non-mutating authenticated check. Re-resolves DNS each time, verifies server UUID.
