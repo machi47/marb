@@ -1,9 +1,9 @@
 # Lane 09 — Networking and onboarding
 
-Status: NOT_STARTED (seed only; no code or validation).
+Status: IN_PROGRESS / IMPLEMENTED_UNVERIFIED. Branch lane/09-networking; target integration/v0.1. Baseline bab2e8a679e5b41adda58900e9521a31b8d61d56. Core first published contracts on lane/01-core; other peer branches initially seed only. Contract coordination: #3.
 
-Branch: lane/09-networking
+Implemented standalone net10.0 pairing state machine and gateway identity, with optional separately composed ASP.NET Core adapter using lane 01 IMarbModule and ICurrentPrincipal. No identity credentials minted by lane 09; no default IPairingIdentity. TLS required, QR one-time, separate claim secret, five-minute expiration, comparison-code approval, lock-protected one-shot issuance, bounded state/body, scoped create idempotency. Missing identity or ingress configuration fails closed. Leaf SHA-256 pin must match actual served certificate; rotation requires explicit re-pair. State ephemeral by design; restart invalidates pending invitations; no multi-replica support. Issue #3 requests approval of deliberate one-shot semantics and identity adapter. No first-account or cross-user invitation authority here.
 
-Assignment: engineering/prompts/09-networking.md
+Verification: local environment has node/tsc/go/openssl but no dotnet, dart, flutter; git ls-remote DNS failed. No runtime or build claim. Gateway project compiles only once core is assembled; explicit tests and native client next. Tailscale official v1.106.4 tag resolves to 495fc46e0376ace00c2c941cafd9d43a7be01e73; reviewed status.go and ipnstate.go; BSD-3-Clause upstream source. No binaries distributed.
 
-Replace this with the current implementation evidence and next steps per engineering/PROTOCOL.md.
+Next: host CLI diagnostics and ingress certificate configuration, native pinned TLS client and per-server isolation, same-origin web connection state, executable tests, PR. Dependencies: 08 current-principal/inviter/session/revoke authority; 02/03 actual certificate and secure persistent server ID; 01 explicit registration; 11 client shell; 12 CI and actual device/CGNAT qualification.
