@@ -27,7 +27,7 @@ public sealed record MediaItem(string Id, string Name, string Type, string? Over
 public sealed record MediaTrack(int Index, string Type, string? Codec, string? Language,
     string? Name, bool IsDefault, string? SubtitleUrl);
 public sealed record PlaybackRequest(int MaxBitrate = 12_000_000, long StartTicks = 0,
-    int? AudioIndex = null, int? SubtitleIndex = null, bool Hls = true);
+    int? AudioIndex = null, int? SubtitleIndex = null, bool Hls = true, bool PreferHls = false);
 public sealed record PlaybackPlan(string Mode, string Url, string ProgressUrl, string? ContentType,
     IReadOnlyList<MediaTrack> Tracks, long StartTicks, long? DurationTicks);
 public sealed record ProgressRequest(long PositionTicks);

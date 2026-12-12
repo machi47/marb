@@ -145,7 +145,7 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
             throw Invalid("invalid_position", "Position is outside the media duration.");
         var audio = metadata.Type == "Audio";
         var allowHls = request.Hls && !audio && options.CurrentValue.EnableHlsTranscoding;
-        var preferDirect = request.AudioIndex is null;
+        var preferDirect = request.AudioIndex is null && !request.PreferHls;
         var profile = new
         {
             Name = "Marb conservative H264/AAC",
