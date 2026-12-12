@@ -1,0 +1,5 @@
+# Web connection feature
+
+Feature.svelte accepts lane 11 FeatureContext (same-origin JsonReader, serverId, signal); no cross-origin requests or browser token persistence. Browser uses normal CA validation; JSON fingerprint is informational. Connection monitor checks authenticated server UUID, backoff and session fencing; offline/online browser events trigger fresh check. PairingAdmin is a typed mutation seam, requiring a shell-provided same-origin bearer writer with abort and no-store; no automatic approval, no permanent auth key, no external QR service. QR payload is returned as plain JSON for a local QR encoder or private paste. Actual QR rendering, scanner permissions, mutation transport, shell mounting and browser full-stack tests require lane 11/12. Browser must never treat JSON fingerprint as observed TLS cert.
+
+Tests: from tests/networking/web, run tsc --strict --target ES2022 --module commonjs --lib ES2022,DOM --outDir out ../../../apps/web/src/lib/features/connection/connection.ts then node --test connection.test.cjs. Local source/tests were executed with Node 22.16.0; exact blob SHA verification follows in handoff.
