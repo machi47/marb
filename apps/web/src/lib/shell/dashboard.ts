@@ -12,6 +12,7 @@ const message = (e: unknown) => e instanceof GatewayError ? e.message : 'The gat
 export class Dashboard {
   private api: GatewayClient | null = null;
   private sessionSignal = new AbortController();
+  private featureContext: FeatureContext | null = null;
   private epoch=0;
   private state=empty('PrivateUser',true);
   constructor(private readonly emit: (state:DashboardState)=>void, private readonly createClient=()=>new GatewayClient(),private readonly onAuthLost:()=>void=()=>{}) {}
@@ -19,7 +20,7 @@ export class Dashboard {
   lock(error?: string): void {
     this.epoch++;
     this.sessionSignal.abort();
-    this.api?.close(); this.api=null;
+    this.api?.close(); this.api=null; this.featureContext=null;
     this.state=empty(this.state.scope,true);
     if(error) this.state.server={kind:'error',message:error};
     this.emit(this.state);
@@ -30,8 +31,7 @@ export class Dashboard {
     return false;
   }
   get context(): FeatureContext | null {
-    if (!this.api || this.state.server.kind!=='ready' || !this.state.user) return null;
-    return {api:this.api,serverId:this.state.server.data.id,userId:this.state.user.userId,signal:this.sessionSignal.signal};
+    return this.featureContext;
   }
   async refresh(scope:StorageScope=this.state.scope): Promise<void> {
     this.lock();
@@ -47,6 +47,7 @@ export class Dashboard {
       if(user.disabled)throw new GatewayError(401,'Account disabled.');
       const server=decodeServer(await client.get('/api/v1/server',this.sessionSignal.signal));
       if(epoch!==this.epoch)return;
+      this.featureContext={api:client,serverId:server.id,userId:user.userId,signal:this.sessionSignal.signal};
       this.set({server:{kind:'ready',data:server},user,users:{kind:user.role==='admin'?'loading':'idle'}});
     } catch(e) {
       if(!this.handle401(e,epoch)) { this.lock(message(e)); }

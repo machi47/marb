@@ -19,7 +19,7 @@ function time(value:unknown):number {
 function decodeTokens(raw:unknown,now:number):Tokens {
   const v=record(raw);
   const result={userId:uuid(v.userId),householdId:uuid(v.householdId),deviceId:uuid(v.deviceId),sessionId:uuid(v.sessionId),accessToken:token(v.accessToken),refreshToken:token(v.refreshToken),accessExpiresAt:time(v.accessExpiresAt),refreshExpiresAt:time(v.refreshExpiresAt)};
-  if(result.accessExpiresAt<=now||result.refreshExpiresAt<=result.accessExpiresAt||result.accessToken===result.refreshToken)throw new Error('Invalid session lifetime');
+  if(result.accessExpiresAt<=now||result.refreshExpiresAt<result.accessExpiresAt||result.accessToken===result.refreshToken)throw new Error('Invalid session lifetime');
   return result;
 }
 export function decodeUser(raw:unknown):UserInfo {
@@ -44,6 +44,7 @@ export class BrowserSession {
   private rotation:Promise<void>|null=null;
   constructor(private readonly fetcher:typeof fetch=fetch,private readonly now:()=>number=Date.now){}
   get signedIn(){return this.tokens!==null;}
+  get accessExpiresAt(){return this.tokens?.accessExpiresAt??null;}
   clear():void {this.epoch++;this.active?.close();this.active=null;this.tokens=null;this.rotation=null;}
   private same(a:Tokens,b:Tokens):boolean {return a.userId===b.userId&&a.householdId===b.householdId&&a.deviceId===b.deviceId&&a.sessionId===b.sessionId;}
   client():GatewayClient {

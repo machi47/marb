@@ -34,10 +34,14 @@ export function capabilityState(caps: readonly Capability[], id: string): Capabi
 }
 export function decodeJobs(value: unknown): Page<Job> {
   const page = record(value);
-  if (!Array.isArray(page.items)) throw new Error('Invalid job page');
+  if (!Array.isArray(page.items) || page.items.length > 100) throw new Error('Invalid job page');
+  const ids = new Set<string>();
   return { nextCursor: optional(page.nextCursor), items: page.items.map(raw => {
     const v = record(raw), state = required(v.state).toLowerCase(), attempt = v.attempt, progress = v.progress;
     if (!['queued','running','succeeded','failed','cancelled'].includes(state) || typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt < 0 || (progress != null && (typeof progress !== 'number' || !Number.isFinite(progress)))) throw new Error('Invalid job');
-    return {id: required(v.id), type: required(v.type), state: state as Job['state'], attempt, progress: progress == null ? null : progress as number, updatedAt: required(v.updatedAt), safeErrorCode: optional(v.safeErrorCode)};
+    const id=required(v.id);
+    if(ids.has(id)) throw new Error('Duplicate job ID');
+    ids.add(id);
+    return {id, type: required(v.type), state: state as Job['state'], attempt, progress: progress == null ? null : progress as number, updatedAt: required(v.updatedAt), safeErrorCode: optional(v.safeErrorCode)};
   }) };
 }

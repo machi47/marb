@@ -34,6 +34,7 @@ export class GatewayClient implements JsonReader {
     const timer = setTimeout(() => timeout.abort(), 15000);
     const combined = AbortSignal.any([this.controller.signal, timeout.signal, ...(signal ? [signal] : [])]);
     try {
+      if(combined.aborted) throw new GatewayError(0,'Request cancelled.');
       const encoded=body===undefined?undefined:JSON.stringify(body);
       if(encoded!==undefined && new TextEncoder().encode(encoded).byteLength>16384) throw new GatewayError(0,'Request exceeds the client limit.');
       const response = await this.fetcher(gatewayPath(path), {method, credentials:'omit', redirect:'error', cache:'no-store', signal:combined, body:encoded,

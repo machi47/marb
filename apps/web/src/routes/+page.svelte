@@ -47,13 +47,17 @@
     if(saved==='light'||saved==='dark'||saved==='system')theme=saved;
     updateRoute();updateOffline();
     const hide=()=>lock();
+    const checkExpiry=()=>{const expiry=session.accessExpiresAt;if(signedIn&&expiry!==null&&expiry<=Date.now()){lock();authMessage='Session expired. Sign in again.';}};
+    const expiryTimer=setInterval(checkExpiry,5000);
+    document.addEventListener('visibilitychange',checkExpiry);
+    window.addEventListener('focus',checkExpiry);
     const online=()=>{offline=false;};
     window.addEventListener('hashchange',updateRoute);
     window.addEventListener('offline',updateOffline);
     window.addEventListener('online',online);
     window.addEventListener('pagehide',hide);
     // No persisted credentials or automatic ambient-cookie sign-in.
-    return ()=>{lock();window.removeEventListener('hashchange',updateRoute);window.removeEventListener('offline',updateOffline);window.removeEventListener('online',online);window.removeEventListener('pagehide',hide);};
+    return ()=>{clearInterval(expiryTimer);document.removeEventListener('visibilitychange',checkExpiry);window.removeEventListener('focus',checkExpiry);lock();window.removeEventListener('hashchange',updateRoute);window.removeEventListener('offline',updateOffline);window.removeEventListener('online',online);window.removeEventListener('pagehide',hide);};
   });
 </script>
 <svelte:head><title>{heading} · Marb</title><meta name="description" content="Your household cloud." /></svelte:head>
