@@ -15,8 +15,8 @@ import sys
 import tempfile
 from contextlib import contextmanager
 
-KEYS = frozenset(('PHOTO', 'ML', 'PHOTO_DB', 'CACHE', 'PG', 'FILES', 'MEDIA'))
-SECRET_KEYS = ('CORE_ADMIN', 'CORE_PASSWORD', 'PHOTO_PASSWORD', 'PHOTO_CACHE_PASSWORD',
+KEYS = frozenset(('PHOTO', 'ML', 'PHOTO_DB', 'CACHE', 'PG', 'CORE_PG', 'FILES', 'MEDIA'))
+SECRET_KEYS = ('CORE_ADMIN', 'CORE_PASSWORD', 'CORE_MIGRATOR_PASSWORD', 'PHOTO_PASSWORD', 'PHOTO_CACHE_PASSWORD',
                'FILES_ADMIN', 'FILES_PASSWORD', 'FILES_ADMIN_PASSWORD', 'FILES_CACHE_PASSWORD')
 ACCOUNTS = {'PHOTO': 'marb-photo', 'ML': 'marb-ml', 'MEDIA': 'marb-media'}
 DIRS = {'core/postgres': None, 'photos/postgres': None, 'photos/cache': None,
@@ -258,7 +258,7 @@ class Host:
         self.state_file = state / 'state.json'
         self.secret_file = state / 'secrets.json'
         self.config = read_private(self.state_file) if self.state_file.exists() else None
-        for name in ('images.json', 'compose.json', 'init-role.sh'):
+        for name in ('images.json', 'compose.json', 'init-role.sh', 'init-core-role.sh'):
             st = (assets / name).lstat()
             require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022, 'Unsafe deployment asset')
         self.catalog = json.loads((assets / 'images.json').read_text())
@@ -373,6 +373,17 @@ class Host:
     def health(self):
         return health_report(ps_rows(self.compose('ps', '--all', '--format', 'json', capture=True)), self.services)
 
+    def files_cron(self):
+        """Fixed, bounded Nextcloud maintenance; no arbitrary command entry point."""
+        status = self.health()['services'].get('nextcloud', {})
+        require(status.get('state') == 'running' and status.get('health') == 'healthy',
+                'Nextcloud is not ready for maintenance')
+        prefix = ('exec', '-T', '--user', 'www-data', 'nextcloud', 'timeout', '-k', '10s')
+        self.compose(*prefix, '20s', 'php', '/var/www/html/occ', 'background:cron',
+                     timeout=40, label='Nextcloud background mode')
+        self.compose(*prefix, '240s', 'php', '-f', '/var/www/html/cron.php',
+                     timeout=260, label='Nextcloud scheduled jobs')
+
     def stop(self):
         if not self.config['images']:
             self.stopped()
@@ -452,7 +463,7 @@ def main(argv=None):
     init.add_argument('--data-root', required=True)
     init.add_argument('--gpu-render', default='')
     init.add_argument('--photo-db-storage', choices=['SSD','HDD'], default='SSD')
-    for cmd in ('fetch', 'start', 'stop', 'health', 'remove', 'rollback', 'accept-upgrade'):
+    for cmd in ('fetch', 'start', 'stop', 'health', 'remove', 'rollback', 'accept-upgrade', 'files-cron'):
         sub.add_parser(cmd)
     upgrade = sub.add_parser('upgrade')
     upgrade.add_argument('--target-root', required=True)
@@ -476,7 +487,7 @@ def main(argv=None):
                 if args.action == 'upgrade':
                     host.upgrade(args.target_root, args.catalog)
                 else:
-                    getattr(host, 'accept' if args.action == 'accept-upgrade' else args.action)()
+                    getattr(host, {'accept-upgrade': 'accept', 'files-cron': 'files_cron'}.get(args.action, args.action))()
         return 0
     except (HostError, OSError, KeyError, ValueError, TypeError) as exc:
         print('Marb host: ' + (str(exc) if isinstance(exc, HostError) else type(exc).__name__), file=sys.stderr)

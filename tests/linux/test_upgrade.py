@@ -28,6 +28,7 @@ class UpgradeFilesystemTests(unittest.TestCase):
         self.catalog_path.write_bytes(self.raw)
         (self.assets/'compose.json').write_text('{"services": {"core-db": {}}}')
         (self.assets/'init-role.sh').touch()
+        (self.assets/'init-core-role.sh').touch()
         self.identities = {'PHOTO':[65521,65521], 'ML':[65522,65522], 'MEDIA':[65523,65523]}
         self.user_patch = patch.object(h, 'users', return_value=self.identities)
         self.user_patch.start()

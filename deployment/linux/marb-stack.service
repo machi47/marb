@@ -2,7 +2,7 @@
 Description=Marb private engine services
 Requires=docker.service
 After=docker.service network-online.target local-fs.target
-Wants=network-online.target marb-health.timer
+Wants=network-online.target marb-health.timer marb-files-cron.timer
 PartOf=docker.service
 StartLimitIntervalSec=1800
 StartLimitBurst=3

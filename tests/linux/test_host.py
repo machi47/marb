@@ -82,6 +82,20 @@ class PureTests(unittest.TestCase):
         with self.assertRaises(h.HostError):
             h.validate_lock(old)
 
+    def test_files_cron_fails_closed_and_runs_as_provider_user(self):
+        host = object.__new__(h.Host)
+        with patch.object(host, 'health', return_value={'services': {}}), patch.object(host, 'compose') as cmd:
+            with self.assertRaises(h.HostError):
+                host.files_cron()
+            cmd.assert_not_called()
+        with patch.object(host, 'health', return_value={'services': {'nextcloud': {'state':'running','health':'healthy'}}}), patch.object(host, 'compose') as cmd:
+            host.files_cron()
+            self.assertEqual(cmd.call_count, 2)
+            for call in cmd.call_args_list:
+                self.assertEqual(call.args[:7], ('exec','-T','--user','www-data','nextcloud','timeout','-k'))
+            self.assertIn('background:cron', cmd.call_args_list[0].args)
+            self.assertIn('/var/www/html/cron.php', cmd.call_args_list[1].args)
+
     def test_health_json_array_lines_and_missing(self):
         row = {'Service':'core-db','State':'running','Health':'healthy'}
         for raw in (json.dumps([row]), json.dumps(row)+'\n'):

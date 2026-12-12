@@ -7,7 +7,7 @@ flock -n 9 || { echo 'Installer active.' >&2; exit 1; }
 # Stop only the unit installed by Marb; refuse unrelated replacements.
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 if [[ -d /run/systemd/system ]]; then
-  for unit in marb-stack.service marb-health.service marb-health.timer; do
+  for unit in marb-stack.service marb-health.service marb-health.timer marb-files-cron.service marb-files-cron.timer; do
     p=/etc/systemd/system/$unit
     if [[ -e $p || -L $p ]]; then
       [[ -f $p && ! -L $p ]] && cmp -s -- "$repo/deployment/linux/$unit" "$p" || { echo "Unrecognized unit $unit; aborting." >&2; exit 1; }

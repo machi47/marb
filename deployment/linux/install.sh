@@ -63,8 +63,8 @@ for account in marb-photo marb-ml marb-media; do
   fi
 done
 package=/opt/marb-host
-files=(host.py services/compose.json services/images.json services/init-role.sh)
-sources=(src/host/Marb.Host.Linux/host.py deployment/services/compose.json deployment/services/images.json deployment/services/init-role.sh)
+files=(host.py services/compose.json services/images.json services/init-role.sh services/init-core-role.sh)
+sources=(src/host/Marb.Host.Linux/host.py deployment/services/compose.json deployment/services/images.json deployment/services/init-role.sh deployment/services/init-core-role.sh)
 if [[ -e $package || -L $package ]]; then
   [[ -d $package && ! -L $package && -d $package/services && ! -L $package/services ]] || fail 'Unsafe installed package directory.'
   for i in "${!files[@]}"; do
@@ -76,7 +76,7 @@ else
   install -d -m 0755 "$stage/services"
   for i in "${!files[@]}"; do
     mode=0644; [[ ${files[i]} != host.py ]] || mode=0755
-    [[ ${files[i]} != services/init-role.sh ]] || mode=0755
+    [[ ${files[i]} != services/init-role.sh && ${files[i]} != services/init-core-role.sh ]] || mode=0755
     install -m "$mode" -- "$repo/${sources[i]}" "$stage/${files[i]}"
   done
   chmod 0755 "$stage"
@@ -86,7 +86,7 @@ fi
 host=(python3 /opt/marb-host/host.py)
 "${host[@]}" init --data-root "$data" --gpu-render "$gpu" --photo-db-storage "$storage"
 "${host[@]}" fetch
-for unit in marb-stack.service marb-health.service marb-health.timer; do
+for unit in marb-stack.service marb-health.service marb-health.timer marb-files-cron.service marb-files-cron.timer; do
   destination=/etc/systemd/system/$unit
   if [[ -e $destination || -L $destination ]]; then
     [[ -f $destination && ! -L $destination ]] && cmp -s -- "$repo/deployment/linux/$unit" "$destination" || fail "Existing unit $unit differs; no overwrite attempted."

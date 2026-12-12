@@ -76,9 +76,11 @@ def ready(timeout=780):
     raise RuntimeError('Readiness deadline exceeded')
 
 
-def query(c, sql):
+def query(c, sql, migrator=False):
     item = containers(c)['core-db']['Id']
     cmd = 'export PGPASSWORD="$MARB_DB_PASSWORD"; exec psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$MARB_DB_ROLE" -d "$POSTGRES_DB" -Atq'
+    if migrator:
+        cmd = cmd.replace('MARB_DB_PASSWORD', 'MARB_DB_MIGRATOR_PASSWORD').replace('MARB_DB_ROLE', 'MARB_DB_MIGRATOR_ROLE')
     return run([*DOCKER,'exec','-i',item,'sh','-ec',cmd], input=sql)
 
 
@@ -120,7 +122,10 @@ def install(prerequisites):
     (DATA/'qualification.fixture').write_text(c['id'])
     c=config()
     require(query(c,"SELECT (NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole)::text FROM pg_roles WHERE rolname=current_user;") == 'true','Database role is overprivileged')
-    query(c,"CREATE TABLE marb_lane03_qualification(id int primary key, payload text not null); INSERT INTO marb_lane03_qualification VALUES(1,'synthetic');")
+    require(query(c,"SELECT has_schema_privilege(current_user,'public','CREATE')::text;") == 'false','Runtime role has DDL privileges')
+    query(c,"CREATE TABLE marb_lane03_qualification(id int primary key, payload text not null);", migrator=True)
+    query(c,"INSERT INTO marb_lane03_qualification VALUES(1,'synthetic');")
+    run([*HOST,'files-cron'],timeout=360)
     (DATA/'photos/library/marb-qualification.txt').write_bytes(b'synthetic-original\n')
     secret_hash=hashlib.sha256((STATE/'secrets.json').read_bytes()).digest()
     run(args,timeout=18000)

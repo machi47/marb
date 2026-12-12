@@ -1,7 +1,7 @@
 {
   "services": {
     "core-db": {
-      "image": "${MARB_IMAGE_PG:?Marb host configuration required}",
+      "image": "${MARB_IMAGE_CORE_PG:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
       "restart": "on-failure:5",
@@ -36,13 +36,15 @@
         "POSTGRES_DB": "marb",
         "POSTGRES_INITDB_ARGS": "--data-checksums",
         "MARB_DB_ROLE": "marb",
-        "MARB_DB_PASSWORD": "${MARB_CORE_PASSWORD:?Marb host configuration required}"
+        "MARB_DB_PASSWORD": "${MARB_CORE_PASSWORD:?Marb host configuration required}",
+        "MARB_DB_MIGRATOR_ROLE": "marb_migrator",
+        "MARB_DB_MIGRATOR_PASSWORD": "${MARB_CORE_MIGRATOR_PASSWORD:?Marb host configuration required}"
       },
       "volumes": [
         {
           "type": "bind",
           "source": "${MARB_DATA:?Marb host configuration required}/core/postgres",
-          "target": "/var/lib/postgresql/data",
+          "target": "/var/lib/postgresql",
           "read_only": false,
           "bind": {
             "create_host_path": false
@@ -50,8 +52,8 @@
         },
         {
           "type": "bind",
-          "source": "${MARB_ASSETS:?Marb host configuration required}/init-role.sh",
-          "target": "/docker-entrypoint-initdb.d/10-marb-role.sh",
+          "source": "${MARB_ASSETS:?Marb host configuration required}/init-core-role.sh",
+          "target": "/docker-entrypoint-initdb.d/10-marb-core-role.sh",
           "read_only": true,
           "bind": {
             "create_host_path": false

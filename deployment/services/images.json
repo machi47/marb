@@ -54,6 +54,13 @@
       "license": "GPL-2.0 (see upstream LICENSE); FFmpeg/component terms separate",
       "migration": "12.x database migrations are not reversible without restoring config/data.",
       "source_commit": "83d0d0e7f76e23e2e085c8ff67d28b372d35967d"
+    },
+    "CORE_PG": {
+      "tag": "docker.io/library/postgres:18.7-alpine",
+      "digest": "sha256:21972f924ebcc8ab732377382b38f1c8e192ec060c4a6e52fe6f593ee9b52272",
+      "source": "https://hub.docker.com/layers/library/postgres/18.7-alpine/images/sha256-21972f924ebcc8ab732377382b38f1c8e192ec060c4a6e52fe6f593ee9b52272",
+      "license": "PostgreSQL License; image components separate",
+      "migration": "PG18 versioned PGDATA /var/lib/postgresql/18/docker; mount parent /var/lib/postgresql. Never mount PG16 data here; dedicated pg_upgrade or logical migration required."
     }
   }
 }
