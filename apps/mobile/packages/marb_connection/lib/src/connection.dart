@@ -243,8 +243,8 @@ class PinnedTransport {
         if (uploadOffset != null) request.headers.set('Upload-Offset', uploadOffset.toString());
         if (payload != null) {
           request.headers.contentType = contentType;
-          request.contentLength = length!;
           final declared = length!;
+          request.contentLength = declared;
           var sent = 0;
           // A finite declared length and backpressure; no entire-file buffering.
           await for (final chunk in payload.timeout(deadline)) {
@@ -408,8 +408,8 @@ class PinnedTransport {
   }) {
     if (maxBytes <= 0 || maxBytes > (1 << 40) ||
         (rangeStart == null) != (rangeEnd == null) ||
-        (rangeStart != null && (rangeStart < 0 || rangeEnd! < rangeStart ||
-          rangeEnd! - rangeStart >= maxBytes))) {
+        (rangeStart != null && rangeEnd != null && (rangeStart < 0 || rangeEnd < rangeStart ||
+          rangeEnd - rangeStart >= maxBytes))) {
       throw const FormatException('Invalid download bounds');
     }
     final range = rangeStart == null ? null : 'bytes=$rangeStart-$rangeEnd';
