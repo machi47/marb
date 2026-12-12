@@ -1,0 +1,209 @@
+{
+  "scope": "CLI synthetic fixture qualification only",
+  "source_git_blob": "f43d2b17d14bcce47eadbaa3bba7fd6cb81ca6e1",
+  "source_sha256": "1089e1f694ab5054c9b0641150e8441985e20a92d177d4e57719151fceacbc8c",
+  "native_profile_commit": "2d3327624a7d4d293c688924e0c9722c62fc3d74",
+  "tools": {
+    "ffmpeg": {
+      "sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+      "version": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers"
+    },
+    "ffprobe": {
+      "sha256": "cefc5f81c0b18429cdbf8fa5a89e1e9c759235e10f93f9b329ff1b2fdff26f46",
+      "version": "ffprobe version 7.1.5-0+deb13u1 Copyright (c) 2007-2026 the FFmpeg developers"
+    }
+  },
+  "cases": [
+    {
+      "name": "odd_ppm_pixel_lossless",
+      "status": "profile_checks_passed",
+      "input_bytes": 36209,
+      "output_bytes": 236,
+      "peak_rss_kib": 32768,
+      "wall_seconds": 0.0765,
+      "pixel_sha256": "a32c22fbec97c83629a2c6083d90f6c9c16cf776125d8018782b763703502cae",
+      "exact_pixels": true
+    },
+    {
+      "name": "cfr_video",
+      "status": "profile_checks_passed",
+      "input_bytes": 243834,
+      "output_bytes": 120667,
+      "frames_in": 90,
+      "frames_out": 90,
+      "max_pts_delta_seconds": 0,
+      "metadata_match": true,
+      "copied_packets_match": true,
+      "stream_duration_match": true,
+      "color_match": true,
+      "stream_checks": true,
+      "decode_ok": true,
+      "peak_rss_kib": 61984,
+      "wall_seconds": 0.2654,
+      "ssim_mean": 0.994207
+    },
+    {
+      "name": "vfr_video",
+      "status": "profile_checks_passed",
+      "input_bytes": 209907,
+      "output_bytes": 107452,
+      "frames_in": 72,
+      "frames_out": 72,
+      "max_pts_delta_seconds": 0,
+      "metadata_match": true,
+      "copied_packets_match": true,
+      "stream_duration_match": true,
+      "color_match": true,
+      "stream_checks": true,
+      "decode_ok": true,
+      "peak_rss_kib": 61868,
+      "wall_seconds": 0.2096,
+      "ssim_mean": 0.994872
+    },
+    {
+      "name": "aac_copy",
+      "status": "rejected_by_profile_checks",
+      "input_bytes": 272944,
+      "output_bytes": 148758,
+      "frames_in": 90,
+      "frames_out": 90,
+      "max_pts_delta_seconds": 0,
+      "metadata_match": true,
+      "copied_packets_match": false,
+      "stream_duration_match": false,
+      "color_match": true,
+      "stream_checks": true,
+      "decode_ok": true,
+      "peak_rss_kib": 62772,
+      "wall_seconds": 0.2613
+    },
+    {
+      "name": "subtitle_copy",
+      "status": "rejected_by_profile_checks",
+      "input_bytes": 244406,
+      "output_bytes": 121354,
+      "frames_in": 90,
+      "frames_out": 90,
+      "max_pts_delta_seconds": 0,
+      "metadata_match": true,
+      "copied_packets_match": false,
+      "stream_duration_match": false,
+      "color_match": true,
+      "stream_checks": true,
+      "decode_ok": true,
+      "peak_rss_kib": 62552,
+      "wall_seconds": 0.2126
+    },
+    {
+      "name": "aac_seekable_copy",
+      "status": "profile_checks_passed",
+      "input_bytes": 272944,
+      "output_bytes": 149642,
+      "frames_in": 90,
+      "frames_out": 90,
+      "max_pts_delta_seconds": 0,
+      "metadata_match": true,
+      "copied_packets_match": true,
+      "stream_duration_match": true,
+      "color_match": true,
+      "stream_checks": true,
+      "decode_ok": true,
+      "peak_rss_kib": 62900,
+      "wall_seconds": 0.2267,
+      "ssim_mean": 0.994207
+    },
+    {
+      "name": "subtitle_seekable_copy",
+      "status": "profile_checks_passed",
+      "input_bytes": 244406,
+      "output_bytes": 121124,
+      "frames_in": 90,
+      "frames_out": 90,
+      "max_pts_delta_seconds": 0,
+      "metadata_match": true,
+      "copied_packets_match": true,
+      "stream_duration_match": true,
+      "color_match": true,
+      "stream_checks": true,
+      "decode_ok": true,
+      "peak_rss_kib": 62136,
+      "wall_seconds": 0.2011,
+      "ssim_mean": 0.994207
+    },
+    {
+      "name": "odd_video_downscale",
+      "status": "profile_checks_passed",
+      "input_bytes": 205111,
+      "output_bytes": 27471,
+      "frames_in": 90,
+      "frames_out": 90,
+      "max_pts_delta_seconds": 0,
+      "metadata_match": true,
+      "copied_packets_match": true,
+      "stream_duration_match": true,
+      "color_match": true,
+      "stream_checks": true,
+      "decode_ok": true,
+      "peak_rss_kib": 58624,
+      "wall_seconds": 0.1705
+    },
+    {
+      "name": "hard_file_limit",
+      "status": "limit_enforced",
+      "partial_bytes": 1024,
+      "exit_code": -25
+    },
+    {
+      "name": "odd_video",
+      "status": "rejected_by_profile_predicate",
+      "width": 321,
+      "height": 241,
+      "input_bytes": 205111
+    },
+    {
+      "name": "hdr_video",
+      "status": "rejected_by_profile_predicate",
+      "pix_fmt": "yuv420p10le",
+      "color_transfer": null,
+      "input_bytes": 248653
+    },
+    {
+      "name": "corrupted_mp4",
+      "status": "probe_rejected",
+      "input_bytes": 24
+    },
+    {
+      "name": "libx264",
+      "backend": "software",
+      "listed": true,
+      "status": "smoke_passed",
+      "output_bytes": 833
+    },
+    {
+      "name": "h264_nvenc",
+      "backend": "nvidia",
+      "listed": true,
+      "status": "smoke_failed",
+      "output_bytes": 0
+    },
+    {
+      "name": "h264_qsv",
+      "backend": "intel",
+      "listed": true,
+      "status": "smoke_failed",
+      "output_bytes": 0
+    },
+    {
+      "name": "h264_amf",
+      "backend": "amd",
+      "listed": false,
+      "status": "not_configured"
+    },
+    {
+      "name": "h264_vaapi",
+      "backend": "vaapi",
+      "listed": true,
+      "status": "not_configured"
+    }
+  ]
+}
