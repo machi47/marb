@@ -3,6 +3,8 @@ using Marb.Contracts;
 using Marb.Core;
 using Marb.Persistence;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.OpenApi;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 
@@ -45,10 +47,37 @@ public partial class Program
         builder.Services.AddSingleton(MigrationRunner.IdempotencyMigration());
         builder.Services.AddHostedService<JobDispatcher>();
         builder.Services.AddScoped<CapabilityService>();
-        builder.Services.AddOpenApi("v1");
+        builder.Services.AddOpenApi("v1",options=>
+        {
+            options.AddDocumentTransformer((document,context,ct)=>
+            {
+                document.Components ??= new OpenApiComponents();
+                document.Components.SecuritySchemes ??= new Dictionary<string,IOpenApiSecurityScheme>();
+                document.Components.SecuritySchemes["MarbBearer"]=new OpenApiSecurityScheme
+                {
+                    Type=SecuritySchemeType.Http,Scheme="bearer",BearerFormat="opaque",
+                    Description="Marb session access token issued by the identity module."
+                };
+                return Task.CompletedTask;
+            });
+            options.AddOperationTransformer((operation,context,ct)=>
+            {
+                var metadata=context.Description.ActionDescriptor.EndpointMetadata;
+                if(metadata.OfType<MarbApiRouteMetadata>().Any() && !metadata.OfType<IAllowAnonymous>().Any())
+                {
+                    operation.Security ??= [];
+                    operation.Security.Add(new OpenApiSecurityRequirement
+                    {
+                        [new OpenApiSecuritySchemeReference("MarbBearer",context.Document)]=[]
+                    });
+                }
+                return Task.CompletedTask;
+            });
+        });
         builder.Services.AddHttpContextAccessor();
 
-        var registered = modules ?? Array.Empty<IMarbModule>();
+        var registered = modules ?? BuiltInModules.Create();
+        if(modules is null) BuiltInModules.RegisterMigrations(builder.Services);
         builder.Services.RegisterMarbModules(builder.Configuration, registered);
 
         var app = builder.Build();
@@ -67,6 +96,12 @@ public partial class Program
         app.UseRouting();
         app.Use(async (ctx,next)=>
         {
+            if(ctx.GetEndpoint()?.Metadata.GetMetadata<MarbApiRouteMetadata>() is not null)
+            {
+                if(!ctx.RequestServices.GetRequiredService<CoreRuntime>().Ready)
+                    throw new MarbException(503,"core_not_ready","Core persistence is not ready.");
+                await ModuleComposition.CheckIdentityAsync(ctx);
+            }
             var limit=ctx.GetEndpoint()?.Metadata.GetMetadata<MarbRequestBodyLimit>()?.Bytes;
             if(limit.HasValue)
             {

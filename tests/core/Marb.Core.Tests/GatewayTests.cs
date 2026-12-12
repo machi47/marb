@@ -44,6 +44,9 @@ public sealed class GatewayTests
         await Ready(http,ct);
         using(var denied=await http.GetAsync("/api/v1/test-module/"+testModule.UserId,ct))
             Assert.Equal(HttpStatusCode.Unauthorized,denied.StatusCode);
+        using(var badBody=new StringContent("{",System.Text.Encoding.UTF8,"application/json"))
+        using(var denied=await http.PostAsync("/api/v1/test-body",badBody,ct))
+            Assert.Equal(HttpStatusCode.Unauthorized,denied.StatusCode); // before JSON binding
         http.DefaultRequestHeaders.Add("X-Marb-Test-Subject","owner");
         var scope=new OwnerScope(testModule.HouseholdId,ScopeKind.PrivateUser,testModule.UserId);
         var queue=new PostgresJobQueue(fixture.Db);
@@ -95,11 +98,26 @@ public sealed class GatewayTests
                 "/api/v1/jobs","/api/v1/jobs/{id}","/api/v1/jobs/{id}/cancel","/api/v1/storage",
                 "/api/v1/storage/assets","/api/v1/storage/assets/{id}"})
                 Assert.True(paths.TryGetProperty(route,out _),route);
+            Assert.True(schema.RootElement.GetProperty("components").GetProperty("securitySchemes").TryGetProperty("MarbBearer",out _));
+            Assert.True(paths.GetProperty("/api/v1/jobs").GetProperty("get").TryGetProperty("security",out _));
+        }
+        var dispatch=await queue.EnqueueAsync(new JobRequest("fixture.dispatch",scope,
+            JsonSerializer.SerializeToElement(new {value=42}),Guid.NewGuid().ToString("N")),ct);
+        using(var budget=CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            budget.CancelAfter(TimeSpan.FromSeconds(15));
+            while(true)
+            {
+                var current=await queue.GetAsync(scope,dispatch.Id,budget.Token);
+                if(current?.State==JobState.Succeeded) { Assert.Equal(1,current.Attempt); break; }
+                Assert.NotEqual(JobState.Failed,current?.State);
+                await Task.Delay(100,budget.Token);
+            }
         }
         await gateway.StopAsync(ct);
     }
     private static WebApplication Create(DatabaseFixture fixture,IReadOnlyList<IMarbModule>? modules)=>
-        Program.Build(new[]{"--environment","Development","--urls","http://127.0.0.1:0"},modules,b=>
+        Program.Build(new[]{"--environment","Development","--urls","http://127.0.0.1:0"},modules??Array.Empty<IMarbModule>(),b=>
             b.Configuration.AddInMemoryCollection(new Dictionary<string,string?>{
                 ["ConnectionStrings:Marb"]=fixture.Connection,["ConnectionStrings:MarbMigrations"]=null}));
     private static HttpClient Client(WebApplication app)
@@ -134,13 +152,43 @@ public sealed class GatewayTests
                     Guid.Parse("22222222-2222-4222-8222-222222222222"))));
             services.AddScoped<IResourceAuthorizer>(_=>new TestAuthorizer());
             services.AddScoped<IProviderHealth>(_=>new TestHealth());
+            services.AddScoped<IJobHandler>(_=>new TestHandler());
+            services.AddScoped<IWorkloadPolicy>(_=>new TestPolicy());
         }
-        public void MapEndpoints(RouteGroupBuilder routes)=>
+        public void MapEndpoints(RouteGroupBuilder routes)
+        {
+            routes.MapPost("/test-body",(TestBody body)=>Results.Ok())
+                .WithMetadata(new MarbRequestBodyLimit(2*1024*1024));
             routes.MapGet("/test-module/{scopeId:guid}",async (Guid scopeId,HttpContext http)=>
             {
                 await ModuleComposition.RequireScopeAsync(http,new(HouseholdId,ScopeKind.PrivateUser,scopeId),"fixture.read");
                 return Results.Ok();
             });
+        }
+    }
+    private sealed record TestBody(string Value);
+    private sealed class TestHandler:IJobHandler
+    {
+        public string JobType=>"fixture.dispatch";
+        public Task<JobCompletion> ExecuteAsync(JobLease lease,CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            Assert.True(lease.Fence>0);
+            Assert.Equal(42,lease.Payload.GetProperty("value").GetInt32());
+            return Task.FromResult(new JobCompletion(LeaseOutcome.Succeeded));
+        }
+    }
+    private sealed class TestPolicy:IWorkloadPolicy
+    {
+        public ValueTask<IAsyncDisposable?> TryAcquireAsync(string workload,int priority,CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            return ValueTask.FromResult<IAsyncDisposable?>(new TestPermit());
+        }
+        private sealed class TestPermit:IAsyncDisposable
+        {
+            public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
+        }
     }
     private sealed class TestPrincipal(IHttpContextAccessor accessor,Principal principal):ICurrentPrincipal
     {

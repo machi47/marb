@@ -37,21 +37,21 @@ public static class CoreRoutes
             if(await cmd.ExecuteScalarAsync(ct) is not Guid id)
                 throw new MarbException(503,"core_not_ready","Server identity is unavailable.");
             return TypedResults.Ok(new Server(id,config["Marb:DisplayName"]??"Marb","v1",await caps.GetAsync(ct)));
-        }).WithName("GetServer").Produces<Problem>(401).Produces<Problem>(503);
+        }).WithName("GetServer").Produces<Problem>(401,"application/problem+json").Produces<Problem>(503,"application/problem+json");
         api.MapGet("/capabilities",async (CapabilityService caps,CancellationToken ct) =>
             TypedResults.Ok(await caps.GetAsync(ct)))
-            .WithName("GetCapabilities").Produces<Problem>(401).Produces<Problem>(503);
+            .WithName("GetCapabilities").Produces<Problem>(401,"application/problem+json").Produces<Problem>(503,"application/problem+json");
         api.MapGet("/jobs",async (HttpContext http,IJobQueue queue,string? scopeKind,Guid? scopeId,string? cursor,int? limit) =>
         {
             var scope=await ScopeAsync(http,scopeKind,scopeId,"jobs.read");
             return TypedResults.Ok(await queue.ListAsync(scope,cursor,Limit(limit),http.RequestAborted));
-        }).WithName("ListJobs").Produces<Problem>(400).Produces<Problem>(401).Produces<Problem>(403).Produces<Problem>(503);
+        }).WithName("ListJobs").Produces<Problem>(400,"application/problem+json").Produces<Problem>(401,"application/problem+json").Produces<Problem>(403,"application/problem+json").Produces<Problem>(503,"application/problem+json");
         api.MapGet("/jobs/{id:guid}",async (Guid id,HttpContext http,IJobQueue queue,string? scopeKind,Guid? scopeId) =>
         {
             var scope=await ScopeAsync(http,scopeKind,scopeId,"jobs.read",id);
             return TypedResults.Ok(await queue.GetAsync(scope,id,http.RequestAborted)
                 ??throw new MarbException(404,"not_found","Job not found."));
-        }).WithName("GetJob").Produces<Problem>(401).Produces<Problem>(403).Produces<Problem>(404).Produces<Problem>(503);
+        }).WithName("GetJob").Produces<Problem>(401,"application/problem+json").Produces<Problem>(403,"application/problem+json").Produces<Problem>(404,"application/problem+json").Produces<Problem>(503,"application/problem+json");
         api.MapPost("/jobs/{id:guid}/cancel",async (Guid id,HttpContext http,PostgresJobQueue queue,string? scopeKind,Guid? scopeId,
             [Microsoft.AspNetCore.Mvc.FromHeader(Name="Idempotency-Key")] string? idempotencyKey) =>
         {
@@ -62,8 +62,8 @@ public static class CoreRoutes
             if(actor is null || !actor.IsValid || actor.HouseholdId!=scope.HouseholdId)
                 throw new MarbException(401,"unauthenticated","A valid Marb session is required.");
             return TypedResults.Ok(await queue.CancelIdempotentlyAsync(scope,id,actor.UserId,idempotencyKey,http.RequestAborted));
-        }).WithName("CancelJob").Produces<Problem>(400).Produces<Problem>(401).Produces<Problem>(403)
-            .Produces<Problem>(404).Produces<Problem>(409).Produces<Problem>(503);
+        }).WithName("CancelJob").Produces<Problem>(400,"application/problem+json").Produces<Problem>(401,"application/problem+json").Produces<Problem>(403,"application/problem+json")
+            .Produces<Problem>(404,"application/problem+json").Produces<Problem>(409,"application/problem+json").Produces<Problem>(503,"application/problem+json");
         api.MapGet("/storage",async (HttpContext http,IAssetCatalog catalog,string? scopeKind,Guid? scopeId) =>
         {
             var scope=await ScopeAsync(http,scopeKind,scopeId,"storage.read");
@@ -73,17 +73,17 @@ public static class CoreRoutes
                 throw new MarbException(503,"quota_scope_mismatch","Quota information is unavailable.");
             return TypedResults.Ok(new StorageSummary(scope,await catalog.GetUsageAsync(scope,http.RequestAborted),
                 usage,usage?.EnforcementAvailable??false));
-        }).WithName("GetStorage").Produces<Problem>(401).Produces<Problem>(403).Produces<Problem>(503);
+        }).WithName("GetStorage").Produces<Problem>(401,"application/problem+json").Produces<Problem>(403,"application/problem+json").Produces<Problem>(503,"application/problem+json");
         api.MapGet("/storage/assets",async (HttpContext http,IAssetCatalog catalog,string? scopeKind,Guid? scopeId,string? cursor,int? limit) =>
         {
             var scope=await ScopeAsync(http,scopeKind,scopeId,"storage.read");
             return TypedResults.Ok(await catalog.ListAsync(scope,cursor,Limit(limit),http.RequestAborted));
-        }).WithName("ListAssets").Produces<Problem>(400).Produces<Problem>(401).Produces<Problem>(403).Produces<Problem>(503);
+        }).WithName("ListAssets").Produces<Problem>(400,"application/problem+json").Produces<Problem>(401,"application/problem+json").Produces<Problem>(403,"application/problem+json").Produces<Problem>(503,"application/problem+json");
         api.MapGet("/storage/assets/{id:guid}",async (Guid id,HttpContext http,IAssetCatalog catalog,string? scopeKind,Guid? scopeId) =>
         {
             var scope=await ScopeAsync(http,scopeKind,scopeId,"storage.read",id);
             return TypedResults.Ok(await catalog.GetAsync(scope,id,http.RequestAborted)
                 ??throw new MarbException(404,"not_found","Asset not found."));
-        }).WithName("GetAsset").Produces<Problem>(401).Produces<Problem>(403).Produces<Problem>(404).Produces<Problem>(503);
+        }).WithName("GetAsset").Produces<Problem>(401,"application/problem+json").Produces<Problem>(403,"application/problem+json").Produces<Problem>(404,"application/problem+json").Produces<Problem>(503,"application/problem+json");
     }
 }

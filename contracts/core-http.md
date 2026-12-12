@@ -1,6 +1,6 @@
 # Core v1 HTTP contract — implemented route source, unqualified runtime
 Generated from minimal API endpoints using Microsoft.AspNetCore.OpenApi 10.0.16; development export /openapi/v1.json (not production exposed). Lane 12 should generate and validate the document against this inventory. No static speculative feature route schema.
-Public: GET /health/live (200), GET /health/ready (200 or 503). No identifiers or diagnostics. All /api/v1 routes require real session unless explicitly reviewed AllowAnonymous metadata. Missing identity fails closed.
+Public: GET /health/live (200), GET /health/ready (200 or 503). No identifiers or diagnostics. All /api/v1 routes require real session unless explicitly reviewed AllowAnonymous metadata. Identity middleware rejects before body binding; generated schema advertises MarbBearer opaque bearer auth for protected operations. Missing identity fails closed.
 GET /api/v1/server -> Server
 GET /api/v1/capabilities -> Capability[]
 GET /api/v1/jobs -> Page<Job>
@@ -14,3 +14,5 @@ Error envelope application/problem+json: type,title,status,code,correlationId,de
 
 ## Module operation seams
 IProviderAssetResolver resolves server-internal provider reference only after per-asset authorization. IIdempotencyStore uses actor, owner scope, operation, key and canonical SHA-256 fingerprint. Active claims return in_progress; completed claims return exact stored JSON and status; expired claims return recovery_required. RecoverAsync advances the fence only after caller verifies/reconciles prior effects. CompleteAsync rejects expired/stale claims; 64 KiB JSON cap, no credential-bearing responses. External effects cannot be made atomic by the database ledger. No automatic retention deletion; retention must preserve retry semantics and be reviewed before production. IJobHandler dispatch is enabled only with an actual IWorkloadPolicy permit and explicit handler registration; handler must honor cancellation and provider fencing. Streaming endpoints may opt into MarbRequestBodyLimit (<=64 MiB), applied before binding; default 1 MiB. Module owns checksum, quota, streaming bounds and request authorization.
+
+Migration dependencies: DatabaseMigration optionally declares DependsOn IDs; deterministic topological order, exact duplicate registrations accepted, divergent IDs or missing/cyclic dependencies rejected. Core schema migrations are immutable.

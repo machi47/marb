@@ -3,7 +3,7 @@ using Marb.Contracts;
 /// Executes only explicitly registered handlers. No handlers or no host workload permit:
 /// no job is leased and no successful work is fabricated. A handler must honor cancellation
 /// and independently fence/idempotently commit external provider effects.
-public sealed class JobDispatcher(IServiceScopeFactory scopeFactory, IJobQueue queue,
+public sealed class JobDispatcher(IServiceScopeFactory scopeFactory, IJobQueue queue, CoreRuntime runtime,
     ILogger<JobDispatcher> logger) : BackgroundService
 {
     private readonly Guid workerId=Guid.NewGuid();
@@ -12,6 +12,7 @@ public sealed class JobDispatcher(IServiceScopeFactory scopeFactory, IJobQueue q
     {
         while(!stoppingToken.IsCancellationRequested)
         {
+            if(!runtime.Ready) { await Task.Delay(TimeSpan.FromSeconds(2),stoppingToken); continue; }
             var worked=false;
             try
             {

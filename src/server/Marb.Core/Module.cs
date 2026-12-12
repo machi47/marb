@@ -19,8 +19,10 @@ public interface IMarbModule
     void MapEndpoints(RouteGroupBuilder routes);
 }
 
+public sealed class MarbApiRouteMetadata { }
 public static class ModuleComposition
 {
+    private static readonly object IdentityChecked = new();
     public static void RegisterMarbModules(this IServiceCollection services,
         IConfiguration configuration, IReadOnlyList<IMarbModule> modules)
     {
@@ -36,20 +38,25 @@ public static class ModuleComposition
     }
     public static RouteGroupBuilder MapMarbApi(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/v1");
+        var group = endpoints.MapGroup("/api/v1").WithMetadata(new MarbApiRouteMetadata());
         group.AddEndpointFilter(async (context, next) =>
         {
-            var http = context.HttpContext;
-            if (http.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is null)
-            {
-                var identity = http.RequestServices.GetRequiredService<ICurrentPrincipal>();
-                var principal = await identity.GetAsync(http.RequestAborted);
-                if (principal is null || !principal.IsValid)
-                    throw new MarbException(401, "unauthenticated", "A valid Marb session is required.");
-            }
+            await CheckIdentityAsync(context.HttpContext);
             return await next(context);
         });
         return group;
+    }
+    /// Invoked by gateway middleware after routing but BEFORE model binding.
+    /// Endpoint filter repeats this check when an alternate host omitted the middleware.
+    public static async ValueTask CheckIdentityAsync(HttpContext http)
+    {
+        if(http.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is not null ||
+            http.Items.ContainsKey(IdentityChecked)) return;
+        var identity=http.RequestServices.GetRequiredService<ICurrentPrincipal>();
+        var principal=await identity.GetAsync(http.RequestAborted);
+        if(principal is null || !principal.IsValid)
+            throw new MarbException(401,"unauthenticated","A valid Marb session is required.");
+        http.Items[IdentityChecked]=true;
     }
     public static async ValueTask<Principal> RequireScopeAsync(HttpContext http, OwnerScope scope,
         string operation, Guid? resourceId = null)

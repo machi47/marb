@@ -35,6 +35,7 @@ public sealed class SafeErrors(RequestDelegate next, ILogger<SafeErrors> logger)
     public static Task WriteAsync(HttpContext context,int status,string code,string detail)
     {
         context.Response.StatusCode=status;
+        if(status==401) context.Response.Headers.WWWAuthenticate="Bearer";
         return context.Response.WriteAsJsonAsync(new Problem("urn:marb:problem:"+code,
             status>=500?"Service error":"Request rejected",status,code,context.TraceIdentifier,detail),
             options:null,contentType:"application/problem+json",cancellationToken:context.RequestAborted);

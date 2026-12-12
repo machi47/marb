@@ -19,6 +19,23 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
     }
 
     [Fact]
+    public async Task Migration_dependencies_and_checksum_rejection()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct=timeout.Token;var runner=new MigrationRunner(fixture.Db);
+        var core=MigrationRunner.CoreMigration();
+        var parent=new DatabaseMigration("fixture.z-parent",
+            "CREATE TABLE marb_core.fixture_parent(id integer PRIMARY KEY)",["core.001"]);
+        var child=new DatabaseMigration("fixture.a-child",
+            "CREATE TABLE marb_core.fixture_child(parent_id integer REFERENCES marb_core.fixture_parent(id))",["fixture.z-parent"]);
+        await runner.ApplyAsync(new[]{child,parent,core,core,MigrationRunner.IdempotencyMigration()},ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>runner.ApplyAsync(
+            new[]{core with {Sql=core.Sql+" "}},ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>runner.ApplyAsync(
+            new[]{new DatabaseMigration("fixture.invalid","SELECT 1",["missing.001"])},ct));
+    }
+
+    [Fact]
     public async Task Gateway_startup_routing_and_contract()
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
