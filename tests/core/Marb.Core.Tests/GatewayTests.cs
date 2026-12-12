@@ -193,7 +193,7 @@ public sealed class GatewayTests
     private sealed class TestPrincipal(IHttpContextAccessor accessor,Principal principal):ICurrentPrincipal
     {
         public ValueTask<Principal?> GetAsync(CancellationToken ct)=>
-            ValueTask.FromResult<Principal?>(accessor.HttpContext?.Request.Headers["X-Marb-Test-Subject"]=="owner"?principal:null);
+            ValueTask.FromResult<Principal?>(string.Equals(accessor.HttpContext?.Request.Headers["X-Marb-Test-Subject"].ToString(),"owner",StringComparison.Ordinal)?principal:null);
     }
     private sealed class TestAuthorizer:IResourceAuthorizer
     {

@@ -122,7 +122,7 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
         var ct=timeout.Token;var store=new PostgresIdempotencyStore(fixture.Db);
         var request=new IdempotencyRequest(Scope(),Guid.NewGuid(),"fixture.upload","key1",new string('A',64));
         var claims=await Task.WhenAll(Enumerable.Range(0,12).Select(_=>store.BeginAsync(request,TimeSpan.FromMinutes(1),ct)));
-        var lease=Assert.Single(claims.Where(c=>c.State==IdempotencyState.Acquired)).Lease!;
+        var lease=Assert.Single(claims,c=>c.State==IdempotencyState.Acquired).Lease!;
         Assert.Equal(11,claims.Count(c=>c.State==IdempotencyState.InProgress));
         Assert.Equal(409,(await Assert.ThrowsAsync<MarbException>(()=>store.BeginAsync(
             request with {Fingerprint=new string('B',64)},TimeSpan.FromMinutes(1),ct))).Status);
