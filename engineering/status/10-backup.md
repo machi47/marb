@@ -1,9 +1,9 @@
 # Lane 10 — Backup, recovery and family replication
 
-Status: NOT_STARTED (seed only; no code or validation).
+Status: IN_PROGRESS — host export protection engine implemented; real Restic/physical disks/provider integration not qualified. Branch `lane/10-backup`, target `integration/v0.1`. Base `bab2e8a679e5b41adda58900e9521a31b8d61d56`. This checkpoint is the commit containing this file; PR will identify exact head.
 
-Branch: lane/10-backup
-
-Assignment: engineering/prompts/10-backup.md
-
-Replace this with the current implementation evidence and next steps per engineering/PROTOCOL.md.
+- `src/host/Marb.Backup/`: Go 1.23 standalone admin binary; manifest sealing and hash verification; Restic 0.18.1 local init/identity pin, physical-disk rejection, bounded/cancellable process, capacity check, tagged retry, atomic status, scheduled tick, staged recovery/check/retention dry-run; HTTPS sender with separate key/password and verified destination restore. No destructive operations or fake success. Linux direct block disk only, Windows explicitly fails closed. Upstream release/archive checksums and BSD-2-Clause license reference in README.
+- Local Go 1.23.2: `go test -race ./...` passed; `go vet ./...` succeeded; `GOOS=windows GOARCH=amd64 go build -o /tmp/marb-backup-windows.exe .` succeeded (compile only; no functional Windows support). Tests use synthetic fixtures and fake Restic/physical-disk probe; actual Linux flock test. `TestRealResticRecovery` skipped (Restic absent). .NET SDK, Docker, pg_dump unavailable; git DNS inaccessible. No real encryption, actual provider restore or remote receiver test claim. Exact source transfer verification to follow.
+- Acceptance pending: real photos/files and actual DB/provider recovery, actual two-disk proof, interrupted real Restic, full disk, wrong key, receiver revocation/quota/append-only, production promotion, upgrade rollback, UI/gateway integration. `verified-export` is bytes only, not whole server readiness. File inventory and output caps and full-space reservation documented. No root/project/contract modifications.
+- Read all normative docs and core contract source at d1a05fd9d05e35ed8856d04e0e4217d95384faa7; initial other peer branches/integration seed-only. Core IMarbModule and RequireScopeAsync available on lane 01; shared identity/workload/job and host snapshot hooks not integrated. Need 01/08 operation names (backup status/replication status admin only); 02/03 protected host invocation, disk proof on Windows, consistent provider capture + restore hooks, scheduler/workload permit; 04/05/06 export/import actual provider DB and payload mappings; 09 receiver TLS, append-only per-household credentials and revocation; 12 root build, real Restic fixture in CI, physical-device qualification. No merge authority.
+- Next: read-only gateway adapter using actual core contract; status UI seams; coordinate provider hooks and receiver. Run real fixture with pinned verified executable, two real disks, DB dump/restore and peer credential revocation; no production promotion until verified.
