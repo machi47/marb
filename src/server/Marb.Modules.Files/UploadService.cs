@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Marb.Contracts;
+using Marb.Modules.Quotas;
 
 namespace Marb.Modules.Files;
 
@@ -13,7 +14,7 @@ internal sealed record UploadRecord(Guid Id,OwnerScope Scope,string Binding,stri
 /// <summary>Resumable append-only gateway upload. No overwrite. All state transitions
 /// persist before an irreversible provider effect; a lost response is reconciled on retry.</summary>
 public sealed class UploadService(FilesConfiguration config,FileJournal journal,FilesAccess access,NextcloudDav dav,
-    IQuotaReservations quotas,IAssetCatalog catalog)
+    IQuotaReservations quotas,IAssetCatalog catalog,QuotaLedger quotaLedger)
 {
     private static readonly TimeSpan Lifetime=TimeSpan.FromHours(24);
     private static readonly SemaphoreSlim FinishSlots=new(4);
@@ -40,6 +41,15 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
             throw new MarbException(409,"files_parent_changed","Destination folder changed.");
         await access.RequireAsync(c,"files.create",parent,ct);
         return parent;
+    }
+    private async Task RequirePendingAsync(DriveContext c,UploadRecord r,CancellationToken ct)
+    {
+        if(r.OriginalReservation is not Guid original||r.TemporaryReservation is not Guid temporary)
+            throw new MarbException(409,"files_reservation_invalid","Upload reservations are missing.");
+        var a=await quotaLedger.EnsurePendingAsync(c.Scope,original,ct);
+        var b=await quotaLedger.EnsurePendingAsync(c.Scope,temporary,ct);
+        if(a.Class!=StorageClass.Original||b.Class!=StorageClass.Temporary||a.Bytes<r.Size||b.Bytes<r.Size)
+            throw new MarbException(409,"files_reservation_invalid","Upload reservations do not match.");
     }
     private static void CheckReceiving(UploadRecord r)
     {
@@ -153,6 +163,8 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                 throw new MarbException(409,"files_chunk_conflict","Retried bytes differ from the saved chunk.");
             return View(r);
         }
+        await access.RevalidateAsync(c,"files.create",ct);
+        await RequirePendingAsync(c,r,ct);
         await stream.WriteAsync(chunk,ct);
         await stream.FlushAsync(ct);
         stream.Flush(true);
@@ -204,6 +216,8 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                 var stage=await dav.StatStageAsync(c.Account,id,ct);
                 if(stage is null)
                 {
+                    await access.RevalidateAsync(c,"files.create",ct);
+                    await RequirePendingAsync(c,r,ct);
                     stream.Position=0;
                     await dav.PutStageAsync(c.Account,id,stream,r.Size,ct);
                     stage=await dav.StatStageAsync(c.Account,id,ct)??throw new MarbException(503,"files_stage_missing","Provider staging file is missing.");
@@ -221,6 +235,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                 // Commit the verified staged bytes before making them visible. A later
                 // MOVE failure retains the charged staged object for retry/reconciliation.
                 await access.EnsureFreeNameAsync(c,r.ParentPath,r.Name,ct);
+                await RequirePendingAsync(c,r,ct);
                 if(r.Expires is null||r.Expires<DateTimeOffset.UtcNow.AddMinutes(2))
                     throw new MarbException(409,"files_upload_expired","Upload reservation expired before charging. Cancel the staged upload.");
                 await access.RevalidateAsync(c,"files.create",ct);
