@@ -1,0 +1,100 @@
+name: Marb development CI
+on:
+  push:
+    branches: ['lane/**', 'integration/v0.1', 'main']
+  pull_request:
+    branches: ['integration/v0.1', 'main']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: marb-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate ownership, source and harness
+        env:
+          MARB_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MARB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MARB_PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MARB_PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: python build/marb_ci.py preflight --output "${{ runner.temp }}/marb-preflight"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: preflight-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-preflight
+          if-no-files-found: error
+          retention-days: 14
+  dotnet:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.405'
+      - name: Restore, build and test actual projects
+        env:
+          MARB_CI_EPHEMERAL_DB: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: python build/marb_ci.py dotnet --output "${{ runner.temp }}/marb-dotnet"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: dotnet-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-dotnet
+          if-no-files-found: error
+          retention-days: 14
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: hashFiles('apps/web/package.json') != ''
+        with:
+          node-version: '22.16.0'
+      - run: python build/marb_ci.py web --output "${{ runner.temp }}/marb-web"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: web-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-web
+          if-no-files-found: error
+          retention-days: 14
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e
+        if: hashFiles('apps/mobile/app/pubspec.yaml') != ''
+        with:
+          flutter-version: '3.38.5'
+          channel: stable
+          cache: false
+      - run: python build/marb_ci.py android --output "${{ runner.temp }}/marb-android"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-development-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-android
+          if-no-files-found: error
+          retention-days: 14
