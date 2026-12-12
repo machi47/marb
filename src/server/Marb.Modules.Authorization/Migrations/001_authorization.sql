@@ -27,3 +27,18 @@ CREATE TABLE marb_authorization.provider_bindings (
     PRIMARY KEY(household_id,scope_kind,scope_id,provider),
     UNIQUE(provider,account_reference)
 );
+
+-- Disabling an account permanently revokes both its issued and received grants.
+-- A later re-enable cannot silently resurrect a previously authorized share.
+CREATE FUNCTION marb_authorization.revoke_disabled_user_grants() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    UPDATE marb_authorization.grants SET revoked_at=clock_timestamp()
+    WHERE household_id=NEW.household_id AND revoked_at IS NULL
+      AND (issuer_id=NEW.id OR grantee_id=NEW.id);
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER revoke_disabled_user_grants AFTER UPDATE OF disabled ON marb_identity.users
+FOR EACH ROW WHEN (NEW.disabled AND NOT OLD.disabled)
+EXECUTE FUNCTION marb_authorization.revoke_disabled_user_grants();

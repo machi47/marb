@@ -95,6 +95,8 @@ public sealed class DatabaseSecurityTests
         Assert.False(await auth.AuthorizeAsync(memberP,b with{HouseholdId=Guid.NewGuid()},"files.read",null,ct));
         Assert.False(await auth.AuthorizeAsync(memberP with{DeviceId=Guid.NewGuid()},b,"files.read",null,ct));
         Assert.Null(await catalog.GetAsync(b,asset.Id,ct));
+        Assert.False(await auth.AuthorizeAsync(memberP,b,"files.read",asset.Id,ct));
+        Assert.False(await auth.AuthorizeAsync(ownerP,shared,"files.delete",asset.Id,ct));
         var grant=await auth.CreateGrantAsync(ownerP,asset.Id,memberP.UserId,"files.read",TimeSpan.FromMinutes(10),Guid.NewGuid(),ct);
         Assert.True(await auth.AuthorizeAsync(memberP,a,"files.read",asset.Id,ct));
         Assert.False(await auth.AuthorizeAsync(memberP,a,"files.read",null,ct));
@@ -119,6 +121,14 @@ public sealed class DatabaseSecurityTests
         await Fails(403,()=>bindings.ResolveAsync(memberP,a,"nextcloud","files.read",asset.Id,ct));
         await bindings.RevokeAsync(ownerP,a,"nextcloud",ct);
         await Fails(503,()=>bindings.ResolveAsync(ownerP,a,"nextcloud","files.read",asset.Id,ct));
+        // Disabling then re-enabling a grantee must not restore previous access.
+        await auth.CreateGrantAsync(ownerP,asset.Id,memberP.UserId,"files.read",TimeSpan.FromMinutes(10),Guid.NewGuid(),ct);
+        await identity.SetUserStateAsync(ownerP,memberP.UserId,"member",true,ct);
+        Assert.Null(await identity.AuthenticateAsync(memberSession.AccessToken,ct));
+        await identity.SetUserStateAsync(ownerP,memberP.UserId,"member",false,ct);
+        memberSession=await identity.LoginAsync(member.User.Username,Password,"re-enabled member",Ip,ct);
+        memberP=await Require(identity,memberSession,ct);
+        Assert.False(await auth.AuthorizeAsync(memberP,a,"files.read",asset.Id,ct));
 
         // Quotas require explicit admin allocation and verified provider coverage.
         var request=new ReservationRequest(a,60,StorageClass.Original,"first",TimeSpan.FromMinutes(2));
@@ -163,6 +173,12 @@ public sealed class DatabaseSecurityTests
         await restarted.RecordDeletionAsync(a,StorageClass.Derivative,5,"verified-delete",clock.GetUtcNow(),ct);
         await restarted.RecordDeletionAsync(a,StorageClass.Derivative,5,"verified-delete",clock.GetUtcNow(),ct);
         Assert.Equal(20L,(await restarted.GetUsageAsync(a,ct)).DerivativeBytes);
+        var interrupted=await restarted.ReserveAsync(new(a,10,StorageClass.Temporary,"crash-recovery",TimeSpan.FromSeconds(1)),ct);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await Fails(409,()=>restarted.EnsurePendingAsync(a,interrupted.Id,ct));
+        Assert.Equal(ReservationState.Committed,(await restarted.RecoverCommittedAsync(a,interrupted.Id,7,ct)).State);
+        Assert.Equal(7L,(await restarted.GetUsageAsync(a,ct)).TemporaryBytes);
+        Assert.Equal(0L,(await restarted.GetUsageAsync(a,ct)).ReservedBytes);
         // Cross-scope physical floor is serialized, not a per-user free-space snapshot.
         disk.Free=170;
         var heldB=await restarted.ReserveAsync(new(b,60,StorageClass.Original,"physical-b",TimeSpan.FromMinutes(2)),ct);
@@ -277,7 +293,7 @@ public sealed class DatabaseSecurityTests
         }
         using var login=await client.PostAsJsonAsync("/api/v1/auth/login",new IdentityModule.LoginRequest("owner",Password,"TLS fixture"),ct);
         Assert.Equal(HttpStatusCode.OK,login.StatusCode);
-        Assert.True(login.Headers.CacheControl?.NoStore);
+        Assert.True(login.Headers.CacheControl?.NoStore==true);
         var token=await login.Content.ReadFromJsonAsync<SessionTokens>(cancellationToken:ct);
         Assert.NotNull(token);
         using(var cookies=new HttpRequestMessage(HttpMethod.Get,"/api/v1/auth/me"))
@@ -293,6 +309,9 @@ public sealed class DatabaseSecurityTests
             var json=await ok.Content.ReadAsStringAsync(ct);
             Assert.DoesNotContain("passwordHash",json);Assert.DoesNotContain("recovery",json);
         }
+        using(var incomplete=new StringContent("{\"role\":\"admin\"}",System.Text.Encoding.UTF8,"application/json"))
+        using(var rejected=await client.PutAsync("/api/v1/users/"+token.UserId+"/state",incomplete,ct))
+            Assert.Equal(HttpStatusCode.BadRequest,rejected.StatusCode);
         using(var loggedOut=await client.PostAsync("/api/v1/auth/logout",null,ct))
             Assert.Equal(HttpStatusCode.NoContent,loggedOut.StatusCode);
         using(var denied=await client.GetAsync("/api/v1/auth/me",ct))

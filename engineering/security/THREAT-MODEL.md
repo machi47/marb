@@ -31,3 +31,6 @@ Status: implementation review input, not a security audit or release clearance. 
 | Service escape / direct engine access | separate service roles/data directories/private network | lane 02/03 OS ACL, dedicated DB roles, restricted listeners, no host socket mounts in gateway |
 
 Security acceptance is blocked until actual DB/TLS tests, integrated provider isolation, host protected bootstrap/secret permissions, native pairing and secure storage, and recovery/restore tests succeed. A successful build or a passing unit test is not a release authorization.
+
+### Account reactivation and resource substitution
+Disabling an account revokes incoming and issued grants transactionally; re-enabling it does not restore them. Known core catalog asset/job IDs are checked against the requested owner scope even for the caller's own scope or an administrator's household scope. Unknown provider-local IDs remain subject to mandatory canonical lookup in the consuming module. Request JSON must contain required constructor fields and rejects null nonnullable fields. The changes have negative test cases, not yet executed.

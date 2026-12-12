@@ -110,7 +110,8 @@ public sealed class IdentityModule:IMarbModule
     }
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
-        MaxDepth=8,UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow
+        MaxDepth=8,UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow,
+        RespectRequiredConstructorParameters=true,RespectNullableAnnotations=true
     };
     /// Manual bounded, cancellable credential-body read before JSON deserialization.
     /// Content-Length is not trusted; chunked input is subject to the same cap.

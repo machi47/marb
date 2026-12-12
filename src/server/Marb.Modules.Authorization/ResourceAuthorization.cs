@@ -60,8 +60,19 @@ public sealed class ResourceAuthorization(IdentityDb db,IdentityService identity
         string role;
         try { role=await identity.RequireCurrentAsync(c,tx,p,false,ct,requireFreshAccess:false); }
         catch(MarbException e) when(e.Status is 401 or 403){return false;}
-        // Consumers must resolve/query the resource under the canonical scope, even
-        // for owner and household access. A supplied UUID never proves ownership.
+        // Reject known canonical resource IDs when the claimed scope differs.
+        // Uncatalogued feature-local IDs still require a scoped provider lookup.
+        if(resource is Guid knownId)
+        {
+            var sql=op is "jobs.read" or "jobs.cancel"
+                ?"SELECT household_id,scope_kind,scope_id FROM marb_core.jobs WHERE id=@id"
+                :"SELECT household_id,scope_kind,scope_id FROM marb_core.assets WHERE id=@id";
+            var actual=await OneAsync(c,tx,sql,row=>new KnownScope(new OwnerScope(row.GetGuid(0),
+                Enum.Parse<ScopeKind>(row.GetString(1)),row.GetGuid(2))),ct,("id",knownId));
+            if(actual is not null&&actual.Scope!=scope)return false;
+        }
+        // Consumers must still resolve/query the resource under the canonical scope.
+        // A supplied UUID never proves ownership.
         if(scope.Kind==ScopeKind.PrivateUser&&scope.ScopeId==p.UserId)return true;
         if(scope.Kind==ScopeKind.HouseholdLibrary&&(Operations.IsRead(op)||role==IdentityRules.Admin))return true;
         // No blanket admin access to private assets. No list or wildcard grant.
@@ -80,6 +91,7 @@ public sealed class ResourceAuthorization(IdentityDb db,IdentityService identity
         return grant is not null;
     }
     private sealed record Existing(Guid Id);
+    private sealed record KnownScope(OwnerScope Scope);
     private const string GrantColumns="id,household_id,scope_kind,scope_id,resource_id,grantee_id,operation,expires_at,revoked_at";
     private static ResourceGrant ReadGrant(NpgsqlDataReader row)=>
         new(row.GetGuid(0),new(row.GetGuid(1),Enum.Parse<ScopeKind>(row.GetString(2)),row.GetGuid(3)),row.GetGuid(4),row.GetGuid(5),
