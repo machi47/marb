@@ -8,18 +8,21 @@ public sealed class MediaOptions
     public string BaseUrl { get; set; } = "";
     // Must be a verified deployment of the pinned upstream version.
     public bool EnableHlsTranscoding { get; set; }
-    public Dictionary<string, JellyfinAccount> Accounts { get; set; } = new();
+    public Dictionary<string, JellyfinLibraryBinding> Accounts { get; set; } = new();
     public Uri? Origin => Uri.TryCreate(BaseUrl, UriKind.Absolute, out var uri) &&
         uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0 &&
         uri.AbsolutePath == "/" && uri.Query.Length == 0 && uri.Fragment.Length == 0 ? uri : null;
 }
-public sealed class JellyfinAccount
+public sealed class JellyfinLibraryBinding
 {
     public Guid HouseholdId { get; set; }
     public Guid UserId { get; set; }
-    public string Token { get; set; } = "";
     // Library provider GUID -> scope, maintained by a trusted operator/provisioner.
     public Dictionary<Guid, ScopeKind> Libraries { get; set; } = new();
+}
+internal sealed record JellyfinAccount(Guid UserId, string Token, Dictionary<Guid, ScopeKind> Libraries)
+{
+    public override string ToString() => "[REDACTED Jellyfin account]";
 }
 public sealed record MediaLibrary(string Id, string Name, string Scope);
 public sealed record MediaItem(string Id, string Name, string Type, string? Overview, int? Year,

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Marb.Contracts;
+using Marb.Modules.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
@@ -13,7 +14,7 @@ namespace Marb.Modules.Media;
 
 internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal identity,
     IResourceAuthorizer auth, IDataProtectionProvider protection, IOptionsMonitor<MediaOptions> options,
-    IServiceProvider services)
+    IServiceProvider services, ProviderCredentialStore credentials)
 {
     private readonly IDataProtector references = protection.CreateProtector("Marb.Media.Reference.v1");
     private readonly IDataProtector streams = protection.CreateProtector("Marb.Media.Stream.v1");
@@ -52,7 +53,7 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
     public async Task<IReadOnlyList<MediaLibrary>> LibrariesAsync(CancellationToken ct)
     {
         var p = await PrincipalAsync(ct);
-        var a = await jellyfin.AccountAsync(p, ct);
+        var a = await jellyfin.AccountAsync(p, credentials, ct);
         var list = new List<MediaLibrary>();
         foreach (var view in await ViewsAsync(a, ct))
         {
@@ -73,7 +74,7 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
         if (r.User != p.UserId || r.Household != p.HouseholdId || r.Expires <= DateTimeOffset.UtcNow ||
             r.Library == Guid.Empty) throw Missing();
         await AuthorizeAsync(p, r.Kind, operation, ct);
-        var a = await jellyfin.AccountAsync(p, ct);
+        var a = await jellyfin.AccountAsync(p, credentials, ct);
         if (!a.Libraries.TryGetValue(r.Library, out var kind) || kind != r.Kind ||
             !(await ViewsAsync(a, ct)).Any(x => x.Id == r.Library)) throw Missing();
         if (r.Item != Guid.Empty)
@@ -139,7 +140,7 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
             request.AudioIndex is < 0 or > 4096 || request.SubtitleIndex is < -1 or > 4096)
             throw Invalid("invalid_playback", "Invalid bitrate, position or track selection.");
         var r = Open<ItemRef>(references, item);
-        var (p, a) = await ValidateAsync(r, "media.read", ct);
+        var (p, a) = await ValidateAsync(r, "media.playback", ct);
         var metadata = await ItemAsync(r, a, ct);
         if (metadata.RunTimeTicks is long duration && request.StartTicks > duration)
             throw Invalid("invalid_position", "Position is outside the media duration.");
@@ -218,7 +219,9 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
     public async Task<long> ProgressAsync(string item, ProgressRequest request, CancellationToken ct)
     {
         var r = Open<ItemRef>(references, item);
-        var (_, a) = await ValidateAsync(r, "media.progress", ct);
+        // Resume state belongs to the requesting user even for a household title.
+        var (p, a) = await ValidateAsync(r, "media.playback", ct);
+        await AuthorizeAsync(p, ScopeKind.PrivateUser, "media.progress", ct);
         var metadata = await ItemAsync(r, a, ct);
         if (request.PositionTicks < 0 || (metadata.RunTimeTicks is long duration && request.PositionTicks > duration))
             throw Invalid("invalid_position", "Position is outside the media duration.");
@@ -230,7 +233,7 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
     public async Task DownloadAsync(HttpContext http, string item)
     {
         var r = Open<ItemRef>(references, item);
-        var (_, a) = await ValidateAsync(r, "media.download", http.RequestAborted);
+        var (_, a) = await ValidateAsync(r, "media.stream", http.RequestAborted);
         var metadata = await ItemAsync(r, a, http.RequestAborted);
         // File name deliberately generated, not provider path or attacker input.
         await ProxyAsync(http, a, "Items/" + Id(r.Item) + "/Download", "download", null, metadata.Type == "Audio");
@@ -239,7 +242,7 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
     public async Task StreamAsync(HttpContext http, string token)
     {
         var s = Open<StreamRef>(streams, token);
-        var (p, a) = await ValidateAsync(s.Item, "media.read", http.RequestAborted);
+        var (p, a) = await ValidateAsync(s.Item, "media.stream", http.RequestAborted);
         if (s.Session != p.SessionId || s.Expires <= DateTimeOffset.UtcNow || s.Item.Item == Guid.Empty) throw Missing();
         IAsyncDisposable? permit = null;
         if (s.Mode == "hls")

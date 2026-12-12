@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Marb.Contracts;
+using Marb.Modules.Authorization;
 using Microsoft.Extensions.Options;
 
 namespace Marb.Modules.Media;
@@ -22,15 +23,22 @@ internal sealed class JellyfinClient(IHttpClientFactory clients, IOptionsMonitor
             throw new MarbException(503, "media_version_mismatch", "Media provider version is not qualified.");
     }
 
-    public async Task<JellyfinAccount> AccountAsync(Principal principal, CancellationToken ct)
+    public async Task<JellyfinAccount> AccountAsync(Principal principal, ProviderCredentialStore credentials, CancellationToken ct)
     {
         var config = options.CurrentValue;
         if (!config.Enabled || config.Origin is null ||
-            !config.Accounts.TryGetValue(principal.UserId.ToString("D"), out var account) ||
-            account.HouseholdId != principal.HouseholdId || account.UserId == Guid.Empty ||
-            account.Token.Length is < 16 or > 256 || !account.Token.All(char.IsAsciiLetterOrDigit) ||
-            config.Accounts.Values.Count(x => x.UserId == account.UserId || x.Token == account.Token) != 1)
+            !config.Accounts.TryGetValue(principal.UserId.ToString("D"), out var binding) ||
+            binding.HouseholdId != principal.HouseholdId || binding.UserId == Guid.Empty ||
+            config.Accounts.Values.Count(x => x.UserId == binding.UserId) != 1)
             throw new MarbException(503, "media_account_unavailable", "No scoped media account is provisioned.");
+        // Never accept provider secrets from feature configuration. Resolve the
+        // private user binding through lane 08, which revalidates the current session.
+        var scope = new OwnerScope(principal.HouseholdId, ScopeKind.PrivateUser, principal.UserId);
+        var credential = await credentials.ResolveAsync(principal, scope, "jellyfin", "media.read", null, ct);
+        if (!Guid.TryParse(credential.AccountReference, out var id) || id != binding.UserId ||
+            credential.Secret.Length is < 16 or > 256 || !credential.Secret.All(char.IsAsciiLetterOrDigit))
+            throw new MarbException(503, "media_account_unavailable", "No scoped media account is provisioned.");
+        var account = new JellyfinAccount(id, credential.Secret, new(binding.Libraries));
         await VerifyVersionAsync(ct);
         var user = await JsonAsync<JUser>("Users/Me", account, ct);
         // A global API key has no associated user. Admin credentials are prohibited.

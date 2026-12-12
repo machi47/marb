@@ -4,5 +4,6 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../Marb.Contracts/Marb.Contracts.csproj" />
     <ProjectReference Include="../Marb.Core/Marb.Core.csproj" />
+    <ProjectReference Include="../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj" />
   </ItemGroup>
 </Project>
