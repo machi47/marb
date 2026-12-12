@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <MarbEnableSecurityModules Condition="'$(MarbEnableSecurityModules)' == '' and Exists('../Marb.Modules.Identity/Marb.Modules.Identity.csproj') and Exists('../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj') and Exists('../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj')">true</MarbEnableSecurityModules>
+    <MarbEnableSecurityModules Condition="'$(MarbEnableSecurityModules)' == ''">false</MarbEnableSecurityModules>
+    <DefineConstants Condition="'$(MarbEnableSecurityModules)' == 'true'">$(DefineConstants);MARB_SECURITY_MODULES</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Marb.Core/Marb.Core.csproj" />
+    <ProjectReference Include="../Marb.Persistence/Marb.Persistence.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnableSecurityModules)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Identity/Marb.Modules.Identity.csproj" />
+    <ProjectReference Include="../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj" />
+    <ProjectReference Include="../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj" />
+  </ItemGroup>
+</Project>
