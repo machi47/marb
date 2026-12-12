@@ -1,9 +1,8 @@
 # Lane 04 — Photos and camera backup
-
-Status: NOT_STARTED (seed only; no code or validation).
-
-Branch: lane/04-photos
-
-Assignment: engineering/prompts/04-photos.md
-
-Replace this with the current implementation evidence and next steps per engineering/PROTOCOL.md.
+Status: IMPLEMENTED_UNVERIFIED — server vertical slice; mobile/web and qualification in progress.
+Branch lane/04-photos, target integration/v0.1; parent bab2e8a679e5b41adda58900e9521a31b8d61d56. Assignment and all five governing documents read. Lane 01 interfaces at d1a05fd9d05e35ed8856d04e0e4217d95384faa7; integration and other relevant peers seed-only at precommit check.
+- src/server/Marb.Modules.Photos: typed module, scoped private mapping, version/account verification, resumable raw chunks, staged journal, SHA256 round-trip verification, quota/catalog calls, private timeline/search/favorite/album and media range endpoints. Source-derived Immich v3.4.2 compatibility; no live instance. Marb-private albums, not Immich native sync.
+- upstream/patches/immich/PROVENANCE.md: exact ref b6b4b80df113656bfa4872cab31c7319e89438a9; AGPL-3.0; no copied upstream code. Host image digest lane 03 pending.
+- Local checks: command -v dotnet flutter dart node tsc python3 git returned only node/tsc/python3/git; git ls-remote failed DNS. No C# compile, no emulator, no live provider, no CI claims. Project references need lane 01 integration.
+- Blocked: live user provisioning, real quota/catalog idempotence and recovery contract, device acceptance, provider health/CI. No shared access, compression, native album sync, paired assets, device deletion or background guarantees. Journal is one writer, linear scan, no automatic expiry cleanup; migrate to indexed PostgreSQL and reconciliation with peers. See module README for exact route/policy/backup coordination.
+- Next: mobile durable queue and web gateway client, synthetic and integration test harness, exact peer handoff/PR.

@@ -1,0 +1,105 @@
+using System.Net.Http.Headers;
+using Marb.Contracts;
+using Marb.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+namespace Marb.Modules.Photos;
+
+public sealed class PhotosModule : IMarbModule
+{
+    public string Id => "photos";
+    public void RegisterServices(IServiceCollection services,IConfiguration configuration)
+    {
+        var options = configuration.GetSection("Photos").Get<PhotoOptions>() ?? new();
+        services.AddSingleton(options);
+        services.AddSingleton<PhotoJournal>();
+        services.AddHttpClient<ImmichClient>(client => client.Timeout = TimeSpan.FromMinutes(10))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+        services.AddScoped<PhotoService>();
+        services.AddTransient<IProviderHealth,PhotoHealth>();
+    }
+    private static async Task<OwnerScope> ScopeAsync(HttpContext http,string operation,Guid? id = null)
+    {
+        var p = await http.RequestServices.GetRequiredService<ICurrentPrincipal>().GetAsync(http.RequestAborted);
+        if (p is null || !p.IsValid) throw new MarbException(401,"unauthenticated","A valid Marb session is required.");
+        var scope = new OwnerScope(p.HouseholdId,ScopeKind.PrivateUser,p.UserId);
+        await ModuleComposition.RequireScopeAsync(http,scope,operation,id);
+        return scope;
+    }
+    public void MapEndpoints(RouteGroupBuilder routes)
+    {
+        var photos = routes.MapGroup("/photos");
+        photos.MapPost("/uploads",async (HttpContext h,PhotoStart input,PhotoService svc) =>
+        {
+            var scope = await ScopeAsync(h,"photos.upload");
+            if (!Guid.TryParse(h.Request.Headers["Idempotency-Key"].ToString(),out var key))
+                throw PhotoErrors.Invalid("Idempotency-Key must be a UUID.");
+            return await svc.StartAsync(scope,key,input,h.RequestAborted);
+        });
+        photos.MapGet("/uploads/{id:guid}",async (HttpContext h,Guid id,PhotoService svc) =>
+            await svc.StatusAsync(await ScopeAsync(h,"photos.upload"),id,h.RequestAborted));
+        photos.MapPatch("/uploads/{id:guid}",async (HttpContext h,Guid id,PhotoService svc) =>
+        {
+            var scope = await ScopeAsync(h,"photos.upload");
+            if (!long.TryParse(h.Request.Headers["Upload-Offset"].ToString(),out var offset) ||
+                h.Request.ContentLength is not long length ||
+                !string.Equals(h.Request.ContentType,"application/octet-stream",StringComparison.OrdinalIgnoreCase))
+                throw PhotoErrors.Invalid("A raw chunk, Content-Length and Upload-Offset are required.");
+            return await svc.AppendAsync(scope,id,offset,length,h.Request.Body,h.RequestAborted);
+        });
+        photos.MapPost("/uploads/{id:guid}/complete",async (HttpContext h,Guid id,PhotoService svc) =>
+            await svc.FinishAsync(await ScopeAsync(h,"photos.upload"),id,h.RequestAborted));
+        photos.MapGet("/assets",async (HttpContext h,PhotoService svc,string? cursor,int? limit,string? query,bool? favorite,Guid? albumId) =>
+            await svc.ListAsync(await ScopeAsync(h,"photos.read"),cursor,limit ?? 50,query,favorite,albumId,h.RequestAborted));
+        photos.MapPut("/assets/{id:guid}/favorite",async (HttpContext h,Guid id,FavoriteInput input,PhotoService svc) =>
+            await svc.FavoriteAsync(await ScopeAsync(h,"photos.favorite",id),id,input.Favorite,h.RequestAborted));
+        photos.MapGet("/albums",async (HttpContext h,PhotoService svc) =>
+            await svc.AlbumsAsync(await ScopeAsync(h,"photos.read"),h.RequestAborted));
+        photos.MapPut("/albums/{id:guid}",async (HttpContext h,Guid id,AlbumInput input,PhotoService svc) =>
+            await svc.PutAlbumAsync(await ScopeAsync(h,"photos.albums.write"),id,input,h.RequestAborted));
+        photos.MapGet("/assets/{id:guid}/{variant}",async (HttpContext h,Guid id,string variant,PhotoService svc) =>
+        {
+            if (variant is not ("original" or "thumbnail" or "playback")) throw PhotoErrors.Missing();
+            var scope = await ScopeAsync(h,variant=="original" ? "photos.download" : "photos.read",id);
+            RangeHeaderValue? range = null;
+            if (h.Request.Headers.TryGetValue("Range",out var raw))
+            {
+                if (!RangeHeaderValue.TryParse(raw.ToString(),out range) || range.Unit!="bytes" || range.Ranges.Count!=1)
+                    throw PhotoErrors.Invalid("Only a single byte range is supported.");
+            }
+            using var response = await svc.ReadAsync(scope,id,variant,range,h.RequestAborted);
+            var type = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+            if (type.Equals("image/svg+xml",StringComparison.OrdinalIgnoreCase) ||
+                !(type.StartsWith("image/",StringComparison.OrdinalIgnoreCase) ||
+                  type.StartsWith("video/",StringComparison.OrdinalIgnoreCase) || type=="application/octet-stream"))
+                throw PhotoErrors.Unavailable("Unexpected provider media type.");
+            h.Response.StatusCode = (int)response.StatusCode;
+            h.Response.ContentType = type;
+            h.Response.Headers["Cache-Control"]="private, no-store";
+            h.Response.Headers["X-Content-Type-Options"]="nosniff";
+            if (variant=="original") h.Response.Headers["Content-Disposition"]="attachment";
+            if (response.Content.Headers.ContentRange is not null)
+                h.Response.Headers["Content-Range"]=response.Content.Headers.ContentRange.ToString();
+            if (response.Content.Headers.ContentLength is long length) h.Response.ContentLength=length;
+            if (response.Headers.AcceptRanges.Contains("bytes")) h.Response.Headers["Accept-Ranges"]="bytes";
+            await response.Content.CopyToAsync(h.Response.Body,h.RequestAborted);
+        });
+    }
+}
+internal sealed class PhotoHealth(ImmichClient immich,PhotoOptions options) : IProviderHealth
+{
+    public string CapabilityId => "photos";
+    public async ValueTask<Capability> CheckAsync(CancellationToken ct)
+    {
+        try
+        {
+            await immich.CheckVersionAsync(ct);
+            return new(CapabilityId,CapabilityState.Degraded,
+                "Provider version matched; private provisioning, quota and end-to-end qualification required.",ImmichClient.Version);
+        }
+        catch (MarbException) { return new(CapabilityId,CapabilityState.Unavailable,"Immich is not configured or compatible.",ImmichClient.Version); }
+    }
+}

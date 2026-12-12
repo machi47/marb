@@ -1,0 +1,159 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Marb.Contracts;
+using Microsoft.Extensions.Logging;
+namespace Marb.Modules.Photos;
+
+// Independently implemented HTTP adapter for Immich v3.4.2 (see upstream/patches/immich).
+internal sealed class ImmichClient(HttpClient http, PhotoOptions options, ILogger<ImmichClient> logger)
+{
+    public const string Version = "3.4.2";
+    private Uri Origin()
+    {
+        if (!Uri.TryCreate(options.ImmichOrigin,UriKind.Absolute,out var uri) ||
+            (uri.Scheme != "https" && uri.Scheme != "http") || uri.UserInfo.Length != 0 ||
+            uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.AbsolutePath != "/")
+            throw PhotoErrors.Unavailable("Immich internal origin is not configured.");
+        return uri;
+    }
+    public PhotoMapping Mapping(OwnerScope scope)
+    {
+        var matches = options.Mappings.Where(m => m.HouseholdId == scope.HouseholdId && m.UserId == scope.ScopeId).ToArray();
+        if (matches.Length != 1 || matches[0].ProviderUserId == Guid.Empty || string.IsNullOrWhiteSpace(matches[0].ApiKey) ||
+            options.Mappings.Count(m => m.ProviderUserId == matches[0].ProviderUserId) != 1 ||
+            options.Mappings.Count(m => m.ApiKey == matches[0].ApiKey) != 1)
+            throw PhotoErrors.Unavailable("A unique private photo account is not provisioned.");
+        return matches[0];
+    }
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string relative, PhotoMapping? mapping,
+        HttpContent? content, CancellationToken ct, RangeHeaderValue? range = null)
+    {
+        using var req = new HttpRequestMessage(method,new Uri(Origin(),relative));
+        if (mapping is not null) req.Headers.Add("x-api-key",mapping.ApiKey!);
+        req.Headers.Range = range;
+        req.Content = content;
+        try
+        {
+            var response = await http.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct);
+            if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+                return response;
+            logger.LogWarning("Immich request failed with HTTP {Status}",(int)response.StatusCode);
+            response.Dispose();
+            throw PhotoErrors.Unavailable("Immich rejected the operation or is not ready.");
+        }
+        catch (HttpRequestException) { throw PhotoErrors.Unavailable("Cannot reach Immich."); }
+    }
+    private static async Task<JsonElement> JsonAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (!response.IsSuccessStatusCode) throw PhotoErrors.Unavailable();
+        // Provider metadata responses used here are small; cap before deserializing.
+        if (response.Content.Headers.ContentLength is > 1048576) throw PhotoErrors.Unavailable("Unexpected provider response.");
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var buffer = new MemoryStream();
+        var bytes = new byte[8192];
+        int n;
+        while ((n = await stream.ReadAsync(bytes,ct)) != 0)
+        {
+            if (buffer.Length + n > 1048576) throw PhotoErrors.Unavailable("Unexpected provider response.");
+            await buffer.WriteAsync(bytes.AsMemory(0,n),ct);
+        }
+        try { using var doc = JsonDocument.Parse(buffer.ToArray()); return doc.RootElement.Clone(); }
+        catch (JsonException) { throw PhotoErrors.Unavailable("Unexpected provider response."); }
+    }
+    public async Task CheckVersionAsync(CancellationToken ct)
+    {
+        using var r = await SendAsync(HttpMethod.Get,"api/server/version",null,null,ct);
+        var j = await JsonAsync(r,ct);
+        if (!j.TryGetProperty("major",out var a) || !j.TryGetProperty("minor",out var b) ||
+            !j.TryGetProperty("patch",out var c) || a.GetInt32()!=3 || b.GetInt32()!=4 || c.GetInt32()!=2)
+            throw PhotoErrors.Unavailable("Immich version is not the pinned compatible release.");
+    }
+    public async Task<PhotoMapping> OpenAsync(OwnerScope scope, Guid? expected, CancellationToken ct)
+    {
+        var mapping = Mapping(scope);
+        if (expected.HasValue && expected != mapping.ProviderUserId)
+            throw PhotoErrors.Unavailable("Photo account mapping changed; reconciliation required.");
+        await CheckVersionAsync(ct);
+        using var r = await SendAsync(HttpMethod.Get,"api/users/me",mapping,null,ct);
+        var j = await JsonAsync(r,ct);
+        if (!j.TryGetProperty("id",out var id) || !id.TryGetGuid(out var user) || user != mapping.ProviderUserId ||
+            !j.TryGetProperty("isAdmin",out var admin) || admin.ValueKind != JsonValueKind.False)
+            throw PhotoErrors.Unavailable("Immich account is not the expected non-admin user.");
+        return mapping;
+    }
+    public async Task<Guid> UploadAsync(PhotoMapping mapping, Transfer transfer, string path, CancellationToken ct)
+    {
+        await using var file = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+        using var form = new MultipartFormDataContent();
+        var payload = new StreamContent(file);
+        payload.Headers.ContentType = MediaTypeHeaderValue.Parse(transfer.Input.MimeType);
+        form.Add(payload,"assetData",transfer.Input.Name);
+        form.Add(new StringContent(transfer.Input.CapturedAt.UtcDateTime.ToString("O")),"fileCreatedAt");
+        form.Add(new StringContent(transfer.Input.ModifiedAt.UtcDateTime.ToString("O")),"fileModifiedAt");
+        using var r = await SendAsync(HttpMethod.Post,"api/assets",mapping,form,ct);
+        var j = await JsonAsync(r,ct);
+        if (!j.TryGetProperty("id",out var id) || !id.TryGetGuid(out var result) ||
+            !j.TryGetProperty("status",out var s) || s.GetString() is not ("created" or "duplicate"))
+            throw PhotoErrors.Unavailable("Unexpected Immich upload response.");
+        return result;
+    }
+    public async Task AssertOwnedAsync(PhotoMapping mapping, Guid id, CancellationToken ct)
+    {
+        using var r = await SendAsync(HttpMethod.Get,$"api/assets/{id:D}",mapping,null,ct);
+        var j = await JsonAsync(r,ct);
+        if (!j.TryGetProperty("ownerId",out var owner) || !owner.TryGetGuid(out var ownerId) ||
+            ownerId != mapping.ProviderUserId || !j.TryGetProperty("isTrashed",out var trashed) ||
+            trashed.ValueKind != JsonValueKind.False || !j.TryGetProperty("isOffline",out var offline) ||
+            offline.ValueKind != JsonValueKind.False)
+            throw PhotoErrors.Unavailable("Provider asset is not an available owned original.");
+    }
+    public async Task VerifyAsync(PhotoMapping mapping, Guid providerId, PhotoStart expected, CancellationToken ct)
+    {
+        await AssertOwnedAsync(mapping,providerId,ct);
+        using var r = await SendAsync(HttpMethod.Get,$"api/assets/{providerId:D}/original",mapping,null,ct);
+        if (r.StatusCode != HttpStatusCode.OK ||
+            (r.Content.Headers.ContentLength is long size && size != expected.Size))
+            throw PhotoErrors.Conflict("Stored original length differs.");
+        await using var stream = await r.Content.ReadAsStreamAsync(ct);
+        var hash = await HashAsync(stream,expected.Size,ct);
+        if (!StringComparer.Ordinal.Equals(hash,expected.Sha256))
+            throw PhotoErrors.Conflict("Stored original checksum differs.");
+    }
+    internal static async Task<string> HashAsync(Stream stream,long length,CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[65536];
+        long total = 0;
+        int n;
+        while ((n = await stream.ReadAsync(buffer,ct)) != 0)
+        {
+            total += n;
+            if (total > length) throw PhotoErrors.Conflict("Original exceeds declared length.");
+            hash.AppendData(buffer,0,n);
+        }
+        if (total != length) throw PhotoErrors.Conflict("Original is incomplete.");
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+    public async Task SetFavoriteAsync(PhotoMapping mapping,Guid id,bool favorite,CancellationToken ct)
+    {
+        await AssertOwnedAsync(mapping,id,ct);
+        using var r = await SendAsync(HttpMethod.Patch,$"api/assets/{id:D}",mapping,
+            JsonContent.Create(new { isFavorite = favorite }),ct);
+        var j = await JsonAsync(r,ct);
+        if (!j.TryGetProperty("isFavorite",out var state) ||
+            state.ValueKind != (favorite ? JsonValueKind.True : JsonValueKind.False))
+            throw PhotoErrors.Unavailable("Provider did not confirm favorite state.");
+    }
+    public async Task<HttpResponseMessage> ReadAsync(PhotoMapping mapping,Guid id,string variant,
+        RangeHeaderValue? range,CancellationToken ct)
+    {
+        await AssertOwnedAsync(mapping,id,ct);
+        var suffix = variant switch {
+            "original" => "original", "thumbnail" => "thumbnail?size=thumbnail",
+            "playback" => "video/playback", _ => throw PhotoErrors.Invalid("Invalid media variant.") };
+        return await SendAsync(HttpMethod.Get,$"api/assets/{id:D}/{suffix}",mapping,null,ct,range);
+    }
+}
