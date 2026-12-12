@@ -1,0 +1,53 @@
+# Compression module v0.1
+
+Register CompressionModule in lane 01/12's explicit module composition. References exact
+Marb.Contracts and Marb.Core source at lane 01 c8a08be4d90bde20220617eab5a19e6ed0b1327a.
+No shared paths or schema changed. Worker uses IJobQueue and IWorkloadPolicy; no private job queue.
+
+- GET /api/v1/compression/capabilities: modes, current native encoder smoke outcomes,
+  size/duration limits, original retention and supported source format profile. No device paths.
+- POST /api/v1/compression/jobs: scoped asset UUID + policy, Idempotency-Key (8–128 token chars).
+  Example body: {"scope":{"householdId":"uuid","kind":"PrivateUser","scopeId":"uuid"},"assetId":"uuid","policy":{"mode":"ReversibleArchive","maxOutputBytes":1048576}}.
+  PreserveOriginal returns the original UUID and no job. Other modes return HTTP 202 only
+  after the coordinator has admitted quota + durable shared job. No replacement endpoint.
+- GET /api/v1/compression/jobs/{jobId}/result?householdId=uuid&kind=PrivateUser&scopeId=uuid
+  returns public job and committed result; authorize original and derivative separately.
+- Existing shared /api/v1/jobs routes control job status/cancellation.
+- Permission keys compression.create and compression.read are proposals in issue #10;
+  lane 08 must map them to current resource/session grants. No wildcard authorization.
+
+Storage: Compression:Storage:RootPath must be a pre-created private service-owned directory.
+No public static serving. Same-filesystem stage/objects; random object references, not path
+parameters. Sealing atomically renames a complete payload+manifest directory; only the
+coordinator can expose a committed catalog reference. Journal persists reservations/fence
+before payload writes, object intent before rename. Recovery deletes only after coordinator
+proves abandonment, keeps committed object, retains uncertain objects and reservations.
+A lost directory write at power loss, invalid journal, reservation created before journal,
+or ambiguous DB/filesystem commit needs provider/host reconciliation; no claimed fsync
+or multi-host qualification. Root must be protected from symlinks and untrusted writers.
+
+Coordination required (#10):
+- 04/06/05 source readers implement ICompressionSource; verify immutable source version,
+  logical bytes, SHA, format, timestamps and paired flags.
+- 01/08 implement ICompressionCoordinator using real quota/catalog/job services and an
+  atomic DB transaction or durable recoverable outbox. Admit before enqueue, worker
+  reauthorize and verify fence, commit derivative idempotently, resolve ambiguous effects.
+  Account for the temporary snapshot, maximum derivative, receipt and journal budget.
+  Reserve derivative separately before enqueue (conservative double accounting while staged).
+  Quota commit includes the persistent manifest overhead or its actual allocated bytes;
+  logical asset size remains payload bytes. Release temp only after deletion. Reconcile
+  abandoned attempt reservations, expired pending jobs and filesystem orphan bytes.
+  No coordinator implementation is shipped; missing adapters keep transformations unavailable.
+- 02/03 inject IWorkloadPolicy and ICompressionWorkloadSignal using the same host policy.
+  Worker acquires one permit and checks authoritative policy every five seconds; on Gaming
+  it cancels the process and retries later. It cannot promise zero interference.
+  Native tools require restricted INativeProcessRunner and verified immutable binary pins;
+  do not register LocalDevelopmentProcessRunner in production.
+- 12 register module, configure private storage, wire adapters, qualify exact artifacts,
+  build worker/tests on Windows and Linux, run device fixtures only on available hardware.
+
+Native qualification profiles are intentionally narrow: strict P6 RGB image to PNG, SDR
+H.264/MPEG4 MP4 to H.264 fragmented MP4, optional audio/subtitle copy only if exact timing
+and packet checks succeed. HDR, rotations, unknown metadata, paired transforms, unsupported
+geometry, and timing/metadata changes fail without touching originals. No JPEG/HEIC savings
+claim; reversible Brotli rejects non-savings. No destructive replacement, no source deletion.
