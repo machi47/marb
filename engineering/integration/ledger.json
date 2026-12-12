@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "stableMain": "bab2e8a679e5b41adda58900e9521a31b8d61d56",
-  "integrationSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+  "integrationSha": "b3dd16e45c81fd89b0f8e13ed7903f26dd68d29a",
   "milestones": [
     {
       "lane": "12",
@@ -18,35 +18,29 @@
         "repeat source archive hash success",
         "product projects absent, BLOCKED"
       ]
+    },
+    {
+      "lane": "12",
+      "pr": 19,
+      "headSha": "c193205c796756a5a1eda6eb8de95fdde605e424",
+      "mergedSha": "b3dd16e45c81fd89b0f8e13ed7903f26dd68d29a",
+      "reviewedCandidateSha": "d1685201dc57da78dbdf9bec34b62998aad5a181",
+      "runId": 49003337458,
+      "status": "PASS_INFRASTRUCTURE_ONLY",
+      "observations": [
+        "Six hosted jobs passed; actual pinned PostgreSQL restart and persisted row test passed (artifact 16628802879)",
+        "Linux host candidate real Restic, race tests, vet and repeated builds pass; no physical installation"
+      ]
     }
   ],
   "qualification": "BLOCKED",
   "pendingCandidate": {
     "lane": "01",
     "pr": 6,
-    "headSha": "6f7541ddb64dec6e5edf022e085bf6384ef88b5d",
-    "baseSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
-    "candidateSha": "03bed7f234630c5b1d760aa4c366c8267c0463e0",
-    "candidateTree": "0f62321e5744bc5affb8bdd06aab08b2d8b04e14",
-    "runId": 49002637109,
-    "artifacts": {
-      "windows": 16628288277,
-      "linux": 16629370624
-    },
-    "status": "FAIL",
-    "observations": [
-      "Both OS: restore/build/dependency enumeration passed for four production core projects",
-      "Both OS: core test project failed CS9342 GatewayTests.cs header comparison",
-      "Linux: real PostgreSQL and Kestrel startup, OpenAPI and anonymous denial passed",
-      "Linux: DB restart readiness failed; dynamic host-port fixture design is suspect, fixed in lane 12 but not yet reverified",
-      "No NuGet lockfiles",
-      "No merge"
-    ],
-    "localVerification": {
-      "sourceArchiveSha256": "def0039f18490bb4ab8894869ea125881b2aa41a598a8c2000a2c9b253d1cb47",
-      "sourceManifestHashMismatches": 0,
-      "pythonHarnessTestsPassed": 7
-    }
+    "baseSha": "b3dd16e45c81fd89b0f8e13ed7903f26dd68d29a",
+    "headSha": "3934970ee698a984863f8fe2a83ce44f049758ae",
+    "status": "NOT_RUN",
+    "reason": "Peer fixed CS9342, corrected PostgreSQL fixture merged; independent retest required."
   },
   "releaseGates": "No product gate satisfied solely by infrastructure CI.",
   "pendingHostCandidate": {
@@ -65,6 +59,45 @@
         "sha": "c11fb0847ec14e644be66b1573ad8efaeec6329a"
       }
     ],
-    "status": "NOT_RUN"
-  }
+    "status": "PARTIAL",
+    "candidateSha": "dca44e25448053651db84192352681f1fcc5d293",
+    "candidateTree": "48f165ac37162a1e13f35fb8cf3fa7f284bb4c13",
+    "runId": 49003332528,
+    "linuxArtifact": 16629545736,
+    "observations": [
+      "20 Go tests passed with actual Restic recovery execution; race detection and vet passed; repeated binary hash equality for Linux and Windows cross-build",
+      "Shared .NET host production project builds on Linux; PowerShell and shell syntax, static isolation and image lock fields pass",
+      "Actual image pulls, clean install/rollback and physical disks/Windows/WSL remain blocked",
+      "Windows job not yet observed complete"
+    ]
+  },
+  "candidateHistory": [
+    {
+      "lane": "01",
+      "pr": 6,
+      "headSha": "6f7541ddb64dec6e5edf022e085bf6384ef88b5d",
+      "baseSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+      "candidateSha": "03bed7f234630c5b1d760aa4c366c8267c0463e0",
+      "candidateTree": "0f62321e5744bc5affb8bdd06aab08b2d8b04e14",
+      "runId": 49002637109,
+      "artifacts": {
+        "windows": 16628288277,
+        "linux": 16629370624
+      },
+      "status": "FAIL",
+      "observations": [
+        "Both OS: restore/build/dependency enumeration passed for four production core projects",
+        "Both OS: core test project failed CS9342 GatewayTests.cs header comparison",
+        "Linux: real PostgreSQL and Kestrel startup, OpenAPI and anonymous denial passed",
+        "Linux: DB restart readiness failed; dynamic host-port fixture design is suspect, fixed in lane 12 but not yet reverified",
+        "No NuGet lockfiles",
+        "No merge"
+      ],
+      "localVerification": {
+        "sourceArchiveSha256": "def0039f18490bb4ab8894869ea125881b2aa41a598a8c2000a2c9b253d1cb47",
+        "sourceManifestHashMismatches": 0,
+        "pythonHarnessTestsPassed": 7
+      }
+    }
+  ]
 }
