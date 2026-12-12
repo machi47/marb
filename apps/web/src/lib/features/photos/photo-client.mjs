@@ -12,7 +12,9 @@ export function decodePhoto(raw){
   if(!/^(image|video)\/[a-z0-9.+-]+$/i.test(mimeType)||mimeType.toLowerCase()==='image/svg+xml'||!Number.isSafeInteger(v.size)||v.size<=0||
     typeof v.sha256!=='string'||!/^[0-9a-f]{64}$/.test(v.sha256)||typeof v.favorite!=='boolean'||
     typeof v.capturedAt!=='string'||!/(Z|[+-]\d\d:\d\d)$/i.test(v.capturedAt)||!Number.isFinite(Date.parse(v.capturedAt)))throw Error('Invalid photo response.');
-  return {id,name,mimeType,size:v.size,sha256:v.sha256,favorite:v.favorite,capturedAt:v.capturedAt};
+  const motionVideoAssetId=v.motionVideoAssetId==null?null:photoId(v.motionVideoAssetId);
+  if(motionVideoAssetId!==null&&(!mimeType.toLowerCase().startsWith('image/')||motionVideoAssetId===id))throw Error('Invalid motion association.');
+  return {id,name,mimeType,size:v.size,sha256:v.sha256,favorite:v.favorite,capturedAt:v.capturedAt,motionVideoAssetId};
 }
 
 export function decodePhotoPage(raw){

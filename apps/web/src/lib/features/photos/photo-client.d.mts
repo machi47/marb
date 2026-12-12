@@ -1,4 +1,4 @@
-export interface PhotoAsset {id:string;name:string;mimeType:string;size:number;sha256:string;favorite:boolean;capturedAt:string}
+export interface PhotoAsset {id:string;name:string;mimeType:string;size:number;sha256:string;favorite:boolean;capturedAt:string;motionVideoAssetId:string|null}
 export interface PhotoAlbum {id:string;name:string;assetIds:string[]}
 export interface PhotoPage {items:PhotoAsset[];nextCursor:string|null}
 export interface PhotoFilters {cursor?:string|null;query?:string;favorite?:boolean;albumId?:string|null}

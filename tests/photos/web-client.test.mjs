@@ -5,6 +5,8 @@ async function qualify(assert) {
   const row={id,name:'camera.jpg',mimeType:'image/jpeg',size:8,sha256:'a'.repeat(64),favorite:false,capturedAt:'2026-12-12T01:02:03Z'};
   const page={items:[row],nextCursor:null};
   assert(decodePhotoPage(page).items[0].name==='camera.jpg','photo response');
+  assert(decodePhoto({...row,motionVideoAssetId:other}).motionVideoAssetId===other,'paired motion receipt');
+  assert(decodePhoto(row).motionVideoAssetId===null,'unpaired compatibility');
   assert(decodePhotoPage({items:[],nextCursor:null}).items.length===0,'empty response');
   assert(decodeAlbums([{id:other,name:'Camera',assetIds:[id]}])[0].assetIds[0]===id,'album membership');
   const path=assetsPath({query:'a&b + c',cursor:'x+y/=',albumId:id,favorite:true});
@@ -15,6 +17,8 @@ async function qualify(assert) {
     [()=>decodePhotoPage({items:[row,row],nextCursor:null}),'duplicate rows'],
     [()=>decodePhoto({...row,size:-1}),'negative size'],[()=>decodePhoto({...row,sha256:'bad'}),'invalid hash'],
     [()=>decodePhoto({...row,mimeType:'image/svg+xml'}),'active SVG'],
+    [()=>decodePhoto({...row,motionVideoAssetId:id}),'self motion association'],
+    [()=>decodePhoto({...row,mimeType:'video/mp4',motionVideoAssetId:other}),'video cannot be still'],
     [()=>decodePhoto({...row,capturedAt:'2026-12-12T01:02:03'}),'missing timezone'],
     [()=>decodeAlbums([{id:other,name:'A',assetIds:[id,id]}]),'duplicate album membership']
   ]){let failed=false;try{bad();}catch{failed=true;}assert(failed,description);}

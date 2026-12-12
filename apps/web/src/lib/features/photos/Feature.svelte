@@ -74,7 +74,7 @@
     {#each items as asset (context.serverId+':'+context.userId+':'+asset.id)}
       <article>
         <PhotoTile {asset} loader={thumbnail} sessionSignal={context.signal}/>
-        <h3>{asset.name}</h3><p>{new Date(asset.capturedAt).toLocaleDateString()} · {asset.size.toLocaleString()} bytes{asset.favorite?' · Favorite':''}</p>
+        <h3>{asset.name}</h3><p>{new Date(asset.capturedAt).toLocaleDateString()} · {asset.size.toLocaleString()} bytes{asset.favorite?' · Favorite':''}{asset.motionVideoAssetId?' · Paired motion':''}</p>
         {#if onOpenAsset}<button type="button" on:click={()=>openAsset(asset)}>Open</button>{/if}
       </article>
     {/each}
