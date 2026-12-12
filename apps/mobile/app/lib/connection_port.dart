@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:marb_api/marb_api.dart';
 
 class TrustedAccount {
@@ -23,10 +24,11 @@ class PairClaim {
 }
 enum PairApproval { waiting,approved,rejected }
 class ConnectedSession {
-  const ConnectedSession({required this.account,required this.householdId,required this.api});
+  const ConnectedSession({required this.account,required this.householdId,required this.api,this.accessExpiresAt});
   final TrustedAccount account;
   final String householdId;
   final MarbApi api;
+  final DateTime? accessExpiresAt;
 }
 /// The lane 09 bridge is the only implementation allowed to establish a paired
 /// origin, save tokens in its scoped secure vault and open the pinned transport.
@@ -45,6 +47,11 @@ abstract interface class ConnectionPort {
   Future<bool> signOut(TrustedAccount account);
   Future<void> forget(TrustedAccount account);
   void cancelPairing();
+}
+/// Optional native pairing presentation, provided by the networking module.
+abstract interface class NativePairingView {
+  Widget enrollmentView(Future<void> Function(TrustedAccount) onEnrolled);
+  bool get supportsRemoteSignOut;
 }
 class UnavailableConnectionPort implements ConnectionPort {
   const UnavailableConnectionPort();

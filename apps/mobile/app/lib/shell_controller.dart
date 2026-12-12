@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:marb_api/marb_api.dart';
 import 'connection_port.dart';
@@ -27,6 +28,7 @@ class ShellController extends ChangeNotifier {
   String? cursor,notice,moreError;
   bool busy=false,moreBusy=false;
   MarbApi? _api;
+  Timer? _expiry;
   int _epoch=0;
   bool _disposed=false;
   int get epoch=>_epoch;
@@ -37,7 +39,7 @@ class ShellController extends ChangeNotifier {
   bool _current(int epoch)=>!_disposed&&epoch==_epoch;
   void _notify(){if(!_disposed)notifyListeners();}
   void _clear(){
-    _epoch++;
+    _epoch++;_expiry?.cancel();_expiry=null;
     _api?.close();_api=null;server=null;user=null;
     storage=const ReadState.idle();jobs=const ReadState.idle();users=const ReadState.idle();
     cursor=null;moreBusy=false;moreError=null;busy=false;
@@ -74,6 +76,12 @@ class ShellController extends ChangeNotifier {
       final connection=await port.open(account);
       if(!_current(epoch)){connection.api.close();return;}
       _api=connection.api;
+      final expires=connection.accessExpiresAt;
+      if(expires!=null){
+        final remaining=expires.difference(DateTime.now());
+        if(remaining<=Duration.zero)throw const MarbApiException(401,'Session expired.');
+        _expiry=Timer(remaining,(){if(_current(epoch))lock(retainSelection:true,message:'Session expired. Reconnect or pair again.');});
+      }
       if(connection.account.key!=account.key||connection.account.origin!=account.origin||connection.api.origin!=gatewayOrigin(account.origin.toString()))throw const FormatException('Connection identity mismatch');
       final verifiedUser=await connection.api.me();
       if(!_current(epoch))return;

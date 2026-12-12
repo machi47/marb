@@ -1,5 +1,5 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'connection_port.dart';
+import 'native_connection.dart';
 
-// Standalone lane build: fail closed until lane 09's public pinned transport
-// and scoped secure vault adapter are assembled. Never insert fake sessions.
-ConnectionPort createConnectionPort()=>const UnavailableConnectionPort();
+ConnectionPort createConnectionPort()=>NativeConnectionPort(const FlutterSecureStorage());

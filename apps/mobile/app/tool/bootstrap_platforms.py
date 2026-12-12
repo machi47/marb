@@ -43,6 +43,7 @@ def main():
     with info.open("rb") as stream:
         plist=plistlib.load(stream)
     plist["CFBundleDisplayName"]="Marb"
+    plist["NSCameraUsageDescription"]="Marb scans one-time pairing invitations from your trusted server."
     plist["NSLocalNetworkUsageDescription"]="Marb connects to your own trusted household cloud."
     if plist.get("NSAppTransportSecurity",{}).get("NSAllowsArbitraryLoads"):
         raise RuntimeError("Unsafe ATS configuration")

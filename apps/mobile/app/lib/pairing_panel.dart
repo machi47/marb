@@ -38,8 +38,11 @@ class _PairingPanelState extends State<PairingPanel>{
   Future<void> _start()=>_run((e)async{
     final invite=_invitation;
     if(invite==null||!_confirmed)return;
-    final claim=await widget.port.claim(invite,_name.text.trim());
-    if(_current(e))setState((){_claim=claim;_invitation=null;});
+    setState((){_invitation=null;_confirmed=false;});
+    try {
+      final claim=await widget.port.claim(invite,_name.text.trim());
+      if(_current(e))setState(()=>_claim=claim);
+    }catch(_){throw const MarbApiException(0,'Claim result could not be confirmed. Request a new invitation.');}
   });
   Future<void> _poll()=>_run((e)async{
     final claim=_claim;if(claim==null)return;

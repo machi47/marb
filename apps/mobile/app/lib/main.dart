@@ -126,6 +126,13 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(local?'Remove':'Sign out'))]));
     if(confirmed==true&&mounted)await controller.signOut(account,localOnly:local);
   }
+  Future<void> _showNativePairing(NativePairingView port) async {
+    final view=port.enrollmentView(controller.enrolled);
+    try {
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>Scaffold(
+        appBar:AppBar(title:const Text('Pair this device')),body:SafeArea(child:view))));
+    } finally {widget.port.cancelPairing();}
+  }
   List<Widget> _settings()=>[
     MarbPanel(title:'Appearance',child:DropdownButtonFormField<ThemeMode>(
       key:ValueKey(widget.themeMode),initialValue:widget.themeMode,decoration:const InputDecoration(labelText:'Theme'),
@@ -137,13 +144,21 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
         if(controller.selected?.key==account.key)const Text('Selected'),
         Wrap(spacing:8,runSpacing:8,children:[
           FilledButton.tonal(onPressed:controller.busy?null:()=>controller.select(account),child:const Text('Select')),
-          OutlinedButton(onPressed:controller.busy?null:()=>_confirmRemove(account,false),child:const Text('Sign out')),
+          if(widget.port is! NativePairingView||(widget.port as NativePairingView).supportsRemoteSignOut)
+            OutlinedButton(onPressed:controller.busy?null:()=>_confirmRemove(account,false),child:const Text('Sign out')),
           TextButton(onPressed:controller.busy?null:()=>_confirmRemove(account,true),child:const Text('Remove locally')),
         ]),
       ]),
       if(controller.selected!=null)TextButton(onPressed:()=>controller.lock(),child:const Text('Lock local view')),
     ])),
-    PairingPanel(port:widget.port,onEnrolled:controller.enrolled),
+    if(widget.port is NativePairingView)
+      MarbPanel(title:'Pair this device',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        const Text('Use an invitation from a trusted Marb administrator. Review the server address and certificate fingerprint, then compare the approval code.'),
+        FilledButton(onPressed:controller.busy?null:()=>_showNativePairing(widget.port as NativePairingView),child:const Text('Scan or enter invitation')),
+        if(!(widget.port as NativePairingView).supportsRemoteSignOut)
+          const Text('Remote sign-out is not available in this native build. Remove locally, then revoke the device from an authorized session.'),
+      ]))
+    else PairingPanel(port:widget.port,onEnrolled:controller.enrolled),
     if(controller.user?.role=='admin')MarbPanel(title:'Household members',child:_read(controller.users,(data)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       const Text('Read-only list authorized by the gateway.'),
       if(data.isEmpty)const Text('No members returned.'),
