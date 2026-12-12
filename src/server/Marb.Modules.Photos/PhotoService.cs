@@ -332,6 +332,40 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         await PhotoJournal.SaveAsync(dir,t,ct);
         return t.Item;
     }
+    // Both verified catalog entries must remain private, byte-valid and owned by the same provider user.
+    // An intent is durable before the provider mutation; retries cannot replace a different link.
+    public async Task<PhotoItem> LinkMotionAsync(OwnerScope scope,Guid stillId,Guid videoId,CancellationToken ct)
+    {
+        if (stillId == Guid.Empty || videoId == Guid.Empty || stillId == videoId)
+            throw PhotoErrors.Invalid("Two distinct verified photo components are required.");
+        using var guard = await journal.EnterAsync(scope,ct);
+        var dir = journal.Scope(scope);
+        var still = await AssetAsync(scope,dir,stillId,ct);
+        var video = await AssetAsync(scope,dir,videoId,ct);
+        if (!still.Input.MimeType.StartsWith("image/",StringComparison.Ordinal) ||
+            !video.Input.MimeType.StartsWith("video/",StringComparison.Ordinal) ||
+            still.ProviderUserId != video.ProviderUserId || still.ProviderId == video.ProviderId)
+            throw PhotoErrors.Conflict("Motion components do not belong to a compatible private pair.");
+        if ((still.MotionIntentAssetId.HasValue && still.MotionIntentAssetId != videoId) ||
+            (still.MotionVideoAssetId.HasValue && still.MotionVideoAssetId != videoId))
+            throw PhotoErrors.Conflict("This still has a different motion association or unresolved intent.");
+        var mapping = await immich.OpenAsync(scope,still.ProviderUserId,"photos.update",stillId,ct);
+        // Resolve the video separately to reauthorize both resources through the protected store.
+        var videoMapping = await immich.OpenAsync(scope,video.ProviderUserId,"photos.update",videoId,ct);
+        await immich.VerifyAsync(mapping,still.ProviderId!.Value,still.Input,ct);
+        await immich.VerifyAsync(videoMapping,video.ProviderId!.Value,video.Input,ct);
+        if (!still.MotionIntentAssetId.HasValue)
+        {
+            still = still with { MotionIntentAssetId = videoId };
+            await PhotoJournal.SaveAsync(dir,still,ct);
+        }
+        await immich.LinkMotionAsync(mapping,still.ProviderId.Value,video.ProviderId.Value,ct);
+        await immich.VerifyAsync(mapping,still.ProviderId.Value,still.Input,ct);
+        await immich.VerifyAsync(videoMapping,video.ProviderId.Value,video.Input,ct);
+        still = still with { MotionVideoAssetId = videoId };
+        await PhotoJournal.SaveAsync(dir,still,ct);
+        return still.Item;
+    }
     public async Task<PhotoItem> GetAsync(OwnerScope scope,Guid id,CancellationToken ct)
     {
         using var guard = await journal.EnterAsync(scope,ct);

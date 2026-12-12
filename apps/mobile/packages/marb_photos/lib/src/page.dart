@@ -133,7 +133,7 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
           leading:widget.thumbnail==null?Icon(a.mimeType.startsWith('video/')?Icons.movie:Icons.photo):
             _Thumbnail(key:ValueKey(a.id),asset:a,loader:widget.thumbnail!),
           title:Text(a.name,maxLines:1,overflow:TextOverflow.ellipsis),
-          subtitle:Text('${a.capturedAt.toLocal()} · ${a.size} bytes'),
+          subtitle:Text('${a.capturedAt.toLocal()} · ${a.size} bytes${a.motionVideoAssetId!=null?' · paired motion':''}'),
           trailing:IconButton(icon:Icon(a.favorite?Icons.favorite:Icons.favorite_border),
             onPressed:widget.mutations==null?null:()=>_favorite(a)),
           onTap:widget.onOpenAsset==null?null:()=>widget.onOpenAsset!(a));

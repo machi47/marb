@@ -35,11 +35,19 @@ class PhotoQueue {
   static Future<PhotoQueue> open(MarbFeatureContext context,Directory protectedDirectory) async {
     await protectedDirectory.create(recursive:true);
     final scope=_scope(context);
-    final db=await openDatabase('${protectedDirectory.path}/marb-photo-$scope.sqlite',version:1,
+    final db=await openDatabase('${protectedDirectory.path}/marb-photo-$scope.sqlite',version:2,
+      onUpgrade:(d,oldVersion,newVersion)async {
+        if(oldVersion<2){
+          for(final column in ['motion_key TEXT','motion_upload TEXT','motion_hash TEXT','motion_size INTEGER','motion_offset INTEGER NOT NULL DEFAULT 0','motion_remote TEXT']){
+            await d.execute('ALTER TABLE queue ADD COLUMN $column');
+          }
+          await d.rawUpdate("UPDATE queue SET state='pending',next=0,tries=0,error=NULL WHERE state='blocked' AND error='Paired Live Photo is not supported yet.'");
+        }
+      },
       onConfigure:(d)=>d.execute('PRAGMA foreign_keys=ON'),
       onCreate:(d,_) async {
         await d.execute('CREATE TABLE selected (album TEXT PRIMARY KEY, page INTEGER NOT NULL DEFAULT 0)');
-        await d.execute('CREATE TABLE queue (local TEXT NOT NULL, revision TEXT NOT NULL, key TEXT NOT NULL UNIQUE, state TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0, lease TEXT, lease_until INTEGER, upload TEXT, hash TEXT, size INTEGER, offset INTEGER NOT NULL DEFAULT 0, remote TEXT, error TEXT, PRIMARY KEY(local,revision))');
+        await d.execute('CREATE TABLE queue (local TEXT NOT NULL, revision TEXT NOT NULL, key TEXT NOT NULL UNIQUE, state TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0, lease TEXT, lease_until INTEGER, upload TEXT, hash TEXT, size INTEGER, offset INTEGER NOT NULL DEFAULT 0, remote TEXT, error TEXT, motion_key TEXT, motion_upload TEXT, motion_hash TEXT, motion_size INTEGER, motion_offset INTEGER NOT NULL DEFAULT 0, motion_remote TEXT, PRIMARY KEY(local,revision))');
         await d.execute('CREATE TABLE membership (local TEXT NOT NULL, revision TEXT NOT NULL, album TEXT NOT NULL, PRIMARY KEY(local,revision,album), FOREIGN KEY(local,revision) REFERENCES queue(local,revision) ON DELETE CASCADE, FOREIGN KEY(album) REFERENCES selected(album) ON DELETE CASCADE)');
         await d.execute('CREATE INDEX queue_pending ON queue(state,next,lease_until)');
       });
@@ -63,8 +71,7 @@ class PhotoQueue {
       for(final a in assets) {
         if(a.isTrashed || (a.type!=AssetType.image && a.type!=AssetType.video)) continue;
         final r=_revision(a);
-        await tx.insert('queue',{'local':a.id,'revision':r,'key':_uuid.v4(),'state':a.isLivePhoto?'blocked':'pending',
-          if(a.isLivePhoto)'error':'Paired Live Photo is not supported yet.'},conflictAlgorithm:ConflictAlgorithm.ignore);
+        await tx.insert('queue',{'local':a.id,'revision':r,'key':_uuid.v4(),'state':'pending',if(a.isLivePhoto)'motion_key':_uuid.v4()},conflictAlgorithm:ConflictAlgorithm.ignore);
         await tx.insert('membership',{'local':a.id,'revision':r,'album':album},conflictAlgorithm:ConflictAlgorithm.ignore);
         await tx.rawUpdate("UPDATE queue SET state='superseded',lease=NULL,lease_until=NULL WHERE local=? AND revision<>? AND state IN ('pending','retry','blocked')",[a.id,r]);
       }
@@ -101,7 +108,7 @@ class PhotoQueue {
     return {for(final r in rows)r['state'] as String:r['n'] as int};
   }
   Future<void> retryBlocked()async {
-    // Paired assets and modified originals are deliberately not re-enabled without a new revision.
+    // Modified or unsupported originals require a new revision or explicit operator review.
     await db.rawUpdate("UPDATE queue SET state='retry',next=0,tries=0,error=NULL WHERE state='blocked' AND error IN ('Permission or source unavailable.','Session or permission required.')");
   }
   Future<void> close()=>db.close();
@@ -147,36 +154,27 @@ class PhotoBackup {
     if(s.hash!=digest || s.size!=size || (id!=null && s.id!=id) || s.cancelled)
       throw const BackupBlocked('Gateway upload does not match this original.');
   }
-  Future<void> _one(Map<String,Object?> row,DateTime deadline,void Function(BackupProgress)? progress)async {
+  Future<String> _component(Map<String,Object?> row,AssetEntity asset,File original,String name,String mime,
+      DateTime deadline,void Function(BackupProgress)? progress,{bool motion=false,int baseOffset=0,int? totalSize})async {
     void checkTime(){if(_stop||DateTime.now().isAfter(deadline))throw const BackupPaused();}
-    checkTime();
-    await _requirePermission();
-    if(!await queue.stillSelected(row))throw const BackupPaused();
-    final asset=await AssetEntity.fromId(row['local'] as String);
-    if(asset==null||asset.isTrashed)throw const BackupBlocked('Permission or source unavailable.');
-    if(_revision(asset)!=row['revision'])throw const BackupBlocked('Original changed; rescan before retry.');
-    if(asset.isLivePhoto)throw const BackupBlocked('Paired Live Photo is not supported yet.');
-    // Never use .file (may be compressed), never delete plugin or device files.
-    final original=await asset.originFile;
-    if(original==null)throw const BackupBlocked('Permission or source unavailable.');
+    final prefix=motion?'motion_':'';
     final size=await original.length();
     if(size<=0||size>10*1024*1024*1024)throw const BackupBlocked('Original is empty or exceeds supported size.');
-    final mime=await asset.mimeTypeAsync;
-    if(mime==null||!(mime.startsWith('image/')||mime.startsWith('video/')))
-      throw const BackupBlocked('Unsupported original media type.');
-    final name=await asset.titleAsync;
-    if(name.isEmpty)throw const BackupBlocked('Original filename unavailable.');
-    // Hash in bounded stream chunks, with cancellation between chunks.
+    if(!(mime.startsWith('image/')||mime.startsWith('video/'))||name.isEmpty)
+      throw const BackupBlocked('Unsupported original media type or filename.');
+    checkTime();
     final digest=await sha256.bind(original.openRead().map((bytes){checkTime();return bytes;})).first;
     final hash=digest.toString();
-    if(row['hash']!=null && (row['hash']!=hash||row['size']!=size))
+    if(row['${prefix}hash']!=null&&(row['${prefix}hash']!=hash||row['${prefix}size']!=size))
       throw const BackupBlocked('Original changed; rescan before retry.');
-    await queue.update(row,{'hash':hash,'size':size});
-    checkTime();
-    var state=await api.start(row['key'] as String,{'name':name,'mimeType':mime,'size':size,'sha256':hash,
+    final key=(row['${prefix}key'] as String?)??_uuid.v4();
+    await queue.update(row,{'${prefix}key':key,'${prefix}hash':hash,'${prefix}size':size});
+    checkTime();await _requirePermission();
+    if(!await queue.stillSelected(row))throw const BackupPaused();
+    var state=await api.start(key,{'name':name,'mimeType':mime,'size':size,'sha256':hash,
       'capturedAt':asset.createDateTime.toUtc().toIso8601String(),'modifiedAt':asset.modifiedDateTime.toUtc().toIso8601String()});
-    _checkState(state,hash,size,id:row['upload'] as String?);
-    await queue.update(row,{'upload':state.id,'offset':state.offset});
+    _checkState(state,hash,size,id:row['${prefix}upload'] as String?);
+    await queue.update(row,{'${prefix}upload':state.id,'${prefix}offset':state.offset});
     if(!state.verified){
       final reader=await original.open(mode:FileMode.read);
       try{
@@ -197,8 +195,8 @@ class PhotoBackup {
           _checkState(next,hash,size,id:state.id);
           if(next.offset<=offset)throw const MarbApiException(0,'Chunk was not acknowledged; retry later.');
           state=next;
-          await queue.update(row,{'offset':state.offset});
-          progress?.call(BackupProgress(asset.id,state.offset,size));
+          await queue.update(row,{'${prefix}offset':state.offset});
+          progress?.call(BackupProgress(asset.id,baseOffset+state.offset,totalSize??size));
         }
       }finally{await reader.close();}
       checkTime();await _requirePermission();
@@ -208,7 +206,55 @@ class PhotoBackup {
       _checkState(state,hash,size,id:expectedId);
     }
     if(!state.verified||state.assetId==null)throw const BackupBlocked('Gateway did not verify the original.');
-    await queue.update(row,{'state':'verified','remote':state.assetId,'offset':size,'error':null},release:true);
+    if(row['${prefix}remote']!=null&&row['${prefix}remote']!=state.assetId)
+      throw const BackupBlocked('Gateway original identity changed.');
+    await queue.update(row,{'${prefix}remote':state.assetId,'${prefix}offset':size});
+    progress?.call(BackupProgress(asset.id,baseOffset+size,totalSize??size));
+    return state.assetId!;
+  }
+  Future<void> _one(Map<String,Object?> row,DateTime deadline,void Function(BackupProgress)? progress)async {
+    void checkTime(){if(_stop||DateTime.now().isAfter(deadline))throw const BackupPaused();}
+    checkTime();await _requirePermission();
+    if(!await queue.stillSelected(row))throw const BackupPaused();
+    final asset=await AssetEntity.fromId(row['local'] as String);
+    if(asset==null||asset.isTrashed)throw const BackupBlocked('Permission or source unavailable.');
+    if(_revision(asset)!=row['revision'])throw const BackupBlocked('Original changed; rescan before retry.');
+    // Platform-returned original resources; do not use compressed getters or delete cache/device files.
+    final original=await asset.originFile;
+    if(original==null)throw const BackupBlocked('Permission or source unavailable.');
+    final mime=await asset.mimeTypeAsync;
+    if(mime==null||!(mime.startsWith('image/')||mime.startsWith('video/')))
+      throw const BackupBlocked('Unsupported original media type.');
+    final name=await asset.titleAsync;
+    final stillSize=await original.length();
+    String remote;
+    if(asset.isLivePhoto){
+      if(!Platform.isIOS||!mime.startsWith('image/'))throw const BackupBlocked('Unsupported paired media platform.');
+      checkTime();
+      final motionFile=await asset.originFileWithSubtype;
+      final motionName=await asset.titleAsyncWithSubtype;
+      if(motionFile==null||motionFile.path==original.path||motionName.isEmpty)
+        throw const BackupBlocked('Permission or source unavailable.');
+      final lower=motionName.toLowerCase();
+      final motionMime=lower.endsWith('.mov')?'video/quicktime':lower.endsWith('.mp4')?'video/mp4':null;
+      if(motionMime==null)throw const BackupBlocked('Unsupported paired video container.');
+      final total=stillSize+await motionFile.length();
+      remote=await _component(row,asset,original,name,mime,deadline,progress,totalSize:total);
+      final motionRemote=await _component(row,asset,motionFile,motionName,motionMime,deadline,progress,
+        motion:true,baseOffset:stillSize,totalSize:total);
+      checkTime();await _requirePermission();
+      if(!await queue.stillSelected(row))throw const BackupPaused();
+      // Verify the current local revision before linking; only this paired receipt marks the row verified.
+      final current=await AssetEntity.fromId(asset.id);
+      if(current==null||current.isTrashed||_revision(current)!=row['revision'])
+        throw const BackupBlocked('Original changed; rescan before retry.');
+      final linked=await api.linkMotion(remote,motionRemote);
+      if(linked.id!=remote||linked.motionVideoAssetId!=motionRemote)
+        throw const BackupBlocked('Gateway did not verify the paired original.');
+    }else{
+      remote=await _component(row,asset,original,name,mime,deadline,progress);
+    }
+    await queue.update(row,{'state':'verified','remote':remote,'offset':stillSize,'error':null},release:true);
   }
   /// Returns real persisted state. No fake successful backup when session, provider or permission is missing.
   Future<Map<String,int>> run({Duration budget=const Duration(minutes:8),int maxAssets=30,

@@ -101,7 +101,7 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhoto
             throw PhotoErrors.Unavailable("Unexpected Immich upload response.");
         return result;
     }
-    public async Task AssertOwnedAsync(PhotoMapping mapping, Guid id, CancellationToken ct)
+    private async Task<JsonElement> OwnedMetadataAsync(PhotoMapping mapping, Guid id, CancellationToken ct)
     {
         using var r = await SendAsync(HttpMethod.Get,$"api/assets/{id:D}",mapping,null,ct);
         var j = await JsonAsync(r,ct);
@@ -110,6 +110,35 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhoto
             trashed.ValueKind != JsonValueKind.False || !j.TryGetProperty("isOffline",out var offline) ||
             offline.ValueKind != JsonValueKind.False)
             throw PhotoErrors.Unavailable("Provider asset is not an available owned original.");
+        return j;
+    }
+    public async Task AssertOwnedAsync(PhotoMapping mapping, Guid id, CancellationToken ct) =>
+        _ = await OwnedMetadataAsync(mapping,id,ct);
+    private static Guid? MotionLink(JsonElement j)
+    {
+        if (!j.TryGetProperty("livePhotoVideoId",out var link))
+            throw PhotoErrors.Unavailable("Provider motion association is not observable.");
+        if (link.ValueKind == JsonValueKind.Null) return null;
+        if (link.ValueKind != JsonValueKind.String || !link.TryGetGuid(out var id) || id == Guid.Empty)
+            throw PhotoErrors.Unavailable("Invalid provider motion association.");
+        return id;
+    }
+    public async Task LinkMotionAsync(PhotoMapping mapping, Guid still, Guid video,CancellationToken ct)
+    {
+        await AssertOwnedAsync(mapping,video,ct);
+        var current = MotionLink(await OwnedMetadataAsync(mapping,still,ct));
+        if (current.HasValue && current != video)
+            throw PhotoErrors.Conflict("The still already has a different motion component; no replacement is permitted.");
+        if (!current.HasValue)
+        {
+            using var r = await SendAsync(HttpMethod.Patch,$"api/assets/{still:D}",mapping,
+                JsonContent.Create(new { livePhotoVideoId = video }),ct);
+            if (MotionLink(await JsonAsync(r,ct)) != video)
+                throw PhotoErrors.Unavailable("Provider did not confirm the motion association.");
+        }
+        if (MotionLink(await OwnedMetadataAsync(mapping,still,ct)) != video)
+            throw PhotoErrors.Unavailable("Provider motion association could not be verified.");
+        await AssertOwnedAsync(mapping,video,ct);
     }
     public async Task VerifyAsync(PhotoMapping mapping, Guid providerId, PhotoStart expected, CancellationToken ct)
     {

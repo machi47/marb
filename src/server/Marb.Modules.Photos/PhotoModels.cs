@@ -5,10 +5,11 @@ public sealed record PhotoStart(string Name, string MimeType, long Size, string 
     DateTimeOffset CapturedAt, DateTimeOffset ModifiedAt);
 public sealed record UploadState(Guid Id, long Offset, long Size, bool Verified, Guid? AssetId, string Sha256, bool Cancelled = false);
 public sealed record PhotoItem(Guid Id, string Name, string MimeType, long Size, string Sha256,
-    DateTimeOffset CapturedAt, DateTimeOffset ModifiedAt, bool Favorite);
+    DateTimeOffset CapturedAt, DateTimeOffset ModifiedAt, bool Favorite, Guid? MotionVideoAssetId = null);
 public sealed record PhotoAlbum(Guid Id, string Name, IReadOnlyList<Guid> AssetIds);
 public sealed record AlbumInput(string Name, Guid[] AssetIds);
 public sealed record FavoriteInput(bool Favorite);
+public sealed record MotionInput(Guid VideoAssetId);
 
 public sealed class PhotoOptions
 {
@@ -30,13 +31,14 @@ internal sealed record Transfer(Guid Id, PhotoStart Input, Guid ProviderUserId, 
     long Offset = 0, Guid? OriginalReservation = null, Guid? TemporaryReservation = null,
     Guid? ProviderId = null, Guid? CatalogId = null, bool Charged = false, bool Verified = false,
     bool Favorite = false, bool TemporaryReleased = false, bool ProviderAttempted = false,
-    bool Cancelled = false, bool OriginalReleased = false, DateTimeOffset? LeaseExpiresAt = null)
+    bool Cancelled = false, bool OriginalReleased = false, DateTimeOffset? LeaseExpiresAt = null,
+    Guid? MotionIntentAssetId = null, Guid? MotionVideoAssetId = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public UploadState Public => new(Id, Offset, Input.Size, Verified, Verified ? CatalogId : null, Input.Sha256, Cancelled);
     [System.Text.Json.Serialization.JsonIgnore]
     public PhotoItem Item => new(CatalogId!.Value, Input.Name, Input.MimeType, Input.Size,
-        Input.Sha256, Input.CapturedAt, Input.ModifiedAt, Favorite);
+        Input.Sha256, Input.CapturedAt, Input.ModifiedAt, Favorite, MotionVideoAssetId);
 }
 internal sealed record StartReceipt(Guid UploadId, PhotoStart Input);
 internal static class PhotoErrors

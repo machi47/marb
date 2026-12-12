@@ -59,6 +59,12 @@ public sealed class PhotosModule : IMarbModule
             await svc.ListAsync(await ScopeAsync(h,"photos.read"),cursor,limit ?? 50,query,favorite,albumId,h.RequestAborted));
         photos.MapPut("/assets/{id:guid}/favorite",async (HttpContext h,Guid id,FavoriteInput input,PhotoService svc) =>
             await svc.FavoriteAsync(await ScopeAsync(h,"photos.favorite",id),id,input.Favorite,h.RequestAborted));
+        photos.MapPut("/assets/{id:guid}/motion",async (HttpContext h,Guid id,MotionInput input,PhotoService svc) =>
+        {
+            var scope = await ScopeAsync(h,"photos.update",id);
+            await ModuleComposition.RequireScopeAsync(h,scope,"photos.update",input.VideoAssetId);
+            return await svc.LinkMotionAsync(scope,id,input.VideoAssetId,h.RequestAborted);
+        });
         photos.MapGet("/albums",async (HttpContext h,PhotoService svc) =>
             await svc.AlbumsAsync(await ScopeAsync(h,"photos.read"),h.RequestAborted));
         photos.MapPut("/albums/{id:guid}",async (HttpContext h,Guid id,AlbumInput input,PhotoService svc) =>

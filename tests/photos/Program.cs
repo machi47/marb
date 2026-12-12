@@ -110,6 +110,89 @@ public async Task ProviderOwnerAndByteIntegrityFailClosed()
     await Fails(503,()=>client.OpenAsync(scope,Guid.NewGuid(),"photos.upload",null,ct));
     await Fails(403,()=>client.OpenAsync(scope with {ScopeId=Guid.NewGuid()},null,"photos.upload",null,ct));
 }
+
+[Fact]
+public async Task MotionPairRequiresTwoVerifiedOwnedAssetsAndReplays()
+{
+    var ct=CancellationToken.None;
+    var root=Path.Combine(Path.GetTempPath(),"marb-photo-pair-"+Guid.NewGuid().ToString("N"));
+    var scope=new OwnerScope(Guid.NewGuid(),ScopeKind.PrivateUser,Guid.NewGuid());
+    var owner=Guid.NewGuid();
+    var opts=new PhotoOptions{StagingRoot=root,ImmichOrigin="https://immich.invalid/"};
+    var handler=new PairHandler(owner);
+    using var http=new HttpClient(handler);
+    var client=new ImmichClient(http,opts,new TestAccounts(scope,owner),NullLogger<ImmichClient>.Instance);
+    var quotas=new TestQuotas();var catalog=new TestCatalog();
+    try
+    {
+        Guid still,video,other;
+        using(var journal=new PhotoJournal(opts))
+        {
+            var service=new PhotoService(opts,journal,client,quotas,catalog,catalog);
+            async Task<Guid> Upload(string name,string mime,byte[] bytes)
+            {
+                var id=Guid.NewGuid();
+                await service.StartAsync(scope,id,new(name,mime,bytes.Length,Convert.ToHexStringLower(SHA256.HashData(bytes)),DateTimeOffset.UtcNow,DateTimeOffset.UtcNow),ct);
+                await service.AppendAsync(scope,id,0,bytes.Length,new MemoryStream(bytes),ct);
+                return (await service.FinishAsync(scope,id,ct)).AssetId!.Value;
+            }
+            still=await Upload("still.jpg","image/jpeg",[1,2,3]);
+            video=await Upload("motion.mov","video/quicktime",[4,5,6]);
+            other=await Upload("other.mov","video/quicktime",[7,8,9]);
+            await Fails(409,()=>service.LinkMotionAsync(scope,video,still,ct));
+            await Fails(404,()=>service.LinkMotionAsync(scope,still,Guid.NewGuid(),ct));
+            handler.LoseLinkResponse=true;
+            await Fails(503,()=>service.LinkMotionAsync(scope,still,video,ct));
+            Check((await service.GetAsync(scope,still,ct)).MotionVideoAssetId is null,"unknown provider link is not reported committed");
+            await Fails(409,()=>service.LinkMotionAsync(scope,still,other,ct));
+        }
+        using(var journal=new PhotoJournal(opts))
+        {
+            var service=new PhotoService(opts,journal,client,quotas,catalog,catalog);
+            var result=await service.LinkMotionAsync(scope,still,video,ct);
+            Check(result.MotionVideoAssetId==video&&handler.LinkWrites==1,"durable pair intent reconciled without second write");
+            await Fails(409,()=>service.LinkMotionAsync(scope,still,other,ct));
+            await Fails(404,()=>service.LinkMotionAsync(scope with {ScopeId=Guid.NewGuid()},still,video,ct));
+            Check(quotas.Commits==3,"each original charged once, association adds no payload");
+        }
+    }
+    finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+}
+}
+sealed class PairHandler(Guid owner):HttpMessageHandler
+{
+    private readonly Dictionary<Guid,byte[]> assets=[];
+    private readonly Dictionary<Guid,Guid> links=[];
+    public bool LoseLinkResponse;
+    public int LinkWrites;
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken ct)
+    {
+        var path=req.RequestUri!.AbsolutePath;
+        if(path=="/api/server/version")return Json(new {major=3,minor=4,patch=2});
+        if(path=="/api/users/me")return Json(new {id=owner,isAdmin=false});
+        if(path=="/api/assets"&&req.Method==HttpMethod.Post)
+        {
+            var part=((MultipartFormDataContent)req.Content!).Single(x=>x.Headers.ContentDisposition!.Name!.Trim('"')=="assetData");
+            var bytes=await part.ReadAsByteArrayAsync(ct);var id=Guid.NewGuid();assets.Add(id,bytes);
+            return Json(new {id,status="created"});
+        }
+        var parts=path.Split('/',StringSplitOptions.RemoveEmptyEntries);
+        if(parts.Length>=3&&parts[0]=="api"&&parts[1]=="assets"&&Guid.TryParse(parts[2],out var asset)&&assets.TryGetValue(asset,out var content))
+        {
+            if(parts.Length==4&&parts[3]=="original")return new(HttpStatusCode.OK){Content=new ByteArrayContent(content)};
+            if(req.Method==HttpMethod.Patch)
+            {
+                using var body=System.Text.Json.JsonDocument.Parse(await req.Content!.ReadAsStringAsync(ct));
+                var video=body.RootElement.GetProperty("livePhotoVideoId").GetGuid();
+                if(!assets.ContainsKey(video))return new(HttpStatusCode.NotFound);
+                links[asset]=video;LinkWrites++;
+                if(LoseLinkResponse){LoseLinkResponse=false;throw new HttpRequestException("lost synthetic link response");}
+            }
+            return Json(new {ownerId=owner,isTrashed=false,isOffline=false,livePhotoVideoId=links.TryGetValue(asset,out var linked)?(Guid?)linked:null});
+        }
+        return new(HttpStatusCode.NotFound);
+    }
+    private static HttpResponseMessage Json(object o)=>new(HttpStatusCode.OK){Content=JsonContent.Create(o)};
 }
 sealed class ProviderHandler(Guid owner,byte[] fixture):HttpMessageHandler
 {

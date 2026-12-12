@@ -43,6 +43,7 @@ class PhotoAsset {
     final j = jsonObject(raw);
     id = photoId(j['id']); name = requiredString(j['name']); mimeType = requiredString(j['mimeType']);
     size = _integer(j['size']); hash = photoHash(j['sha256']); favorite = _bool(j['favorite']);
+    motionVideoAssetId=j['motionVideoAssetId']==null?null:photoId(j['motionVideoAssetId']);
     capturedAt = DateTime.parse(requiredString(j['capturedAt'])).toUtc();
     if (!(mimeType.startsWith('image/') || mimeType.startsWith('video/')) || size == 0) {
       throw const FormatException('Invalid photo asset');
@@ -52,6 +53,7 @@ class PhotoAsset {
   late final int size;
   late final bool favorite;
   late final DateTime capturedAt;
+  late final String? motionVideoAssetId;
 }
 class PhotoAlbum {
   PhotoAlbum.fromJson(Object? raw) {
@@ -122,6 +124,15 @@ class PhotoTransferApi {
       PhotoAsset.fromJson(await request('PUT','/api/v1/photos/assets/${photoId(id)}/favorite',
         headers:{'Content-Type':'application/json'},body:Uint8List.fromList(utf8.encode(jsonEncode({'favorite':favorite}))),
         timeout:const Duration(seconds:30)));
+  Future<PhotoAsset> linkMotion(String stillId,String videoId) async {
+    final still=photoId(stillId),video=photoId(videoId);
+    if(still==video)throw ArgumentError('Motion pair components must differ');
+    final result=PhotoAsset.fromJson(await request('PUT','/api/v1/photos/assets/${still}/motion',
+      headers:{'Content-Type':'application/json'},body:Uint8List.fromList(utf8.encode(jsonEncode({'videoAssetId':video}))),
+      timeout:const Duration(minutes:10)));
+    if(result.id!=still||result.motionVideoAssetId!=video)throw const FormatException('Motion pair was not confirmed');
+    return result;
+  }
   Future<PhotoAlbum> createAlbum(String id,String name,List<String> assets) async =>
       PhotoAlbum.fromJson(await request('PUT','/api/v1/photos/albums/${photoId(id)}',
         headers:{'Content-Type':'application/json'},
