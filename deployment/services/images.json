@@ -4,28 +4,32 @@
   "qualification": "candidate; release and image identity are distinct; live security and adapter qualification required",
   "images": {
     "PHOTO": {
-      "tag": "ghcr.io/immich-app/immich-server:v3.2.2",
-      "source": "https://github.com/immich-app/immich/releases/tag/v3.2.2",
+      "tag": "ghcr.io/immich-app/immich-server:v3.4.2",
+      "source": "https://github.com/immich-app/immich/actions/runs/44388994720/job/135185799571",
       "license": "AGPL-3.0 (see upstream LICENSE)",
-      "migration": "No in-place downgrade; restore matching database and assets."
+      "migration": "No in-place downgrade; restore matching database and assets.",
+      "digest": "sha256:998085bc4f5df387f09d22317cfa09c9af10ed2fa28a152f9c2ef51d01ca1b60",
+      "source_commit": "b6b4b80df113656bfa4872cab31c7319e89438a9"
     },
     "ML": {
-      "tag": "ghcr.io/immich-app/immich-machine-learning:v3.2.2",
-      "source": "https://github.com/immich-app/immich/tree/v3.2.2/machine-learning",
+      "tag": "ghcr.io/immich-app/immich-machine-learning:v3.4.2",
+      "source": "https://github.com/immich-app/immich/actions/runs/44388994720/job/135185800585",
       "license": "AGPL-3.0; downloaded models have separate terms",
-      "migration": "Match photo server release."
+      "migration": "Match photo server release.",
+      "digest": "sha256:308c1428b423df1463cfe723a1577dd980ce4e6eb741eff5fca8eda5f9e814bc",
+      "source_commit": "b6b4b80df113656bfa4872cab31c7319e89438a9"
     },
     "PHOTO_DB": {
       "tag": "ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0",
       "digest": "sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23",
-      "source": "https://github.com/immich-app/immich/blob/v3.2.2/docker/docker-compose.yml",
+      "source": "https://github.com/immich-app/immich/blob/v3.4.2/docker/docker-compose.yml",
       "license": "PostgreSQL; VectorChord AGPL-3.0; extension/component terms require inventory",
       "migration": "PG14 with upstream extension versions; never mount into different PG major."
     },
     "CACHE": {
       "tag": "docker.io/valkey/valkey:9",
-      "digest": "sha256:70739f85ad2ee01a726a965584a0f94895f01b0c60b3cc8b0aeef11eaa6888cf",
-      "source": "https://github.com/immich-app/immich/blob/v3.2.2/docker/docker-compose.yml",
+      "digest": "sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd",
+      "source": "https://github.com/immich-app/immich/blob/v3.4.2/docker/docker-compose.yml",
       "license": "BSD-3-Clause (Valkey); image components separate",
       "migration": "Retain AOF and restore with matching release."
     },
@@ -37,17 +41,19 @@
       "migration": "PG16 only; major changes need pg_upgrade or logical restore."
     },
     "FILES": {
-      "tag": "docker.io/library/nextcloud:33.0.5-apache",
-      "source": "https://github.com/nextcloud/docker/releases",
+      "tag": "docker.io/library/nextcloud:33.0.12-apache",
+      "source": "https://hub.docker.com/layers/library/nextcloud/33.0.12-apache/images/sha256-37763d9a4cda11e06ba9d85c26061299cab3fbae6c33448b536d53684f2072dc",
       "license": "AGPL-3.0 server; image components and apps separate",
-      "migration": "Upstream one-major-at-a-time upgrade; no downgrade without full restore."
+      "migration": "Upstream one-major-at-a-time upgrade; no downgrade without full restore.",
+      "digest": "sha256:f4a0fdd931e4200a8c02b24e6840d7d3c90ea74e7072e9c9ee920b76be368484"
     },
     "MEDIA": {
-      "tag": "ghcr.io/jellyfin/jellyfin:12.0",
-      "digest": "sha256:74f4d87d9cf262c52d62be6be265c0355c6a7e21d0477ab6c654a49a4f8b1fd4",
-      "source": "https://github.com/jellyfin/jellyfin/pkgs/container/jellyfin/1221125655",
+      "tag": "ghcr.io/jellyfin/jellyfin:12.4",
+      "digest": "sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771",
+      "source": "https://github.com/jellyfin/jellyfin/pkgs/container/jellyfin/versions",
       "license": "GPL-2.0 (see upstream LICENSE); FFmpeg/component terms separate",
-      "migration": "12.0 database migrations are not reversible without restoring config/data."
+      "migration": "12.x database migrations are not reversible without restoring config/data.",
+      "source_commit": "83d0d0e7f76e23e2e085c8ff67d28b372d35967d"
     }
   }
 }

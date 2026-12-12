@@ -4,7 +4,7 @@
       "image": "${MARB_IMAGE_PG:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
-      "restart": "unless-stopped",
+      "restart": "on-failure:5",
       "init": true,
       "security_opt": [
         "no-new-privileges:true"
@@ -73,7 +73,7 @@
       "image": "${MARB_IMAGE_PHOTO_DB:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
-      "restart": "unless-stopped",
+      "restart": "on-failure:5",
       "init": true,
       "security_opt": [
         "no-new-privileges:true"
@@ -126,7 +126,7 @@
       "image": "${MARB_IMAGE_CACHE:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
-      "restart": "unless-stopped",
+      "restart": "on-failure:5",
       "init": true,
       "security_opt": [
         "no-new-privileges:true"
@@ -188,7 +188,7 @@
       "image": "${MARB_IMAGE_ML:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
-      "restart": "unless-stopped",
+      "restart": "on-failure:5",
       "init": true,
       "security_opt": [
         "no-new-privileges:true"
@@ -219,7 +219,8 @@
         "HOME": "/cache",
         "MACHINE_LEARNING_REQUEST_THREADS": "2",
         "MACHINE_LEARNING_MODEL_INTER_OP_THREADS": "1",
-        "MACHINE_LEARNING_MODEL_INTRA_OP_THREADS": "2"
+        "MACHINE_LEARNING_MODEL_INTRA_OP_THREADS": "2",
+        "MACHINE_LEARNING_MODEL_REVISION": "v2"
       },
       "volumes": [
         {
@@ -240,7 +241,7 @@
       "image": "${MARB_IMAGE_PHOTO:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
-      "restart": "unless-stopped",
+      "restart": "on-failure:5",
       "init": true,
       "security_opt": [
         "no-new-privileges:true"
@@ -309,7 +310,7 @@
       "image": "${MARB_IMAGE_PG:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
-      "restart": "unless-stopped",
+      "restart": "on-failure:5",
       "init": true,
       "security_opt": [
         "no-new-privileges:true"
@@ -378,7 +379,7 @@
       "image": "${MARB_IMAGE_CACHE:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
-      "restart": "unless-stopped",
+      "restart": "on-failure:5",
       "init": true,
       "security_opt": [
         "no-new-privileges:true"
@@ -440,7 +441,7 @@
       "image": "${MARB_IMAGE_FILES:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
-      "restart": "unless-stopped",
+      "restart": "on-failure:5",
       "init": true,
       "security_opt": [
         "no-new-privileges:true"
@@ -516,7 +517,7 @@
       "image": "${MARB_IMAGE_MEDIA:?Marb host configuration required}",
       "platform": "linux/amd64",
       "pull_policy": "never",
-      "restart": "unless-stopped",
+      "restart": "on-failure:5",
       "init": true,
       "security_opt": [
         "no-new-privileges:true"
