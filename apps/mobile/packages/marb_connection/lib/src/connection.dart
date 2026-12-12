@@ -113,7 +113,7 @@ class PinnedTransport {
       sha256.convert(cert.der).toString() == trust.fingerprint;
   }
 
-  Future<Map<String, dynamic>> _request(String method, String path,
+  Future<Object?> _request(String method, String path,
       {Map<String, dynamic>? body, String? bearer}) async {
     final client = HttpClient(context: SecurityContext(withTrustedRoots: false))
       ..connectionTimeout = timeout
@@ -129,7 +129,12 @@ class PinnedTransport {
     };
     try {
       return await (() async {
-        final request = await client.openUrl(method, trust.origin.replace(path: path));
+        final uri = trust.origin.resolve(path);
+        if (uri.origin != trust.origin.origin || !uri.path.startsWith('/api/v1/') ||
+            uri.hasFragment || uri.pathSegments.any((part) => part.contains('/') || part.contains('\\') || part.contains('%') || part == '..' || part == '.')) {
+          throw const FormatException('Invalid gateway path');
+        }
+        final request = await client.openUrl(method, uri);
         if (!authenticated) {
           request.abort();
           throw const ConnectionFailure(ConnectionState.trustMismatch);
@@ -168,20 +173,22 @@ class PinnedTransport {
         if (response.statusCode < 200 || response.statusCode >= 300) {
           throw ConnectionFailure(ConnectionState.unavailable, response.statusCode);
         }
-        const max = 65536;
+        final max = path.startsWith('/api/v1/pairing/') ? 65536 : 1048576;
         if (response.contentLength > max) throw const FormatException('Response too large');
         final bytes = BytesBuilder(copy: false);
         await for (final chunk in response) {
           if (bytes.length + chunk.length > max) throw const FormatException('Response too large');
           bytes.add(chunk);
         }
-        return decodeObject(utf8.decode(bytes.takeBytes()));
+        if (response.statusCode == 204 && bytes.isEmpty) return null;
+        if (response.headers.contentType?.mimeType != 'application/json') throw const FormatException('Expected JSON');
+        return jsonDecode(utf8.decode(bytes.takeBytes()));
       })().timeout(timeout, onTimeout: () {
         client.close(force: true);
         throw const ConnectionFailure(ConnectionState.offline);
       });
     } on HandshakeException {
-      throw ConnectionFailure(mismatch ? ConnectionState.trustMismatch : ConnectionState.trustMismatch);
+      throw const ConnectionFailure(ConnectionState.trustMismatch);
     } on SocketException {
       throw const ConnectionFailure(ConnectionState.offline);
     } on HttpException {
@@ -191,10 +198,20 @@ class PinnedTransport {
     }
   }
 
+  // Use this actual pinned delegate for shell reads; a separate TLS preflight
+  // does not protect a subsequent default HttpClient.
+  Future<Object?> getJson(String path, String bearer) {
+    if (!path.startsWith('/api/v1/') || path.contains(RegExp(r'[\\\s#]')) || !_hex.hasMatch(bearer)) {
+      throw const FormatException('Invalid gateway request');
+    }
+    return _request('GET', path, bearer: bearer);
+  }
+
   // Non-mutating authenticated check. Re-resolves DNS each time, verifies server UUID.
   Future<ConnectionState> probe(String bearer) async {
     try {
       final result = await _request('GET', '/api/v1/network', bearer: bearer);
+      if (result is! Map<String, dynamic>) return ConnectionState.unavailable;
       final actual = ServerTrust.fromJson(result);
       if (actual.serverId != trust.serverId || actual.fingerprint != trust.fingerprint) {
         return ConnectionState.trustMismatch;
@@ -242,6 +259,7 @@ class PairingClient {
       'serverId': offer.trust.serverId, 'fingerprint': offer.trust.fingerprint,
       'secret': offer.secret, 'deviceName': deviceName.trim(),
     });
+    if (result is! Map<String, dynamic>) throw const FormatException('Invalid claim response');
     final secret = _text(result, 'claimSecret');
     final code = _text(result, 'comparisonCode');
     final expires = _expiry(result);
@@ -257,6 +275,7 @@ class PairingClient {
     final result = await transport._request('POST',
         '/api/v1/pairing/offers/${claim.offer.pairingId}/status',
         body: {'claimSecret': claim.claimSecret});
+    if (result is! Map<String, dynamic>) throw const FormatException('Invalid pairing status');
     final state = _text(result, 'state');
     if (!['claimed', 'approved', 'rejected'].contains(state)) {
       throw const FormatException('Unexpected pairing state');
@@ -265,12 +284,37 @@ class PairingClient {
   }
   // Never auto-retry: the identity authority may already have enrolled the device.
   // Canonical session JSON is returned to lane 08/11 for validation and vault storage.
-  Future<Map<String, dynamic>> redeem(PairClaim claim) async {
+  Future<EnrolledSession> redeem(PairClaim claim) async {
     _same(claim.offer);
-    return transport._request('POST',
+    final result = await transport._request('POST',
         '/api/v1/pairing/offers/${claim.offer.pairingId}/redeem',
         body: {'claimSecret': claim.claimSecret});
+    if (result is! Map<String, dynamic>) throw const FormatException('Invalid session response');
+    return EnrolledSession.fromJson(result, now: transport.clock());
   }
+}
+
+class EnrolledSession {
+  final String userId, householdId, deviceId, sessionId, accessToken, refreshToken;
+  final DateTime accessExpiresAt, refreshExpiresAt;
+  EnrolledSession._(this.userId, this.householdId, this.deviceId, this.sessionId,
+    this.accessToken, this.refreshToken, this.accessExpiresAt, this.refreshExpiresAt);
+  factory EnrolledSession.fromJson(Map<String, dynamic> json, {DateTime? now, bool requireLiveAccess = true}) {
+    final access = _text(json, 'accessToken'), refresh = _text(json, 'refreshToken');
+    final ae = DateTime.parse(_text(json, 'accessExpiresAt')).toUtc();
+    final re = DateTime.parse(_text(json, 'refreshExpiresAt')).toUtc();
+    final current = (now ?? DateTime.now()).toUtc();
+    if (!_hex.hasMatch(access) || !_hex.hasMatch(refresh) || access == refresh ||
+        (requireLiveAccess && !ae.isAfter(current)) || !re.isAfter(current) || re.isBefore(ae)) {
+      throw const FormatException('Invalid session response');
+    }
+    return EnrolledSession._(canonicalId(_text(json, 'userId')), canonicalId(_text(json, 'householdId')),
+      canonicalId(_text(json, 'deviceId')), canonicalId(_text(json, 'sessionId')), access, refresh, ae, re);
+  }
+  Map<String, dynamic> toJson() => {'userId': userId, 'householdId': householdId, 'deviceId': deviceId,
+    'sessionId': sessionId, 'accessToken': accessToken, 'refreshToken': refreshToken,
+    'accessExpiresAt': accessExpiresAt.toIso8601String(), 'refreshExpiresAt': refreshExpiresAt.toIso8601String()};
+  @override String toString() => 'EnrolledSession [redacted]';
 }
 
 /// No mutation queue; caller triggers a check on app resume/interface transitions.
