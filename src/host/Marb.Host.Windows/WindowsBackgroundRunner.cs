@@ -34,7 +34,7 @@ public sealed class WindowsBackgroundRunner
         if (job.IsInvalid) throw LastError();
         var limits = new ExtendedLimits
         {
-            Basic = new BasicLimits { LimitFlags = 0x2000 | 0x200, ActiveProcessLimit = 0 },
+            Basic = new BasicLimits { LimitFlags = 0x2000 | 0x200 | 0x8, ActiveProcessLimit = 4 },
             JobMemoryLimit = (UIntPtr)checked((ulong)memoryBytes)
         };
         if (!SetExtended(job, 9, ref limits, (uint)Marshal.SizeOf<ExtendedLimits>())) throw LastError();

@@ -87,16 +87,29 @@ public sealed class HostTests
     [Fact]
     public async Task NativeJobExitAndPolicyStop()
     {
-        // Fixed synthetic command, no user arguments, no privilege escalation.
-        var exe = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        // Fixed non-shell executable and synthetic arguments; CRT quoting is not cmd.exe syntax.
+        var exe = Path.Combine(Environment.SystemDirectory, "where.exe");
         var runner = new WindowsBackgroundRunner();
-        var result = await runner.RunAsync(exe, ["/d", "/c", "exit", "23"], Environment.SystemDirectory,
+        var result = await runner.RunAsync(exe, ["/q", "cmd.exe"], Environment.SystemDirectory,
             20, 256L * 1024 * 1024, TimeSpan.FromSeconds(10), _ => ValueTask.FromResult(true), TestContext.Current.CancellationToken);
         Assert.Equal(BackgroundRunState.Completed, result.State);
-        Assert.Equal(23U, result.ExitCode);
-        result = await runner.RunAsync(exe, ["/d", "/c", "exit", "99"], Environment.SystemDirectory,
+        Assert.Equal(0U, result.ExitCode);
+        result = await runner.RunAsync(exe, ["/q", "cmd.exe"], Environment.SystemDirectory,
             20, 256L * 1024 * 1024, TimeSpan.FromSeconds(10), _ => ValueTask.FromResult(false), TestContext.Current.CancellationToken);
         Assert.Equal(BackgroundRunState.Deferred, result.State);
+    }
+
+    [Fact]
+    public async Task RunningJobStopsWhenPolicyRevoked()
+    {
+        // Only local loopback, a fixed bounded fixture; no network destination is user-controlled.
+        int checks = 0;
+        var exe = Path.Combine(Environment.SystemDirectory, "ping.exe");
+        var result = await new WindowsBackgroundRunner().RunAsync(exe, ["-n", "30", "127.0.0.1"],
+            Environment.SystemDirectory, 20, 256L * 1024 * 1024, TimeSpan.FromSeconds(10),
+            _ => ValueTask.FromResult(Interlocked.Increment(ref checks) < 3), TestContext.Current.CancellationToken);
+        Assert.Equal(BackgroundRunState.PolicyStopped, result.State);
+        Assert.Null(result.ExitCode);
     }
 
     [Fact]
@@ -110,8 +123,8 @@ public sealed class HostTests
         { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path }) psi.ArgumentList.Add(arg);
         using var process = Process.Start(psi)!;
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
+        var stdout = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        var stderr = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(60));
         try { await process.WaitForExitAsync(cts.Token); }

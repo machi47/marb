@@ -14,7 +14,7 @@ function Write-WorkerJson([string]$Path,$Value) {
     $temp = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
         [IO.File]::WriteAllText($temp,($Value | ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temp,$Path,$null) }
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temp,$Path,[NullString]::Value) }
         else { [IO.File]::Move($temp,$Path) }
     } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
 }
@@ -100,7 +100,7 @@ try {
             $stop = Get-StopRequest
             if ($null -ne $stop) {
                 if ($null -ne (Get-RegisteredDistro)) {
-                    if ((Invoke-Wsl ($prefix + '/usr/bin/systemctl stop marb-stack.service') 120) -ne 0) {
+                    if ((Invoke-Wsl ($prefix + '/usr/bin/systemctl stop marb-stack.service') 400) -ne 0) {
                         throw 'Guest service stop was not confirmed.'
                     }
                     $exit = Invoke-Wsl ($prefix + '/usr/bin/systemctl is-active --quiet marb-stack.service') 15
@@ -118,12 +118,17 @@ try {
                 $keepalive = Start-WslProcess ($prefix + '/usr/bin/sleep infinity')
             }
             if ((Invoke-Wsl ($prefix + '/usr/bin/systemctl is-active --quiet marb-stack.service') 15) -ne 0) {
-                if ((Invoke-Wsl ($prefix + '/usr/bin/systemctl start marb-stack.service') 120) -ne 0) {
-                    throw 'Guest service start failed.'
+                # Linux lane's Compose start may take 780s; queue it without blocking the Windows stop loop.
+                if ((Invoke-Wsl ($prefix + '/usr/bin/systemctl start --no-block marb-stack.service') 30) -ne 0) {
+                    throw 'Guest service start request failed.'
                 }
+                Set-Heartbeat $false
+                Start-Sleep -Seconds 10
+                continue
             }
-            if ($keepalive.HasExited -or (Invoke-Wsl ($prefix + '/usr/bin/systemctl is-active --quiet marb-stack.service') 15) -ne 0) {
-                throw 'Guest runtime is not active.'
+            # systemd oneshot active does not prove the containers are healthy.
+            if ($keepalive.HasExited -or (Invoke-Wsl ($prefix + '/usr/bin/python3 /opt/marb-host/host.py health') 100) -ne 0) {
+                throw 'Guest engine health is not confirmed.'
             }
             Set-Heartbeat $true
             $delay=5
@@ -131,7 +136,7 @@ try {
         } catch {
             try { Set-Heartbeat $false } catch {}
             Write-Warning ("WSL reconciliation failed: " + $_.Exception.GetType().Name)
-            Stop-Keepalive
+            # Keep the lifetime anchor during transient engine/health failures.
             Start-Sleep -Seconds $delay
             $delay=[Math]::Min(60,$delay*2)
         }

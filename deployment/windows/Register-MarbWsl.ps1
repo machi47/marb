@@ -99,7 +99,7 @@ try {
     $config.taskExecutable=$powershell; $config.taskArguments=$taskArgs
     Write-MarbJson $configPath $config
     $action = New-ScheduledTaskAction -Execute $powershell -Argument $taskArgs
-    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $trigger = @((New-ScheduledTaskTrigger -AtStartup),(New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval ([TimeSpan]::FromMinutes(5))))
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval ([TimeSpan]::FromMinutes(1))
     $secret = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Credential.Password)
     try {

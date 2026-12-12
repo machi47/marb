@@ -95,9 +95,9 @@ function Write-MarbJson([string]$Path,$Value) {
     $encoding = [Text.UTF8Encoding]::new($false)
     try {
         $bytes = $encoding.GetBytes(($Value | ConvertTo-Json -Depth 20 -Compress))
-        $stream = [IO.FileStream]::new($temp,'CreateNew','Write','None',4096,[IO.FileOptions]::WriteThrough)
+        $stream = [IO.FileStream]::new($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None,[int]4096,[IO.FileOptions]::WriteThrough)
         try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temp,$Path,$null) }
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temp,$Path,[NullString]::Value) }
         else { [IO.File]::Move($temp,$Path) }
     } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
 }
@@ -165,10 +165,10 @@ function Get-MarbManifest([string]$Directory,[string]$Expected) {
 function Copy-MarbCheckedFile([string]$Source,[string]$Destination,[string]$Hash,[long]$Length) {
     Assert-MarbNoReparse $Source
     Assert-MarbNoReparse $Destination
-    $inputStream = [IO.FileStream]::new($Source,'Open','Read','Read')
+    $inputStream = [IO.FileStream]::new($Source,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {
         if ($inputStream.Length -ne $Length) { throw 'Artifact length mismatch.' }
-        $outputStream = [IO.FileStream]::new($Destination,'CreateNew','Write','None')
+        $outputStream = [IO.FileStream]::new($Destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
         try { $inputStream.CopyTo($outputStream); $outputStream.Flush($true) } finally { $outputStream.Dispose() }
     } finally { $inputStream.Dispose() }
     if ((Get-MarbSha $Destination) -ne $Hash) { throw 'Copied artifact digest mismatch.' }
@@ -337,7 +337,7 @@ function Request-MarbWslStop {
             }
         } catch { Write-Verbose 'Waiting for WSL stop acknowledgement.' }
         Start-Sleep -Seconds 2
-    } while ($timer.Elapsed.TotalSeconds -lt 180)
+    } while ($timer.Elapsed.TotalSeconds -lt 1450)
     throw 'WSL stop not confirmed. Data and registration retained; inspect worker before retrying.'
 }
 Export-ModuleMember -Function *-Marb*
