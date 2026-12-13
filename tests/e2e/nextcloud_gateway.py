@@ -10,6 +10,7 @@ import contextlib
 import errno
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -46,6 +47,36 @@ def command(args, label, timeout=90, env=None, input=None):
     return result.stdout.decode("utf-8", "replace").strip()
 
 
+def internal_provider_address(network_data, containers, fixture, network_name, web_name):
+    """Accept only the expected disposable internal bridge and its two owned members."""
+    require(isinstance(network_data, list) and len(network_data)==1 and isinstance(containers,list) and len(containers)==2,
+            "Unexpected network inspection shape")
+    net=network_data[0]
+    require(net.get("Name")==network_name and net.get("Driver")=="bridge" and net.get("Internal") is True
+            and net.get("Labels",{}).get("org.marb.files-fixture")==fixture,"Provider network isolation mismatch")
+    members=net.get("Containers") or {}
+    require(set(members)=={c.get("Id") for c in containers},"Unexpected provider network membership")
+    subnets=[ipaddress.ip_network(v["Subnet"],strict=False) for v in net.get("IPAM",{}).get("Config",[]) if v.get("Subnet")]
+    private=tuple(ipaddress.ip_network(v) for v in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+    expected={fixture+"-db",web_name}
+    addresses={}
+    for c in containers:
+        name=c.get("Name","").lstrip("/")
+        attached=c.get("NetworkSettings",{}).get("Networks") or {}
+        require(name in expected and name not in addresses and c.get("State",{}).get("Running") is True
+                and c.get("Config",{}).get("Labels",{}).get("org.marb.files-fixture")==fixture
+                and set(attached)=={network_name} and not (c.get("HostConfig",{}).get("PortBindings") or {})
+                and not any((c.get("NetworkSettings",{}).get("Ports") or {}).values()),"Provider container isolation mismatch")
+        ep=attached[network_name]
+        addr=ipaddress.IPv4Address(ep["IPAddress"])
+        require(any(addr in v for v in private) and any(addr in v for v in subnets if v.version==4)
+                and ipaddress.IPv4Interface(members[c["Id"]]["IPv4Address"]).ip==addr
+                and ep.get("NetworkID")==net.get("Id") and not ep.get("Gateway"),"Provider address proof mismatch")
+        addresses[name]=str(addr)
+    require(set(addresses)==expected,"Missing expected provider members")
+    return addresses[web_name]
+
+
 class Nextcloud:
     def __init__(self, work):
         self.manifest = json.loads((work / "deployment/services/images.json").read_text())
@@ -55,7 +86,8 @@ class Nextcloud:
         self.db = self.name + "-db"
         self.web = self.name + "-web"
         self.volumes = [self.name + "-db-data", self.name + "-html"]
-        self.port = reserve_port()
+        self.port = 80
+        self.address = None
         self.db_password = secrets.token_hex(24)
         self.admin_password = secrets.token_hex(24)
         self.created = []
@@ -95,7 +127,7 @@ class Nextcloud:
                 require(time.monotonic() < deadline, "Nextcloud DB readiness timed out")
                 time.sleep(1)
             self.docker(["run", "--detach", "--name", self.web, "--label", self.label,
-                         "--network", self.network, "--pull", "never", "--publish", f"127.0.0.1:{self.port}:80",
+                         "--network", self.network, "--pull", "never",
                          "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g",
                          "--env", "POSTGRES_HOST=nextcloud-db", "--env", "POSTGRES_DB=nextcloud",
                          "--env", "POSTGRES_USER=nextcloud", "--env", "POSTGRES_PASSWORD",
@@ -106,8 +138,13 @@ class Nextcloud:
                              **os.environ, "POSTGRES_PASSWORD": self.db_password,
                              "NEXTCLOUD_ADMIN_PASSWORD": self.admin_password})
             self.created.append(("container", self.web))
-            require(self.docker(["port", self.web, "80/tcp"], "nextcloud:loopback") == f"127.0.0.1:{self.port}",
-                    "Provider not bound exclusively to loopback")
+            # Docker does not publish ports on an internal-only bridge.
+            # Verify the exact two owned members and use the inspected private
+            # address directly from this disposable Linux host, without a second network.
+            network = json.loads(self.docker(["network", "inspect", self.network], "nextcloud:network-proof"))
+            containers = json.loads(self.docker(["container", "inspect", self.db, self.web], "nextcloud:container-proof"))
+            self.address = internal_provider_address(network, containers, self.name, self.network, self.web)
+            print("PASS: owned two-container internal bridge, no published ports or external gateway", flush=True)
             deadline = time.monotonic() + 240
             while True:
                 try:
@@ -121,6 +158,7 @@ class Nextcloud:
                     pass
                 require(time.monotonic() < deadline, "Nextcloud initialization timed out")
                 time.sleep(2)
+            self.occ(["config:system:set", "trusted_domains", "1", "--value="+self.address])
             self.occ(["config:system:set", "skeletondirectory", "--value="])
             print("PASS: actual pinned Nextcloud initialized", flush=True)
             return self
@@ -144,9 +182,10 @@ class Nextcloud:
 
     def request(self, method, path, user=None, password=None, body=None, headers=None):
         require(path.startswith("/") and not path.startswith("//"), "Invalid fixture path")
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        require(self.address is not None, "Private provider address not qualified")
+        connection = http.client.HTTPConnection(self.address, self.port, timeout=20)
         try:
-            h = {"Accept-Encoding": "identity", **(headers or {})}
+            h = {"Accept-Encoding": "identity", "Host": self.address if user else "127.0.0.1", **(headers or {})}
             if user:
                 h["Authorization"] = "Basic " + base64.b64encode((user+":"+password).encode()).decode()
             connection.request(method, path, body=body, headers=h)
@@ -314,7 +353,7 @@ def qualify(work, out, baseline_dll):
                     "Ingress":{"Origin":f"https://127.0.0.1:{port}","Addresses":["127.0.0.1"],
                                "CertificatePath":str(ingress),"PasswordFile":str(ingresspw)},
                     "Quotas":{"Enabled":True,"VolumeRoot":volume,"MinimumFreeBytes":16*1024*1024}},
-                    "Files":{"BaseUri":f"http://127.0.0.1:{nc.port}/","AllowInternalHttp":True,
+                    "Files":{"BaseUri":f"http://{nc.address}:{nc.port}/","AllowInternalHttp":True,
                              "SpoolRoot":str(spool),"MaximumBytes":16*1024*1024}}
         put(config,json.dumps(settings))
         env = {k:v for k,v in os.environ.items() if not k.lower().startswith(
@@ -328,18 +367,14 @@ def qualify(work, out, baseline_dll):
                      private,env,out/"grants.log")
         owner, member = "marb-test-owner", "marb-test-member"
         password_a, password_b = secrets.token_hex(24), secrets.token_hex(24)
-        op_env = {**env, "ConnectionStrings__Marb":runtime.read_text(),
-                  "Marb__Security__KeyRing__Enabled":"true",
-                  "Marb__Security__KeyRing__KeyDirectory":str(provider_keys),
-                  "Marb__Security__KeyRing__Active__PfxPath":str(key),
-                  "Marb__Security__KeyRing__Active__PasswordFile":str(keypw)}
+        settings["Marb"]["Database"]={"RuntimeConnectionFile":str(runtime),"RuntimeOnly":True,"ExpectedServerId":server}
+        settings["Marb"]["Ingress"]["ExpectedServerId"]=server
+        config.write_text(json.dumps(settings)); migration.unlink()
+        op_env = env
         interactive(operator,"bootstrap",server,[
             ("Type the full server UUID to confirm:",server),("Household name:","Synthetic files"),
             ("Administrator username:",owner),("Administrator display name:","Fixture owner"),
             ("New password (at least 15 characters):",password_a),("Confirm password:",password_a)],op_env,private)
-        settings["Marb"]["Database"]={"RuntimeConnectionFile":str(runtime),"RuntimeOnly":True,"ExpectedServerId":server}
-        settings["Marb"]["Ingress"]["ExpectedServerId"]=server
-        config.write_text(json.dumps(settings)); migration.unlink()
         client = GatewayClient(port,pem)
         def login(user,password):
             return client.call("POST","/api/v1/auth/login",body={"username":user,"password":password,

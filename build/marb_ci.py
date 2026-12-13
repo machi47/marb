@@ -88,7 +88,10 @@ def project_inventory(paths):
             continue
         xml = ET.parse(ROOT / path).getroot()
         flags = [x.text for x in xml.iter() if x.tag.split("}")[-1] == "IsTestProject"]
-        is_test = path.startswith("tests/") or any((x or "").strip().lower() == "true" for x in flags)
+        is_fixture = path == "tests/e2e/Marb.FixtureBaseline/Marb.FixtureBaseline.csproj"
+        if is_fixture and flags != ["false"]:
+            raise ValueError("Fixture executable must explicitly declare IsTestProject=false")
+        is_test = not is_fixture and (path.startswith("tests/") or any((x or "").strip().lower() == "true" for x in flags))
         packages = {x.attrib.get("Include", "").lower() for x in xml.iter()
                     if x.tag.split("}")[-1] == "PackageReference"}
         platform = ("windows" if path.startswith(("src/host/Marb.Host.Windows/", "tests/windows/"))
@@ -275,6 +278,8 @@ def dotnet(evidence, paths):
         evidence.command("dependencies:" + path, ["dotnet", "list", str(project), "package",
                          "--include-transitive", "--format", "json", "--no-restore"], project.parent, 180)
         if not entry["test"]:
+            if path == "tests/e2e/Marb.FixtureBaseline/Marb.FixtureBaseline.csproj":
+                evidence.record("fixture-execution:" + path, "BLOCKED", "Executed only by the opt-in real files gateway workflow; not an xUnit project")
             continue
         if path.startswith("tests/core/") and "Marb.Core.Tests" in path:
             if platform != "linux" or os.getenv("MARB_CI_EPHEMERAL_DB") != "1":
@@ -313,6 +318,19 @@ def dotnet(evidence, paths):
             else:
                 run_dotnet_test(evidence, entry)
                 evidence.record("photos-db", "BLOCKED", "Requires disposable Linux PostgreSQL")
+        elif path == "tests/compression/Marb.Compression.Module.Tests/Marb.Compression.Module.Tests.csproj" and "tests/compression/Marb.Compression.Module.Tests/CoordinatorDatabaseTests.cs" in paths:
+            if platform == "linux" and os.getenv("MARB_CI_EPHEMERAL_DB") == "1":
+                try:
+                    with PostgresFixture("marb_core_test_compression") as db:
+                        evidence.record("postgres-fixture:" + path, "PASS", db.image, imageId=db.image_id)
+                        run_dotnet_test(evidence, entry, {"MARB_COMPRESSION_TEST_CONNECTION": db.connection,
+                                                         "MARB_COMPRESSION_TEST_DISPOSABLE": "1"},
+                                        required_test="RealPostgresAdmissionReplayFencingRollbackAndTerminalCleanup")
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    evidence.record("compression-db", "FAIL", type(exc).__name__ + ": " + str(exc))
+            else:
+                run_dotnet_test(evidence, entry)
+                evidence.record("compression-db", "BLOCKED", "Requires disposable Linux PostgreSQL")
         elif path == "tests/security/Marb.Security.Tests/Marb.Security.Tests.csproj":
             if platform != "linux" or os.getenv("MARB_CI_EPHEMERAL_DB") != "1":
                 run_dotnet_test(evidence, entry)

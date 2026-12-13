@@ -39,7 +39,8 @@ def category(stderr):
         (("cannot connect to the docker daemon", "error during connect"), "docker_unavailable"),
         (("invalid mount config", "mount source path does not exist"), "mount_invalid"),
         (("permission denied", "operation not permitted"), "permission_denied"),
-        (("cannot publish port", "internal network", "failed to set up container networking"), "network_configuration"),
+        (("no public port", "no port", "cannot publish port", "internal network", "failed to set up container networking"), "network_configuration"),
+        (("no such container", "container not found"), "container_missing"),
         (("toomanyrequests", "rate limit"), "registry_rate_limit"),
     ]:
         if any(p in s for p in phrases):
@@ -78,7 +79,7 @@ def run_media_fixture(work, output):
     if module.IMAGE != reference:
         raise ValueError("Media fixture image differs from deployment pin")
     report = {"schemaVersion": 1, "image": reference, "checks": [], "result": "FAIL"}
-    def observed(args, *, timeout=120, env=None):
+    def observed(args, *, timeout=120, env=None, phase=None):
         name = describe_command(args)
         try:
             result = subprocess.run(args, check=False, capture_output=True, text=True, timeout=timeout, env=env)
@@ -91,6 +92,8 @@ def run_media_fixture(work, output):
             row["category"] = category(result.stderr)
         report["checks"].append(row)
         print(f"{row['state']}: {name}" + (" " + row["category"] if result.returncode else ""), flush=True)
+        if result.returncode and phase is not None and hasattr(module, "FixtureFailure"):
+            raise module.FixtureFailure(str(phase) + ": exit " + str(result.returncode) + "; " + row["category"])
         result.check_returncode()
         return result
     try:
@@ -107,6 +110,6 @@ def run_media_fixture(work, output):
             # Owner's exit may contain details; preserve only state in our report.
             if exc.code not in (None, 0):
                 raise RuntimeError("Owner real-provider fixture failed; see safe stage diagnostics") from None
-        report["result"] = "PASS_PROVIDER_ADAPTER_ONLY"
+        report["result"] = "PASS_OWNER_PROVIDER_FIXTURE"
     finally:
         write_json(output / "real-jellyfin-stages.json", report)

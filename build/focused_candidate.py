@@ -39,9 +39,10 @@ def main():
                 execute(["ffprobe", "-version"], work, output, "ffprobe-version", 30)
                 execute([sys.executable, "tests/media/fixtures.py", str(Path(tmp) / "synthetic-media")],
                         work, output, "synthetic-media", 180)
+                dotnet_locks(work, output, generated)
+                report["testedSha"] = overlay_commit(work, report, generated)
                 run_media_fixture(work, output)
-                report["testedSha"] = report["candidateSha"]
-                report["state"] = "PASS_PROVIDER_ADAPTER_ONLY"
+                report["state"] = "PASS_OWNER_PROVIDER_FIXTURE"
             else:
                 dotnet_locks(work, output, generated)
                 report["testedSha"] = overlay_commit(work, report, generated)

@@ -43,8 +43,14 @@ def main():
             data = lock.read_bytes()
             (target / "pubspec.lock").write_bytes(data)
             item["lockSha256"] = hashlib.sha256(data).hexdigest()
-            execute(["flutter", "analyze"], cwd, target, "analyze", 240)
-            item["checks"]["analyze"] = "PASS"
+            try:
+                execute(["flutter", "analyze"], cwd, target, "analyze", 240)
+                item["checks"]["analyze"] = "PASS"
+            except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+                item["checks"]["analyze"] = "FAIL"
+                item["analysisFailure"] = str(e)
+                failed = True
+            # A lint or analyzer failure must not suppress the independent test evidence.
             tests = list((cwd / "test").rglob("*_test.dart")) if (cwd / "test").is_dir() else []
             if tests:
                 execute(["flutter", "test", "--reporter", "expanded"], cwd, target, "test", 600)
