@@ -8,6 +8,8 @@ import 'pairing_panel.dart';
 import 'shell_controller.dart';
 import 'composition.dart';
 import 'feature_registry.dart';
+import 'native_drive.dart';
+import 'native_documents.dart';
 
 void main(){WidgetsFlutterBinding.ensureInitialized();runApp(MarbApp(port:createConnectionPort(),features:createFeatureRegistry()));}
 class MarbApp extends StatefulWidget {
@@ -34,20 +36,26 @@ class MarbShell extends StatefulWidget {
 }
 class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
   late final ShellController controller;
+  late final NativeDriveCoordinator drive;
   int _route=0;
   bool _suspended=false;
   @override void initState(){
-    super.initState();controller=ShellController(widget.port);WidgetsBinding.instance.addObserver(this);
+    super.initState();controller=ShellController(widget.port);drive=NativeDriveCoordinator(AndroidDocuments());controller.addListener(_checkDriveAccount);WidgetsBinding.instance.addObserver(this);
     unawaited(controller.initialize());
+  }
+  void _checkDriveAccount(){
+    final selected=controller.selected;
+    if(drive.hasTransfer&&!drive.matches(selected?.serverId,selected?.userId)){drive.clear();return;}
+    if(drive.hasTransfer&&!_suspended&&!controller.busy&&controller.context==null&&!drive.externalPickerActive){drive.clear();}
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     if(state==AppLifecycleState.paused||state==AppLifecycleState.hidden){
-      if(!_suspended){_suspended=true;widget.port.cancelPairing();controller.lock(retainSelection:true,message:'Private views cleared while the app is in the background.');}
+      if(!_suspended){_suspended=true;drive.onBackground();widget.port.cancelPairing();controller.lock(retainSelection:true,message:'Private views cleared while the app is in the background.');}
     }else if(state==AppLifecycleState.resumed&&_suspended){
       _suspended=false;unawaited(controller.refresh());
     }
   }
-  @override void dispose(){WidgetsBinding.instance.removeObserver(this);controller.dispose();super.dispose();}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);controller.removeListener(_checkDriveAccount);drive.dispose();controller.dispose();super.dispose();}
   void _navigate(int index){if(index!=_route)setState(()=>_route=index);}
   CapabilityState _featureState(String id){
     final server=controller.server;
@@ -61,7 +69,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
   Widget? _mountedFeature(String id){
     final featureContext=controller.context,builder=widget.features[id],capability=_featureState(id);
     if(featureContext==null||builder==null||(capability!=CapabilityState.available&&capability!=CapabilityState.degraded))return null;
-    return KeyedSubtree(key:ValueKey('$id:${controller.epoch}'),child:builder(featureContext));
+    return KeyedSubtree(key:ValueKey('$id:${controller.epoch}'),child:builder(featureContext,drive,()=>_navigate(4)));
   }
   Future<void> _openFeature(String id,String title)async{
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>Scaffold(
@@ -122,9 +130,10 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
     ];
   }
   List<Widget> _transfers()=>[
+    NativeDrivePanel(drive:drive,session:controller.context),
     MarbPanel(title:'Gateway jobs',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       _scope(),const SizedBox(height:12),
-      const Text('Device-local resumable transfers are not connected. These are actual gateway jobs.'),
+      const Text('These are server jobs, separate from device-local transfers.'),
       _read(controller.jobs,(data)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         if(data.isEmpty)const Text('No jobs in this scope.'),
         for(final job in data) Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
@@ -143,7 +152,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
       title:Text(local?'Remove local account?':'Sign out of this server?'),
       content:Text(local?'Local credentials will be removed. This will not revoke the server session.':'Marb will request session revocation and remove local credentials. Other devices and data are unaffected.'),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(local?'Remove':'Sign out'))]));
-    if(confirmed==true&&mounted)await controller.signOut(account,localOnly:local);
+    if(confirmed==true&&mounted){drive.clear();await controller.signOut(account,localOnly:local);}
   }
   Future<void> _showNativePairing(NativePairingView port) async {
     final view=port.enrollmentView(controller.enrolled);
@@ -162,13 +171,13 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
         const Divider(),Text(account.label,style:Theme.of(context).textTheme.titleMedium),Text(account.origin.toString()),
         if(controller.selected?.key==account.key)const Text('Selected'),
         Wrap(spacing:8,runSpacing:8,children:[
-          FilledButton.tonal(onPressed:controller.busy?null:()=>controller.select(account),child:const Text('Select')),
+          FilledButton.tonal(onPressed:controller.busy?null:(){drive.clear();return controller.select(account);},child:const Text('Select')),
           if(widget.port is! NativePairingView||(widget.port as NativePairingView).supportsRemoteSignOut)
             OutlinedButton(onPressed:controller.busy?null:()=>_confirmRemove(account,false),child:const Text('Sign out')),
           TextButton(onPressed:controller.busy?null:()=>_confirmRemove(account,true),child:const Text('Remove locally')),
         ]),
       ]),
-      if(controller.selected!=null)TextButton(onPressed:()=>controller.lock(),child:const Text('Lock local view')),
+      if(controller.selected!=null)TextButton(onPressed:(){drive.clear();controller.lock();},child:const Text('Lock local view')),
     ])),
     if(widget.port is NativePairingView)
       MarbPanel(title:'Pair this device',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[

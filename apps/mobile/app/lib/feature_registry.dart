@@ -2,6 +2,7 @@
 // No peer feature package is present on the standalone experience branch.
 import 'package:flutter/widgets.dart';
 import 'package:marb_api/marb_api.dart';
+import 'native_drive.dart';
 
-typedef MarbFeatureBuilder=Widget Function(MarbFeatureContext context);
+typedef MarbFeatureBuilder=Widget Function(MarbFeatureContext context,NativeDriveCoordinator drive,VoidCallback showTransfers);
 Map<String,MarbFeatureBuilder> createFeatureRegistry()=>const {};
