@@ -26,8 +26,9 @@ public sealed class MediaModule : IMarbModule
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5)
             }).RemoveAllLoggers();
         services.AddSingleton<JellyfinClient>();
+        services.AddScoped<IMediaCredentialResolver, MediaCredentialResolver>();
         services.AddScoped<MediaGateway>();
-        services.AddSingleton<IProviderHealth, MediaHealth>();
+        services.AddScoped<IProviderHealth, MediaHealth>();
     }
     public void MapEndpoints(RouteGroupBuilder routes)
     {
@@ -47,13 +48,16 @@ public sealed class MediaModule : IMarbModule
     }
 }
 
-internal sealed class MediaHealth(JellyfinClient client, IOptionsMonitor<MediaOptions> options) : IProviderHealth
+internal sealed class MediaHealth(JellyfinClient client, IOptionsMonitor<MediaOptions> options,
+    IMediaCredentialResolver credentials) : IProviderHealth
 {
     public string CapabilityId => "media";
     public async ValueTask<Capability> CheckAsync(CancellationToken ct)
     {
         if (!options.CurrentValue.Enabled || options.CurrentValue.Origin is null)
             return new(CapabilityId, CapabilityState.Unavailable, "media_unconfigured", JellyfinClient.Version);
+        if (!credentials.IsConfigured)
+            return new(CapabilityId, CapabilityState.Unavailable, "media_identity_unavailable", JellyfinClient.Version);
         try
         {
             await client.VerifyVersionAsync(ct);

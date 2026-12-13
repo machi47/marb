@@ -4,7 +4,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Marb.Contracts;
-using Marb.Modules.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
@@ -14,7 +13,7 @@ namespace Marb.Modules.Media;
 
 internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal identity,
     IResourceAuthorizer auth, IDataProtectionProvider protection, IOptionsMonitor<MediaOptions> options,
-    IServiceProvider services, ProviderCredentialStore credentials)
+    IServiceProvider services, IMediaCredentialResolver credentials)
 {
     private readonly IDataProtector references = protection.CreateProtector("Marb.Media.Reference.v1");
     private readonly IDataProtector streams = protection.CreateProtector("Marb.Media.Stream.v1");
@@ -61,7 +60,8 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
                 kind is not (ScopeKind.PrivateUser or ScopeKind.HouseholdLibrary) ||
                 !await auth.AuthorizeAsync(p, Scope(p, kind), "media.read", null, ct))
                 continue;
-            var reference = new ItemRef(p.UserId, p.HouseholdId, view.Id, Guid.Empty, kind, DateTimeOffset.UtcNow.AddDays(7));
+            var reference = new ItemRef(p.UserId, p.HouseholdId, view.Id, Guid.Empty, kind,
+                DateTimeOffset.UtcNow.AddDays(7), a.UserId, a.ServerId);
             list.Add(new(Protect(references, reference), Text(view.Name, 512) ?? "Media", kind.ToString()));
         }
         return list;
@@ -75,7 +75,8 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
             r.Library == Guid.Empty) throw Missing();
         await AuthorizeAsync(p, r.Kind, operation, ct);
         var a = await jellyfin.AccountAsync(p, credentials, ct);
-        if (!a.Libraries.TryGetValue(r.Library, out var kind) || kind != r.Kind ||
+        if (a.UserId != r.ProviderUser || a.ServerId != r.ProviderServer ||
+            !a.Libraries.TryGetValue(r.Library, out var kind) || kind != r.Kind ||
             !(await ViewsAsync(a, ct)).Any(x => x.Id == r.Library)) throw Missing();
         if (r.Item != Guid.Empty)
         {
@@ -199,8 +200,8 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
             if (policy is null) throw new MarbException(503, "media_workload_unavailable", "Transcoding capacity is unavailable.");
             await using var permit = await policy.TryAcquireAsync("media.playback.transcode", 100, ct);
             if (permit is null) throw new MarbException(503, "media_workload_busy", "Transcoding capacity is busy.");
-            path = HlsRoutes.Validate(jellyfin.Origin, jellyfin.Origin, source.TranscodingUrl!, r.Item);
-            if (!new Uri(jellyfin.Origin, path).AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
+            path = HlsRoutes.Validate(a.Origin, a.Origin, source.TranscodingUrl!, r.Item);
+            if (!new Uri(a.Origin, path).AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
                 throw new MarbException(502, "media_hls_route_invalid", "Provider did not negotiate an HLS playlist.");
         }
         var expires = DateTimeOffset.UtcNow.AddHours(4);
@@ -236,7 +237,8 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
         var (_, a) = await ValidateAsync(r, "media.stream", http.RequestAborted);
         var metadata = await ItemAsync(r, a, http.RequestAborted);
         // File name deliberately generated, not provider path or attacker input.
-        await ProxyAsync(http, a, "Items/" + Id(r.Item) + "/Download", "download", null, metadata.Type == "Audio");
+        await ProxyAsync(http, a, "Items/" + Id(r.Item) + "/Download", "download", null, metadata.Type == "Audio",
+            token => RevalidateStreamAsync(r, a, null, token));
     }
 
     public async Task StreamAsync(HttpContext http, string token)
@@ -253,25 +255,37 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
             if (permit is null) throw new MarbException(503, "media_workload_busy", "Transcoding capacity is busy.");
         }
         await using var held = permit;
-        await ProxyAsync(http, a, s.Path, s.Mode, s, false);
+        await ProxyAsync(http, a, s.Path, s.Mode, s, false,
+            token => RevalidateStreamAsync(s.Item, a, s, token));
+    }
+
+    private async Task RevalidateStreamAsync(ItemRef item, JellyfinAccount original,
+        StreamRef? stream, CancellationToken ct)
+    {
+        var (p, current) = await ValidateAsync(item, "media.stream", ct);
+        if (stream is not null && (stream.Expires <= DateTimeOffset.UtcNow || stream.Session != p.SessionId) ||
+            current.Origin != original.Origin || current.UserId != original.UserId ||
+            current.ServerId != original.ServerId || current.Token != original.Token)
+            throw Missing();
     }
 
     private async Task ProxyAsync(HttpContext http, JellyfinAccount a, string path, string mode,
-        StreamRef? reference, bool audioDownload)
+        StreamRef? reference, bool audioDownload, Func<CancellationToken, Task> revalidate)
     {
         var ct = http.RequestAborted;
         var range = http.Request.Headers.Range.ToString();
-        if (range.Length != 0 && (range.Length > 128 || !RangeHeaderValue.TryParse(range, out var parsed) ||
-            parsed.Unit != "bytes" || parsed.Ranges.Count != 1))
-            throw Invalid("invalid_range", "Only a single byte range is supported.");
+        var requestedRange = MediaRange.Parse(range);
         var head = HttpMethods.IsHead(http.Request.Method);
         using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
         handshake.CancelAfter(TimeSpan.FromSeconds(45));
         using var response = await jellyfin.SendAsync(path, a, handshake.Token, range: range.Length == 0 ? null : range, head: head);
+        if (response.Content.Headers.ContentEncoding.Any(x => !x.Equals("identity", StringComparison.OrdinalIgnoreCase)))
+            throw new MarbException(502, "media_content_encoding", "Provider returned encoded media.");
+        MediaRange.Validate(requestedRange, response);
         http.Response.Headers.CacheControl = "private, no-store";
         http.Response.Headers["X-Content-Type-Options"] = "nosniff";
         var upstreamType = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
-        var isPlaylist = mode == "hls" && new Uri(jellyfin.Origin, path).AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase);
+        var isPlaylist = mode == "hls" && new Uri(a.Origin, path).AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase);
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
         {
             http.Response.StatusCode = 416;
@@ -289,11 +303,11 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
             playlistTimeout.CancelAfter(TimeSpan.FromSeconds(30));
             await using var playlistStream = await response.Content.ReadAsStreamAsync(playlistTimeout.Token);
             var bytes = await JellyfinClient.ReadLimitedAsync(playlistStream, 2 * 1024 * 1024, playlistTimeout.Token);
-            var current = new Uri(jellyfin.Origin, path);
+            var current = new Uri(a.Origin, path);
             var s = reference!;
             var text = HlsRoutes.Rewrite(Encoding.UTF8.GetString(bytes), value =>
             {
-                var child = HlsRoutes.Validate(jellyfin.Origin, current, value, s.Item.Item);
+                var child = HlsRoutes.Validate(a.Origin, current, value, s.Item.Item);
                 return Route(Protect(streams, s with { Path = child }));
             });
             await http.Response.WriteAsync(text, ct);
@@ -315,23 +329,36 @@ internal sealed class MediaGateway(JellyfinClient jellyfin, ICurrentPrincipal id
         if (response.Content.Headers.ContentRange is { } cr) http.Response.Headers.ContentRange = cr.ToString();
         if (response.Headers.AcceptRanges.Contains("bytes")) http.Response.Headers.AcceptRanges = "bytes";
         if (mode == "download")
-            http.Response.Headers.ContentDisposition = "attachment; filename=\"" + (audioDownload ? "audio" : "video") + ".bin\"";
+            http.Response.Headers.ContentDisposition = "attachment; filename=\"" +
+                (audioDownload ? "audio" : "video") + MediaRange.SafeExtension(upstreamType) + "\"";
         if (head) return;
         await using var body = await response.Content.ReadAsStreamAsync(ct);
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(128 * 1024);
         try
         {
             // Bounded memory; a slow/stalled source cannot hold an upstream read forever.
+            long sent = 0;
+            var sinceCheck = System.Diagnostics.Stopwatch.StartNew();
             while (true)
             {
                 using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                idle.CancelAfter(TimeSpan.FromSeconds(60));
+                idle.CancelAfter(TimeSpan.FromSeconds(30));
                 var n = await body.ReadAsync(buffer.AsMemory(0, 128 * 1024), idle.Token);
                 if (n == 0) break;
+                if (sinceCheck.Elapsed >= TimeSpan.FromSeconds(15))
+                {
+                    await revalidate(idle.Token);
+                    sinceCheck.Restart();
+                }
+                if (response.Content.Headers.ContentLength is long length && n > length - sent)
+                    throw new IOException("Provider exceeded declared size.");
                 await http.Response.Body.WriteAsync(buffer.AsMemory(0, n), idle.Token);
+                sent += n;
             }
+            if (response.Content.Headers.ContentLength is long expected && sent != expected)
+                throw new IOException("Provider returned incomplete media.");
         }
-        catch (Exception e) when (e is IOException or OperationCanceledException or HttpRequestException)
+        catch (Exception e) when (e is IOException or OperationCanceledException or HttpRequestException or MarbException)
         {
             if (http.Response.HasStarted) http.Abort();
             else throw;

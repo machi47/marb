@@ -6,6 +6,8 @@ public sealed class MediaOptions
 {
     public bool Enabled { get; set; }
     public string BaseUrl { get; set; } = "";
+    // Explicitly bind the provider instance before sending any user credential.
+    public Guid ExpectedServerId { get; set; }
     // Must be a verified deployment of the pinned upstream version.
     public bool EnableHlsTranscoding { get; set; }
     public Dictionary<string, JellyfinLibraryBinding> Accounts { get; set; } = new();
@@ -20,7 +22,8 @@ public sealed class JellyfinLibraryBinding
     // Library provider GUID -> scope, maintained by a trusted operator/provisioner.
     public Dictionary<Guid, ScopeKind> Libraries { get; set; } = new();
 }
-internal sealed record JellyfinAccount(Guid UserId, string Token, Dictionary<Guid, ScopeKind> Libraries)
+internal sealed record JellyfinAccount(Guid UserId, string Token, Dictionary<Guid, ScopeKind> Libraries,
+    Uri Origin, Guid ServerId)
 {
     public override string ToString() => "[REDACTED Jellyfin account]";
 }
@@ -36,13 +39,13 @@ public sealed record PlaybackPlan(string Mode, string Url, string ProgressUrl, s
 public sealed record ProgressRequest(long PositionTicks);
 
 internal sealed record ItemRef(Guid User, Guid Household, Guid Library, Guid Item,
-    ScopeKind Kind, DateTimeOffset Expires);
+    ScopeKind Kind, DateTimeOffset Expires, Guid ProviderUser, Guid ProviderServer);
 internal sealed record CursorRef(ItemRef Library, int Offset);
 internal sealed record StreamRef(ItemRef Item, Guid Session, string Path, string Mode,
     DateTimeOffset Expires);
 internal sealed record JUser(Guid Id, JPolicy? Policy);
 internal sealed record JPolicy(bool IsAdministrator, bool IsDisabled);
-internal sealed record JSystem(string? Version);
+internal sealed record JSystem(string? Version, string? Id, bool? StartupWizardCompleted);
 internal sealed record JList(JItem[]? Items, int TotalRecordCount);
 internal sealed record JItem(Guid Id, string? Name, string? Type, string? Overview, int? ProductionYear,
     long? RunTimeTicks, JUserData? UserData);

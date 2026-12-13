@@ -3,7 +3,6 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Marb.Contracts;
-using Marb.Modules.Authorization;
 using Microsoft.Extensions.Options;
 
 namespace Marb.Modules.Media;
@@ -18,12 +17,25 @@ internal sealed class JellyfinClient(IHttpClientFactory clients, IOptionsMonitor
 
     public async Task VerifyVersionAsync(CancellationToken ct)
     {
-        var system = await JsonAsync<JSystem>("System/Info/Public", null, ct);
-        if (system.Version is not (Version or "12.4.0"))
-            throw new MarbException(503, "media_version_mismatch", "Media provider version is not qualified.");
+        var config = options.CurrentValue;
+        await VerifyInstanceAsync(config.Origin ??
+            throw new MarbException(503, "media_unconfigured", "Media provider is not configured."),
+            config.ExpectedServerId, ct);
     }
 
-    public async Task<JellyfinAccount> AccountAsync(Principal principal, ProviderCredentialStore credentials, CancellationToken ct)
+    private async Task<Guid> VerifyInstanceAsync(Uri origin, Guid expected, CancellationToken ct)
+    {
+        if (expected == Guid.Empty)
+            throw new MarbException(503, "media_instance_unconfigured", "Media provider identity is not configured.");
+        var system = await JsonAsync<JSystem>("System/Info/Public", null, ct, origin: origin);
+        if (system.Version is not (Version or "12.4.0"))
+            throw new MarbException(503, "media_version_mismatch", "Media provider version is not qualified.");
+        if (!Guid.TryParse(system.Id, out var actual) || actual != expected || system.StartupWizardCompleted != true)
+            throw new MarbException(503, "media_instance_mismatch", "Media provider identity is not qualified.");
+        return actual;
+    }
+
+    public async Task<JellyfinAccount> AccountAsync(Principal principal, IMediaCredentialResolver credentials, CancellationToken ct)
     {
         var config = options.CurrentValue;
         if (!config.Enabled || config.Origin is null ||
@@ -33,13 +45,13 @@ internal sealed class JellyfinClient(IHttpClientFactory clients, IOptionsMonitor
             throw new MarbException(503, "media_account_unavailable", "No scoped media account is provisioned.");
         // Never accept provider secrets from feature configuration. Resolve the
         // private user binding through lane 08, which revalidates the current session.
-        var scope = new OwnerScope(principal.HouseholdId, ScopeKind.PrivateUser, principal.UserId);
-        var credential = await credentials.ResolveAsync(principal, scope, "jellyfin", "media.read", null, ct);
+        var origin = config.Origin!;
+        var serverId = await VerifyInstanceAsync(origin, config.ExpectedServerId, ct);
+        var credential = await credentials.ResolveAsync(principal, ct);
         if (!Guid.TryParse(credential.AccountReference, out var id) || id != binding.UserId ||
             credential.Secret.Length is < 16 or > 256 || !credential.Secret.All(char.IsAsciiLetterOrDigit))
             throw new MarbException(503, "media_account_unavailable", "No scoped media account is provisioned.");
-        var account = new JellyfinAccount(id, credential.Secret, new(binding.Libraries));
-        await VerifyVersionAsync(ct);
+        var account = new JellyfinAccount(id, credential.Secret, new(binding.Libraries), origin, serverId);
         var user = await JsonAsync<JUser>("Users/Me", account, ct);
         // A global API key has no associated user. Admin credentials are prohibited.
         if (user.Id != account.UserId || user.Policy is null ||
@@ -49,11 +61,11 @@ internal sealed class JellyfinClient(IHttpClientFactory clients, IOptionsMonitor
     }
 
     public async Task<T> JsonAsync<T>(string path, JellyfinAccount? account, CancellationToken ct,
-        object? body = null)
+        object? body = null, Uri? origin = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        using var response = await SendAsync(path, account, timeout.Token, body);
+        using var response = await SendAsync(path, account, timeout.Token, body, origin: origin);
         await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
         var bytes = await ReadLimitedAsync(stream, 8 * 1024 * 1024, timeout.Token);
         try { return JsonSerializer.Deserialize<T>(bytes, Json) ??
@@ -62,9 +74,10 @@ internal sealed class JellyfinClient(IHttpClientFactory clients, IOptionsMonitor
     }
 
     public async Task<HttpResponseMessage> SendAsync(string path, JellyfinAccount? account,
-        CancellationToken ct, object? body = null, string? range = null, bool head = false)
+        CancellationToken ct, object? body = null, string? range = null, bool head = false,
+        Uri? origin = null)
     {
-        var origin = Origin;
+        origin = account?.Origin ?? origin ?? Origin;
         if (!Uri.TryCreate(origin, path, out var uri) || !SameOrigin(origin, uri) || uri.Fragment.Length != 0)
             throw new MarbException(502, "media_provider_path", "Invalid media provider route.");
         using var client = clients.CreateClient(ClientName);
