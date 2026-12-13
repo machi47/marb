@@ -15,7 +15,7 @@ class PostgresFixture:
     def __init__(self, database):
         if os.getenv("MARB_CI_EPHEMERAL_DB") != "1":
             raise ValueError("Set MARB_CI_EPHEMERAL_DB=1 only on disposable CI/development hosts")
-        if not re.fullmatch(r"marb_(core_test|e2e_test|security_test|networking_test)[a-z0-9_]*", database):
+        if not re.fullmatch(r"marb_(core_test|e2e_test|security_test|networking_test|photos_test)[a-z0-9_]*", database):
             raise ValueError("Unsafe fixture database name")
         self.database = database
         self.name = "marb-ci-" + secrets.token_hex(12)

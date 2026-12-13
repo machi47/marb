@@ -14,6 +14,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from candidate_review import ROOT, candidate, git, write_json
+from diagnostic_fixes import apply_proposals
 
 ADAPTER = "src/server/Marb.Modules.Identity/NetworkingAdapter/PairingIdentityAdapter.cs"
 ADAPTER_PREIMAGE = "7f7e2ece5c461c3c9860116d822a36a66f7a1476"
@@ -164,7 +165,7 @@ def linux_host(work, output):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--stage", choices=("security", "host", "full"), required=True)
-    p.add_argument("--group", choices=("dotnet", "web", "android", "linux-host"), required=True)
+    p.add_argument("--group", choices=("dotnet", "web", "android", "linux-host", "provider"), required=True)
     p.add_argument("--output", type=Path, required=True)
     a = p.parse_args()
     output = a.output.resolve()
@@ -179,6 +180,7 @@ def main():
         work = Path(tmp) / "source"
         git("worktree", "add", "--detach", str(work), report["candidateSha"])
         try:
+            report["diagnosticProposals"] = apply_proposals(work, output, a.group, generated, record_file)
             if a.group == "dotnet":
                 if a.stage in ("security", "full"):
                     prepare_adapter(work, output, generated)
@@ -192,6 +194,11 @@ def main():
             if a.group == "linux-host":
                 linux_host(work, output)
                 child = json.loads((output / "host/report.json").read_text())
+            elif a.group == "provider":
+                execute([sys.executable, "-B", "tests/media/provider_fixture.py"], work, output, "actual-jellyfin-provider", 1500)
+                child = {"sourceSha": tested, "result": "PASS"}
+                write_json(output / "provider/report.json", {"sourceSha": tested, "result": "PASS",
+                           "scope": "Real pinned Jellyfin adapter, synthetic test-only Marb identity; not full gateway/provider qualification"})
             else:
                 execute([sys.executable, str(ROOT / "build/marb_ci.py"), a.group, "--root", str(work),
                          "--output", str(output / a.group)], work, output, "qualification", 1800)
@@ -200,6 +207,8 @@ def main():
                 raise ValueError("Qualification report is not bound to tested checkout")
             report["state"] = child["result"]
             status = 1 if child["result"] == "FAIL" else 0
+            if report["diagnosticProposals"]:
+                report["qualification"] = "PATCHED_DIAGNOSTIC_ONLY; peer-owned fixes require owner commit and requalification"
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
             report["failure"] = str(exc)
             print("FAIL:", exc, flush=True)

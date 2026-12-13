@@ -382,7 +382,7 @@
     ]
   },
   "nextStage": {
-    "status": "PARTIAL_FAIL",
+    "status": "FAIL",
     "locks": {
       "schemaVersion": 1,
       "security": {
@@ -500,8 +500,8 @@
       {
         "id": 151043855309,
         "name": "qualify (windows-2025, security, dotnet)",
-        "status": "in_progress",
-        "conclusion": null
+        "status": "completed",
+        "conclusion": "failure"
       },
       {
         "id": 151043855370,
@@ -518,20 +518,20 @@
       {
         "id": 151043855407,
         "name": "qualify (ubuntu-24.04, security, dotnet)",
-        "status": "in_progress",
-        "conclusion": null
+        "status": "completed",
+        "conclusion": "failure"
       },
       {
         "id": 151043855420,
         "name": "qualify (windows-2025, full, dotnet)",
-        "status": "in_progress",
-        "conclusion": null
+        "status": "completed",
+        "conclusion": "failure"
       },
       {
         "id": 151043855433,
         "name": "qualify (ubuntu-24.04, full, dotnet)",
-        "status": "in_progress",
-        "conclusion": null
+        "status": "completed",
+        "conclusion": "failure"
       },
       {
         "id": 151043855565,
@@ -541,6 +541,21 @@
       }
     ],
     "artifacts": [
+      {
+        "id": 16672025088,
+        "name": "stage-security-dotnet-ubuntu-24.04-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:87b4969efaddaab284f7cbcb5dec8b403a73f053d30ecd9d7cef1ef2e37c00e1"
+      },
+      {
+        "id": 16671840308,
+        "name": "stage-security-dotnet-windows-2025-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:5b0979da88b4691e10865bdb75230f9df1a657e2648a32b58b61a25e37e489e7"
+      },
+      {
+        "id": 16671602309,
+        "name": "stage-full-dotnet-windows-2025-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:f53ee347d29c76ac72296c43987a1bfa733b1fe5daad7079c8ee82b43ae9e785"
+      },
       {
         "id": 16671277255,
         "name": "stage-full-android-ubuntu-24.04-2ed042363c366d564bc22b81472ec3e6d78d83aa",
@@ -557,6 +572,11 @@
         "digest": "sha256:e5a8db773da57da6660ef020e2d34abb32151d181e4f5f3c3a7e8267f686aece"
       },
       {
+        "id": 16670728887,
+        "name": "stage-full-dotnet-ubuntu-24.04-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:27d5fb77843338bb2d2bf6f50d4752bb3d77f7c1cca45b464b3777ed266ec903"
+      },
+      {
         "id": 16670679226,
         "name": "stage-host-dotnet-windows-2025-2ed042363c366d564bc22b81472ec3e6d78d83aa",
         "digest": "sha256:2af628798f5c35f452d2d8319542a2ffc45ef3792a4b7a6f0181fabb94224a61"
@@ -565,7 +585,8 @@
     "observations": [
       "Latest Linux host 26/26 actual root tests passed, including synthetic offline filesystem clone/rollback; root bytecode cleanup fixed. Real pinned database role test failed in owner Docker exec with sanitized error; artifact 16671067687; PR #22 comment 7671185284.",
       "Latest web job passed (artifact 16670954067). Android owner platform bootstrap passed, solver still rejects photo crypto 3.0.7 vs media 3.0.8; artifact 16671277255.",
-      "Remaining running jobs not accepted."
+      "Remaining running jobs not accepted.",
+      "Full Linux: 3 backup, 8 compression engine, 5 compression module, 17 files, 86 media, 4 networking, 5 photo tests passed; API/host route build, ingress test namespace, downstream core/security test builds failed. Security Linux: 6 core, 1 real pairing and 4 networking tests passed, security real DB failed SQLSTATE 42601 in malformed 003_canonical_accounts.sql, core readiness failed. Windows-only gateway suite all skipped incorrectly reported FAIL; corrected harness. Earlier Windows host parser failure reproduced."
     ]
   },
   "canonicalGateway": {
@@ -704,5 +725,137 @@
         "sha256": "7f1857d76d922bc0c3c3c170b6cb8b406b4765a588e5abf5e2fc3001413a7164"
       }
     }
+  },
+  "recoveryStage": {
+    "status": "NOT_RUN",
+    "locks": {
+      "schemaVersion": 1,
+      "security": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "7acc45b87c572f07b4eafcacd6da7d14ba27b2d3",
+            "pr": 8
+          },
+          {
+            "branch": "lane/09-networking",
+            "sha": "7cafd0014f51183cdeb26f49cd68e8997987751a",
+            "pr": 18
+          }
+        ]
+      },
+      "host": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "7acc45b87c572f07b4eafcacd6da7d14ba27b2d3",
+            "pr": 8
+          },
+          {
+            "branch": "lane/02-windows",
+            "sha": "debe0a91a9a114af38714e90fe18ff3e1629b1a6",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "76f93e8620e47342e3cc67550a27d7b10f4e7838",
+            "pr": 22
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "ff518aaacbf91ade28ade30f18f8e63ef65e6030",
+            "pr": 17
+          }
+        ]
+      },
+      "full": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "7acc45b87c572f07b4eafcacd6da7d14ba27b2d3",
+            "pr": 8
+          },
+          {
+            "branch": "lane/09-networking",
+            "sha": "7cafd0014f51183cdeb26f49cd68e8997987751a",
+            "pr": 18
+          },
+          {
+            "branch": "lane/02-windows",
+            "sha": "debe0a91a9a114af38714e90fe18ff3e1629b1a6",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "76f93e8620e47342e3cc67550a27d7b10f4e7838",
+            "pr": 22
+          },
+          {
+            "branch": "lane/04-photos",
+            "sha": "cc67101318fae70d8b45c1340a8ac8d143ad0e19",
+            "pr": 7
+          },
+          {
+            "branch": "lane/05-files",
+            "sha": "2fa75393a620ecdc1fcb008a26ec8366b2db4332",
+            "pr": 13
+          },
+          {
+            "branch": "lane/06-media",
+            "sha": "708c30ed207fc8d53d62be610257ee35d30b48de",
+            "pr": 11
+          },
+          {
+            "branch": "lane/07-compression",
+            "sha": "f4f8ddc1b05bb6ae5acc4d262aa9e370e37b5ee1",
+            "pr": 14
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "ff518aaacbf91ade28ade30f18f8e63ef65e6030",
+            "pr": 17
+          },
+          {
+            "branch": "lane/11-experience",
+            "sha": "9e77a356d45335ae52faa08d1cd6c429c9a93fb5",
+            "pr": 5
+          },
+          {
+            "branch": "lane/01-core",
+            "sha": "348c9349ee1d1d5400aa95fc020250b0c6d0ac3b",
+            "pr": 24
+          }
+        ]
+      }
+    },
+    "proposals": [],
+    "ownerFixes": [
+      {
+        "pr": 8,
+        "path": "src/server/Marb.Modules.Authorization/Migrations/003_canonical_accounts.sql",
+        "sha": "b500ded8027482f86a247e46f6ed23a6662d0417"
+      },
+      {
+        "pr": 18,
+        "path": "tests/networking/Marb.Networking.Ingress.Tests/Marb.Networking.Ingress.Tests.csproj",
+        "sha": "dfb9ae4575ecd35e08c3732234adc583d07fcad3"
+      },
+      {
+        "pr": 24,
+        "path": "src/server/Marb.Api/HostGatewayModule.cs",
+        "sha": "3d3151d041d0a7f042c5b8b875f0a76d2dd049fe"
+      },
+      {
+        "pr": 11,
+        "path": "apps/mobile/packages/marb_media/pubspec.yaml",
+        "sha": "ceb7d805c6c4a4f9116f5a71be91d84071c6e10b"
+      }
+    ]
   }
 }

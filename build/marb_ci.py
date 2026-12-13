@@ -289,7 +289,7 @@ def dotnet(evidence, paths):
                 evidence.record("postgres-fixture:" + path, "FAIL", type(exc).__name__ + ": " + str(exc))
         elif path == "tests/networking/Marb.Networking.Gateway.Tests/Marb.Networking.Gateway.Tests.csproj":
             if platform != "linux" or os.getenv("MARB_CI_EPHEMERAL_DB") != "1":
-                run_dotnet_test(evidence, entry)
+                evidence.record("test:" + path, "BLOCKED", "Linux-only gateway DB/TLS suite; no Windows test count claimed")
                 evidence.record("networking-db-tls", "BLOCKED", "Requires disposable Linux PostgreSQL and actual TLS")
                 continue
             try:
@@ -300,6 +300,19 @@ def dotnet(evidence, paths):
                                     required_test="RealPairingApprovalReplayExpiryAndRevocation")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                 evidence.record("networking-db-tls", "FAIL", type(exc).__name__ + ": " + str(exc))
+        elif path == "tests/photos/Marb.Photos.Qualification.csproj" and "tests/photos/PostgresMetadataTests.cs" in paths:
+            if platform == "linux" and os.getenv("MARB_CI_EPHEMERAL_DB") == "1":
+                try:
+                    with PostgresFixture("marb_photos_test") as db:
+                        evidence.record("postgres-fixture:" + path, "PASS", db.image, imageId=db.image_id)
+                        run_dotnet_test(evidence, entry, {"MARB_PHOTOS_TEST_CONNECTION": db.connection,
+                                                         "MARB_PHOTOS_TEST_DISPOSABLE": "1"},
+                                        required_test="IndexedScopePaginationDedupAndRestart")
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    evidence.record("photos-db", "FAIL", type(exc).__name__ + ": " + str(exc))
+            else:
+                run_dotnet_test(evidence, entry)
+                evidence.record("photos-db", "BLOCKED", "Requires disposable Linux PostgreSQL")
         elif path == "tests/security/Marb.Security.Tests/Marb.Security.Tests.csproj":
             if platform != "linux" or os.getenv("MARB_CI_EPHEMERAL_DB") != "1":
                 run_dotnet_test(evidence, entry)
