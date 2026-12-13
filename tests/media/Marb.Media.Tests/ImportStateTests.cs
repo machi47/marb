@@ -29,7 +29,7 @@ public sealed class ImportStateTests : IDisposable
             Assert.True(state.HasSealed);
             Assert.False(state.HasFinal);
             Assert.False(state.ChargeStarted);
-            Assert.Throws<MarbException>(state.Publish);
+            Assert.Throws<MarbException>(state.CommitOutput);
             state.MarkChargeStarted();
             Assert.Throws<MarbException>(state.DeleteUnchargedOutput);
             Assert.Equal(digest, (await ImportWorker.VerifyAsync(state.Sealed, intent.MaxBytes, digest, Ct)).Sha256);
@@ -40,9 +40,15 @@ public sealed class ImportStateTests : IDisposable
         {
             Assert.True(recovered.ChargeStarted);
             Assert.True(recovered.HasSealed);
-            recovered.Publish();
-            Assert.True(recovered.HasFinal);
+            recovered.CommitOutput();
+            Assert.True(recovered.HasCommitted);
+            Assert.False(recovered.HasFinal);
             Assert.False(recovered.HasSealed);
+            Assert.Throws<MarbException>(recovered.DeleteUnchargedOutput);
+            // Only the caller observing a succeeded queue state may expose.
+            recovered.ExposeSucceededOutput();
+            Assert.True(recovered.HasFinal);
+            Assert.False(recovered.HasCommitted);
             await recovered.WriteAssetIdAsync(asset, Ct);
             Assert.Equal(asset, await recovered.ReadAssetIdAsync(Ct));
             Assert.Equal(digest, (await ImportWorker.VerifyAsync(recovered.Final, intent.MaxBytes, digest, Ct)).Sha256);

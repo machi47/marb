@@ -22,6 +22,9 @@ internal sealed class ImportState : IAsyncDisposable
     public ImportIntent Intent { get; }
     public string Stage => Path.Combine(_state, "stage");
     public string Sealed => Path.Combine(_state, "sealed");
+    // Charged payload remains hidden from the read-only provider mount until
+    // the queue's fenced success transition has been observed.
+    public string Committed => Path.Combine(_state, "committed");
     public string Final { get; }
     public bool ChargeStarted => MarkerExists("charge.started");
     public bool Reconciled => MarkerExists("reconciled");
@@ -68,6 +71,7 @@ internal sealed class ImportState : IAsyncDisposable
             CheckIfExists(final);
             CheckIfExists(Path.Combine(state, "stage"));
             CheckIfExists(Path.Combine(state, "sealed"));
+            CheckIfExists(Path.Combine(state, "committed"));
             return new(handle, state, final, intent);
         }
         catch { await handle.DisposeAsync(); throw; }
@@ -107,10 +111,11 @@ internal sealed class ImportState : IAsyncDisposable
 
     public bool HasFinal { get { CheckIfExists(Final); return Directory.Exists(Final); } }
     public bool HasSealed { get { CheckIfExists(Sealed); return Directory.Exists(Sealed); } }
+    public bool HasCommitted { get { CheckIfExists(Committed); return Directory.Exists(Committed); } }
 
     public string PrepareStage()
     {
-        if (ChargeStarted || HasFinal || HasSealed) throw Invalid();
+        if (ChargeStarted || HasFinal || HasSealed || HasCommitted) throw Invalid();
         DeleteStage();
         Directory.CreateDirectory(Stage);
         RejectLink(Stage);
@@ -118,20 +123,27 @@ internal sealed class ImportState : IAsyncDisposable
     }
     public void Seal()
     {
-        if (ChargeStarted || HasFinal || HasSealed) throw Invalid();
+        if (ChargeStarted || HasFinal || HasSealed || HasCommitted) throw Invalid();
         RejectLink(Stage);
         Directory.Move(Stage, Sealed);
     }
-    public void Publish()
+    public void CommitOutput()
     {
-        if (!ChargeStarted || !HasSealed || HasFinal) throw Invalid();
-        Directory.Move(Sealed, Final);
+        if (!ChargeStarted || !HasSealed || HasCommitted || HasFinal) throw Invalid();
+        Directory.Move(Sealed, Committed);
+    }
+    // Caller must have a durable JobState.Succeeded observation. Never called
+    // on a running/cancelled job; this is the only move into the library tree.
+    public void ExposeSucceededOutput()
+    {
+        if (!ChargeStarted || HasSealed || !HasCommitted || HasFinal) throw Invalid();
+        Directory.Move(Committed, Final);
     }
 
     public void DeleteStage() => DeleteGeneratedDirectory(Stage);
     public void DeleteUnchargedOutput()
     {
-        if (ChargeStarted || HasFinal) throw Invalid();
+        if (ChargeStarted || HasFinal || HasCommitted) throw Invalid();
         DeleteStage();
         DeleteGeneratedDirectory(Sealed);
     }

@@ -76,7 +76,11 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
             await CheckLeaseAsync();
             if (state.Reconciled) throw new MarbException(409, "import_state_conflict", "Import was reconciled.");
             Receipt receipt;
-            if (!state.HasFinal && !state.HasSealed)
+            if (state.HasFinal)
+                throw new MarbException(409, "import_state_conflict", "Visible output on a running job requires reconciliation.");
+            if (state.HasCommitted && state.HasSealed)
+                throw new MarbException(409, "import_state_conflict", "Conflicting import output requires reconciliation.");
+            if (!state.HasCommitted && !state.HasSealed)
             {
                 if (state.ChargeStarted)
                     throw new MarbException(409, "import_state_conflict", "Charged output is missing.");
@@ -109,9 +113,9 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
                 await guard.EnsurePendingAsync(owner, input.ReservationId, ct);
                 state.Seal();
             }
-            if (state.HasFinal && !state.ChargeStarted)
-                throw new MarbException(409, "import_state_conflict", "Legacy output requires explicit reconciliation.");
-            receipt = await VerifyAsync(state.HasFinal ? state.Final : state.Sealed, input.MaxBytes, input.ExpectedSha256, ct);
+            if (state.HasCommitted && !state.ChargeStarted)
+                throw new MarbException(409, "import_state_conflict", "Unjournaled output requires explicit reconciliation.");
+            receipt = await VerifyAsync(state.HasCommitted ? state.Committed : state.Sealed, input.MaxBytes, input.ExpectedSha256, ct);
             await CheckLeaseAsync(); await RequireCurrentAsync();
             if (!state.ChargeStarted)
             {
@@ -123,7 +127,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
             // immutable verified bytes and the same idempotent reservation commit.
             await quota.CommitAsync(owner, input.ReservationId, receipt.Bytes, ct);
             await CheckLeaseAsync(); await RequireCurrentAsync();
-            if (!state.HasFinal) state.Publish();
+            if (!state.HasCommitted) state.CommitOutput();
             Asset asset;
             if (await state.ReadAssetIdAsync(ct) is Guid id)
             {
@@ -142,8 +146,10 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
             await CheckLeaseAsync(); await RequireCurrentAsync();
             if (await queue.CompleteAsync(lease, new JobCompletion(LeaseOutcome.Succeeded), ct))
             {
-                // Do not expose a ready asset before the fenced job succeeds.
-                // If this transition is interrupted, the reconciler promotes it.
+                // The verified/charged bytes and pending asset already exist.
+                // Only the succeeded job may expose bytes to the library mount.
+                // If interrupted, the reconciler completes the same promotion.
+                state.ExposeSucceededOutput();
                 await catalog.UpdateAsync(owner, asset.Id, asset.Version, receipt.Bytes, "ready", receipt.Sha256, ct);
                 state.DeleteStage(); state.MarkReconciled();
             }
@@ -173,7 +179,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
                     // terminal completion; never release quota while bytes remain.
                     if (state is not null) state.DeleteStage();
                     var completed = await queue.CompleteAsync(lease, new JobCompletion(outcome, code), cleanup.Token);
-                    if (completed && state is not null && !state.ChargeStarted && !state.HasFinal)
+                    if (completed && state is not null && !state.ChargeStarted && !state.HasFinal && !state.HasCommitted)
                     {
                         var after = await queue.GetAsync(owner, lease.Job.Id, cleanup.Token);
                         if (after?.State is JobState.Failed or JobState.Cancelled)

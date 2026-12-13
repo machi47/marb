@@ -60,22 +60,24 @@ internal sealed class ImportReconciler(IServiceScopeFactory scopes, IOptions<Imp
         if (state.Reconciled) return;
         if (job.State == JobState.Succeeded)
         {
-            if (!state.ChargeStarted || !state.HasFinal || state.HasSealed) return;
+            if (!state.ChargeStarted || state.HasSealed || state.HasFinal == state.HasCommitted) return;
             var catalog = services.GetRequiredService<IAssetCatalog>();
-            var receipt = await ImportWorker.VerifyAsync(state.Final, intent.MaxBytes, intent.ExpectedSha256, ct);
+            var receipt = await ImportWorker.VerifyAsync(state.HasFinal ? state.Final : state.Committed,
+                intent.MaxBytes, intent.ExpectedSha256, ct);
             if (await state.ReadAssetIdAsync(ct) is not Guid assetId) return;
             var asset = await catalog.GetAsync(intent.Scope, assetId, ct);
             if (asset is null || asset.Provider != "marb-import" || asset.ContentHash != receipt.Sha256 ||
                 asset.LogicalSizeBytes != receipt.Bytes) return;
+            if (asset.State is not ("pending" or "ready")) return;
+            if (state.HasCommitted) state.ExposeSucceededOutput();
             if (asset.State == "pending")
                 await catalog.UpdateAsync(intent.Scope, asset.Id, asset.Version, receipt.Bytes, "ready", receipt.Sha256, ct);
-            else if (asset.State != "ready") return;
             state.DeleteStage();
             state.MarkReconciled();
             return;
         }
         if (job.State is not (JobState.Cancelled or JobState.Failed)) return;
-        if (state.ChargeStarted || state.HasFinal)
+        if (state.ChargeStarted || state.HasFinal || state.HasCommitted)
             return; // retained, hidden from result endpoint; manual/provider-accounting recovery required
         state.DeleteUnchargedOutput();
         var quota = services.GetRequiredService<IQuotaReservations>();
