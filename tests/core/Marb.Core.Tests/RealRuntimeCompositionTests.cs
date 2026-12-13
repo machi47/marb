@@ -48,6 +48,15 @@ internal static class RealRuntimeCompositionTests
             await AdminAsync("CREATE ROLE "+role+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '"+secret+"'",ct);
             roleCreated=true;
             var modules=new List<IMarbModule>{new IdentityModule(),new AuthorizationModule(),new QuotaModule()};
+            var expectedParticipants=new List<string>{"core","identity"};
+#if MARB_TEST_COMPRESSION
+            modules.Add(new Marb.Modules.Compression.CompressionModule());
+            expectedParticipants.Add("compression");
+#endif
+#if MARB_TEST_PHOTOS
+            modules.Add(new Marb.Modules.Photos.PhotosModule());
+            expectedParticipants.Add("photos");
+#endif
 #if MARB_TEST_HOST
             modules.Add(new HostGatewayModule());
             var platform=new SyntheticHost();
@@ -60,7 +69,7 @@ internal static class RealRuntimeCompositionTests
                 manifest=registration.Services.GetServices<DatabaseMigration>().ToArray();
                 participants=RuntimePrivilegeParticipant.Order(registration.Services.GetServices<RuntimePrivilegeParticipant>());
             }
-            Assert.Equal(new[]{"core","identity"},participants.Select(p=>p.Id));
+            Assert.Equal(expectedParticipants,participants.Select(p=>p.Id));
             await using var admin=NpgsqlDataSource.Create(adminConfig.ConnectionString);
             var server=await new MigrationRunner(admin).ApplyVerifiedAsync(manifest,true,null,ct);
             // Core grants alone are intentionally insufficient for a real security gateway.
@@ -111,6 +120,19 @@ internal static class RealRuntimeCompositionTests
                 Assert.Equal(503,(await Assert.ThrowsAsync<MarbException>(()=>lookup.FindAsync(request,ct))).Status);
                 await participants[1].GrantAsync(admin,server,role,ct);
                 await participants[1].VerifyAsync(runtime,server,ct);
+                // If feature schemas are selected, identity grants alone cannot
+                // make the gateway ready. Use the real owner grants, not blanket DML.
+                if(participants.Count>2)
+                {
+                    using var stillBlocked=await http.GetAsync("/health/ready",ct);
+                    Assert.Equal(HttpStatusCode.ServiceUnavailable,stillBlocked.StatusCode);
+                    foreach(var feature in participants.Skip(2))
+                    {
+                        await Assert.ThrowsAsync<InvalidOperationException>(()=>feature.VerifyAsync(runtime,server,ct));
+                        await feature.GrantAsync(admin,server,role,ct);
+                        await feature.VerifyAsync(runtime,server,ct);
+                    }
+                }
                 while(true)
                 {
                     using var ready=await http.GetAsync("/health/ready",ct);
