@@ -287,6 +287,19 @@ def dotnet(evidence, paths):
                                                      "MARB_CORE_TEST_DISPOSABLE": "1"})
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                 evidence.record("postgres-fixture:" + path, "FAIL", type(exc).__name__ + ": " + str(exc))
+        elif path == "tests/networking/Marb.Networking.Gateway.Tests/Marb.Networking.Gateway.Tests.csproj":
+            if platform != "linux" or os.getenv("MARB_CI_EPHEMERAL_DB") != "1":
+                run_dotnet_test(evidence, entry)
+                evidence.record("networking-db-tls", "BLOCKED", "Requires disposable Linux PostgreSQL and actual TLS")
+                continue
+            try:
+                with PostgresFixture("marb_networking_test") as db:
+                    evidence.record("postgres-fixture:" + path, "PASS", db.image, imageId=db.image_id)
+                    run_dotnet_test(evidence, entry, {"MARB_NETWORKING_TEST_CONNECTION": db.connection,
+                                                     "MARB_NETWORKING_TEST_DISPOSABLE": "1"},
+                                    required_test="RealPairingApprovalReplayExpiryAndRevocation")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                evidence.record("networking-db-tls", "FAIL", type(exc).__name__ + ": " + str(exc))
         elif path == "tests/security/Marb.Security.Tests/Marb.Security.Tests.csproj":
             if platform != "linux" or os.getenv("MARB_CI_EPHEMERAL_DB") != "1":
                 run_dotnet_test(evidence, entry)
