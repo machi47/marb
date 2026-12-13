@@ -32,9 +32,9 @@ public sealed class CompositionTests
         var route=app.MapGroup("/api/v1");
         module.MapEndpoints(route);
         var endpoints=((IEndpointRouteBuilder)app).DataSources.SelectMany(x=>x.Endpoints).OfType<RouteEndpoint>().ToArray();
-        var upload=Assert.Single(endpoints.Where(x=>x.RoutePattern.RawText=="/api/v1/files/uploads/{id:guid}" &&
-            x.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains("PUT")==true));
+        var upload=Assert.Single(endpoints,x=>x.RoutePattern.RawText=="/api/v1/files/uploads/{id:guid}" &&
+            x.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods.Contains("PUT")==true);
         Assert.Equal((long)FilesConfiguration.ChunkBytes,upload.Metadata.GetMetadata<MarbRequestBodyLimit>()?.Bytes);
-        Assert.Single(endpoints.Where(x=>x.Metadata.GetMetadata<MarbRequestBodyLimit>() is not null));
+        Assert.Single(endpoints,x=>x.Metadata.GetMetadata<MarbRequestBodyLimit>() is not null);
     }
 }
