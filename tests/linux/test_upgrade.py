@@ -72,6 +72,36 @@ class UpgradeFilesystemTests(unittest.TestCase):
         self.assertEqual(unrelated.read_text(), 'preserve')
         self.assertEqual(h.read_private(self.host.state_file)['data'], str(self.source))
 
+    def test_pinned_source_requires_target_pin_before_image_resolution(self):
+        self.host.config['volume'] = h.volume_pin(str(self.root), '4e21ac64-48a3-4da4-bc5b-77c78014eb2b')
+        self.host.store()
+        with patch.object(self.host, 'stopped'), patch.object(h, 'verify_volume'), patch.object(h, 'resolve') as resolve:
+            with self.assertRaises(h.HostError):
+                self.host.upgrade(str(self.target), str(self.catalog_path))
+            resolve.assert_not_called()
+        self.assertFalse(self.target.exists())
+
+    def test_rollback_restores_original_volume_pin(self):
+        original = h.volume_pin(str(self.root), '4e21ac64-48a3-4da4-bc5b-77c78014eb2b')
+        target_mount = self.root/'target-mount'
+        target_mount.mkdir(mode=0o700)
+        target = target_mount/'candidate'
+        replacement = h.volume_pin(str(target_mount), 'e492742d-4a7a-4ccf-ac0f-8f9ad00b01ab')
+        self.host.config['volume'] = original
+        self.host.store()
+        real_verify = h.verify_volume
+        def observed(path, pin):
+            def probe(*a, **kw):
+                return json.dumps({'filesystems':[{'target':pin['mountpoint'],'uuid':pin['uuid'],'fstype':'ext4'}]})
+            real_verify(path,pin,probe)
+        with patch.object(self.host, 'stopped'), patch.object(h, 'verify_volume', side_effect=observed), patch.object(h, 'resolve', return_value=self.lock):
+            self.host.upgrade(str(target), str(self.catalog_path), replacement)
+            self.assertEqual(h.read_private(self.host.state_file)['volume'], replacement)
+            self.assertEqual(self.host.config['previous']['volume'], original)
+            self.host.rollback()
+            self.assertEqual(h.read_private(self.host.state_file)['volume'], original)
+            self.assertTrue((target/'photos/library/payload').exists())
+
     def test_running_project_blocks_clone(self):
         with patch.object(self.host, 'stopped', side_effect=h.HostError('running')):
             with self.assertRaises(h.HostError):

@@ -7,10 +7,12 @@ fail() { printf 'Marb installer: %s\n' "$*" >&2; exit 1; }
 [[ $(id -u) == 0 ]] || fail 'Run with sudo from a reviewed release checkout.'
 [[ $(uname -m) == x86_64 ]] || fail 'Only x86_64 is qualified by this installer.'
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
-data=/var/lib/marb-data; gpu=; storage=SSD; prepare=0; prerequisites=0
+data=/var/lib/marb-data; gpu=; storage=SSD; mountpoint=; filesystem_uuid=; prepare=0; prerequisites=0
 while (($#)); do
   case "$1" in
     --data-root) (($# >= 2)) || fail 'Missing data root'; data=$2; shift 2;;
+    --data-mount) (($# >= 2)) || fail 'Missing data mountpoint'; mountpoint=$2; shift 2;;
+    --data-uuid) (($# >= 2)) || fail 'Missing data filesystem UUID'; filesystem_uuid=$2; shift 2;;
     --gpu-render) (($# >= 2)) || fail 'Missing render device'; gpu=$2; shift 2;;
     --photo-db-storage) (($# >= 2)) || fail 'Missing storage type'; storage=$2; shift 2;;
     --prepare-only) prepare=1; shift;;
@@ -18,6 +20,11 @@ while (($#)); do
     *) fail "Unknown option: $1";;
   esac
 done
+# Conventional removable/external mount locations must not silently fall back
+# to the root filesystem on initial setup. Other custom mountpoints should
+# also use explicit UUID pins; see the deployment documentation.
+case "$data" in /mnt/*|/media/*) [[ -n $mountpoint && -n $filesystem_uuid ]] || fail 'External data root requires --data-mount and --data-uuid.';; esac
+[[ -z $mountpoint && -z $filesystem_uuid || -n $mountpoint && -n $filesystem_uuid ]] || fail 'Mountpoint and UUID must be supplied together.'
 # OS metadata is supplied by the supported distribution, not the repository.
 . /etc/os-release
 case "$ID:$VERSION_ID" in debian:12|debian:13|ubuntu:22.04|ubuntu:24.04) ;; *) fail 'Supported: Debian 12/13, Ubuntu 22.04/24.04.';; esac
@@ -84,7 +91,7 @@ else
   trap - EXIT
 fi
 host=(python3 /opt/marb-host/host.py)
-"${host[@]}" init --data-root "$data" --gpu-render "$gpu" --photo-db-storage "$storage"
+"${host[@]}" init --data-root "$data" --gpu-render "$gpu" --photo-db-storage "$storage" --data-mount "$mountpoint" --data-uuid "$filesystem_uuid"
 "${host[@]}" fetch
 for unit in marb-stack.service marb-health.service marb-health.timer marb-files-cron.service marb-files-cron.timer; do
   destination=/etc/systemd/system/$unit

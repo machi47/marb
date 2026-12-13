@@ -28,6 +28,9 @@ DIGEST = re.compile(r'sha256:[0-9a-f]{64}\Z')
 TAG = re.compile(r'[a-z0-9][a-z0-9./_-]+:[A-Za-z0-9][A-Za-z0-9._-]*\Z')
 INSTALL_ID = re.compile(r'[0-9a-f]{32}\Z')
 GPU = re.compile(r'/dev/dri/renderD[0-9]+\Z')
+FILESYSTEMS = frozenset(('ext4', 'xfs', 'btrfs', 'zfs', 'f2fs'))
+PINNABLE_FILESYSTEMS = FILESYSTEMS - {'zfs'}
+FS_UUID = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\Z')
 ENV = {'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
        'HOME': '/root', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8'}
 DOCKER = ['docker', '--host', 'unix:///var/run/docker.sock']
@@ -136,7 +139,56 @@ def disjoint(a, b):
     return a != b and a not in b.parents and b not in a.parents
 
 
+def volume_pin(mountpoint='', filesystem_uuid=''):
+    """Explicit block filesystem identity; no discovery-based auto-adoption."""
+    require(bool(mountpoint) == bool(filesystem_uuid), 'Mountpoint and filesystem UUID must be supplied together')
+    if not mountpoint:
+        return None
+    mount = '/' if mountpoint == '/' else str(absolute(mountpoint))
+    uid = filesystem_uuid.lower()
+    require(FS_UUID.fullmatch(uid) and uid != '00000000-0000-0000-0000-000000000000', 'Invalid filesystem UUID')
+    return {'mountpoint': mount, 'uuid': uid}
+
+
+def nested_mounts(root):
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        mount = Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), line.split()[4]))
+        if root in mount.parents:
+            return True
+    return False
+
+
+def verify_volume(path, pin, command=run):
+    """Verify the selected mounted filesystem BEFORE creating a data root.
+
+    An explicit pin never falls back to the system drive, a nested mount or
+    an alternative disk with a different UUID. The marker is a separate check.
+    """
+    if pin is None:
+        return
+    require(isinstance(pin, dict) and set(pin) == {'mountpoint', 'uuid'} and
+            volume_pin(pin['mountpoint'], pin['uuid']) == pin, 'Invalid stored volume pin')
+    p = absolute(path)
+    mount = Path(pin['mountpoint'])
+    require(mount in p.parents, 'Data root must be a strict child of the selected mountpoint')
+    if mount != Path('/'):
+        directory(mount)
+    directory(p.parent)
+    require(not p.is_symlink(), 'Data root may not be a symlink')
+    existing = p if p.exists() else p.parent
+    raw = command(['findmnt', '--json', '--target', str(existing), '--output', 'TARGET,UUID,FSTYPE'],
+                  capture=True, label='Verify selected data filesystem')
+    rows = json.loads(raw).get('filesystems', [])
+    require(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict), 'Ambiguous data filesystem')
+    row = rows[0]
+    require(row.get('target') == str(mount) and isinstance(row.get('uuid'), str) and
+            row['uuid'].lower() == pin['uuid'] and row.get('fstype') in PINNABLE_FILESYSTEMS,
+            'Selected data filesystem is absent, changed, nested or unsupported')
+    require(not nested_mounts(p), 'Pinned data root contains a nested mount; explicit migration required')
+
+
 def verify_data(config):
+    verify_volume(config['data'], config.get('volume'))
     root = directory(config['data'], private=True)
     require(data_marker(root, config['id']), 'Data mount missing or belongs to another installation')
     for rel, account in DIRS.items():
@@ -150,6 +202,7 @@ def verify_data(config):
 
 
 def initialize_data(config):
+    verify_volume(config['data'], config.get('volume'))
     root = directory(config['data'], private=True, create=True)
     marker = root / '.marb-installation'
     if not marker.exists():
@@ -335,8 +388,9 @@ class Host:
     def store(self):
         save(self.state_file, self.config)
 
-    def initialize(self, data, gpu, storage):
+    def initialize(self, data, gpu, storage, volume=None):
         data = absolute(data)
+        verify_volume(data, volume)
         require(disjoint(data, self.root) and disjoint(data, self.assets), 'Data, configuration and deployment roots must be separate')
         require(not gpu or GPU.fullmatch(gpu), 'Only an explicit renderD device is supported')
         identities = users()
@@ -346,10 +400,10 @@ class Host:
             require(not any(root.iterdir()), 'Refusing to adopt a nonempty data directory')
             # Persist pending configuration first; a failed initial create can resume.
             self.config = {'schema': 1, 'id': secrets.token_hex(16), 'data': str(data), 'users': identities,
-                           'gpu': gpu, 'photo_db_storage': storage, 'initialized': False, 'images': {}, 'previous': None, 'history': []}
+                           'gpu': gpu, 'photo_db_storage': storage, 'volume': volume, 'initialized': False, 'images': {}, 'previous': None, 'history': []}
             self.store()
         c = self.config
-        require(c['data'] == str(data) and c['users'] == identities and c['gpu'] == gpu and c['photo_db_storage'] == storage,
+        require(c['data'] == str(data) and c['users'] == identities and c['gpu'] == gpu and c['photo_db_storage'] == storage and c.get('volume') == volume,
                 'Existing configuration differs; do not change through reinstall')
         if c['initialized']:
             verify_data(c)
@@ -437,7 +491,7 @@ class Host:
         self.intent(False)
         root = verify_data(self.config)
         fs = run(['findmnt', '-n', '-o', 'FSTYPE', '-T', str(root)], capture=True).strip()
-        require(fs in ('ext4','xfs','btrfs','zfs','f2fs'), 'Service data requires a supported local filesystem')
+        require(fs in FILESYSTEMS, 'Service data requires a supported local filesystem')
         self.compose('config', '--quiet', label='Compose validation')
         self.compose('up', '-d', '--wait', '--wait-timeout', '600', '--no-build', '--pull', 'never', timeout=720, label='Compose start')
         require(self.health()['ready'], 'One or more engine health checks failed')
@@ -496,7 +550,7 @@ class Host:
             return
         self.compose('down', '--timeout', '60', timeout=300, label='Compose removal', check_data=False)
 
-    def upgrade(self, target, catalog_path):
+    def upgrade(self, target, catalog_path, target_volume=None):
         self.validate()
         self.stopped()
         self.intent(False)
@@ -505,10 +559,11 @@ class Host:
         target = absolute(target)
         old = verify_data(c)
         require(all(disjoint(target, x) for x in (old, self.root, self.assets)), 'Upgrade data root overlaps existing storage')
-        # Reject nested mount points; an offline clone must not silently omit or cross them.
-        for line in Path('/proc/self/mountinfo').read_text().splitlines():
-            mount = Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), line.split()[4]))
-            require(old not in mount.parents, 'Nested mount needs an explicit migration procedure')
+        require(c.get('volume') is None or target_volume is not None,
+                'Pinned source requires an explicit target filesystem pin')
+        verify_volume(target, target_volume)
+        # An offline clone must not silently omit or cross nested mount points.
+        require(not nested_mounts(old), 'Nested mount needs an explicit migration procedure')
         source_catalog = Path(catalog_path)
         raw_catalog = source_catalog.read_bytes()
         catalog = json.loads(raw_catalog)
@@ -527,7 +582,8 @@ class Host:
             require(diff.tell() == 0, 'Clone verification found differences; original untouched')
         self.stopped()
         previous = {k: c[k] for k in ('data', 'images', 'catalog_sha256')}
-        new = {**c, 'data': str(target), 'images': images, 'catalog_sha256': hashlib.sha256(raw_catalog).hexdigest(), 'previous': previous}
+        previous['volume'] = c.get('volume')
+        new = {**c, 'data': str(target), 'volume': target_volume, 'images': images, 'catalog_sha256': hashlib.sha256(raw_catalog).hexdigest(), 'previous': previous}
         verify_data(new)
         self.config = new
         self.store()
@@ -564,11 +620,15 @@ def main(argv=None):
     init.add_argument('--data-root', required=True)
     init.add_argument('--gpu-render', default='')
     init.add_argument('--photo-db-storage', choices=['SSD','HDD'], default='SSD')
+    init.add_argument('--data-mount', default='')
+    init.add_argument('--data-uuid', default='')
     for cmd in ('fetch', 'start', 'stop', 'health', 'remove', 'rollback', 'accept-upgrade', 'files-cron', 'reconcile'):
         sub.add_parser(cmd)
     upgrade = sub.add_parser('upgrade')
     upgrade.add_argument('--target-root', required=True)
     upgrade.add_argument('--catalog', required=True)
+    upgrade.add_argument('--target-mount', default='')
+    upgrade.add_argument('--target-uuid', default='')
     args = parser.parse_args(argv)
     try:
         require(os.geteuid() == 0, 'Run the local host command as root')
@@ -578,7 +638,7 @@ def main(argv=None):
         with exclusive(root):
             host = Host(root, assets)
             if args.action == 'init':
-                host.initialize(args.data_root, args.gpu_render, args.photo_db_storage)
+                host.initialize(args.data_root, args.gpu_render, args.photo_db_storage, volume_pin(args.data_mount, args.data_uuid))
             else:
                 host.validate(check_data=args.action not in ('stop', 'remove', 'rollback'))
                 if args.action in ('health', 'reconcile'):
@@ -586,7 +646,7 @@ def main(argv=None):
                     print(json.dumps(report, sort_keys=True))
                     return 0 if report['ready'] else 1
                 if args.action == 'upgrade':
-                    host.upgrade(args.target_root, args.catalog)
+                    host.upgrade(args.target_root, args.catalog, volume_pin(args.target_mount, args.target_uuid))
                 else:
                     getattr(host, {'accept-upgrade': 'accept', 'files-cron': 'files_cron'}.get(args.action, args.action))()
         return 0
