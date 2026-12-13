@@ -1,0 +1,6 @@
+name: marb_api
+description: Shared Marb gateway transport and feature context.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.10.0 <4.0.0'

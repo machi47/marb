@@ -1,0 +1,12 @@
+group 'com.marb.photos'
+version '0.1.0'
+apply plugin: 'com.android.library'
+android {
+    namespace 'com.marb.photos'
+    compileSdkVersion 36
+    defaultConfig { minSdkVersion 23 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
