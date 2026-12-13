@@ -1,5 +1,12 @@
 #if MARB_TEST_SECURITY
 using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Hosting;
+#if MARB_TEST_HOST
+using Marb.Host.Shared;
+#endif
 using Marb.Contracts;
 using Marb.Core;
 using Marb.Modules.Identity;
@@ -40,7 +47,11 @@ internal static class RealRuntimeCompositionTests
             await AdminAsync("CREATE DATABASE "+database,ct);databaseCreated=true;
             await AdminAsync("CREATE ROLE "+role+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '"+secret+"'",ct);
             roleCreated=true;
-            var modules=new IMarbModule[]{new IdentityModule(),new AuthorizationModule(),new QuotaModule()};
+            var modules=new List<IMarbModule>{new IdentityModule(),new AuthorizationModule(),new QuotaModule()};
+#if MARB_TEST_HOST
+            modules.Add(new HostGatewayModule());
+            var platform=new SyntheticHost();
+#endif
             IReadOnlyList<DatabaseMigration> manifest;
             IReadOnlyList<RuntimePrivilegeParticipant> participants;
             await using(var registration=Program.Build(["--environment","Development"],modules,b=>
@@ -54,7 +65,12 @@ internal static class RealRuntimeCompositionTests
             var server=await new MigrationRunner(admin).ApplyVerifiedAsync(manifest,true,null,ct);
             // Core grants alone are intentionally insufficient for a real security gateway.
             await participants[0].GrantAsync(admin,server,role,ct);
-            await using(var gateway=Program.Build(["--environment","Development","--urls","http://127.0.0.1:0"],
+            using var rsa=RSA.Create(2048);
+            var certRequest=new CertificateRequest("CN=marb-core-fixture",rsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+            var san=new SubjectAlternativeNameBuilder();san.AddIpAddress(IPAddress.Loopback);
+            certRequest.CertificateExtensions.Add(san.Build());
+            using var cert=certRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddMinutes(30));
+            await using(var gateway=Program.Build(["--environment","Production"],
                 modules,b=>
                 {
                     b.Configuration["ConnectionStrings:Marb"]=runtimeConfig.ConnectionString;
@@ -62,6 +78,10 @@ internal static class RealRuntimeCompositionTests
                     b.Configuration["Marb:Database:MigrationConnectionFile"]=null;
                     b.Configuration["Marb:Database:RuntimeOnly"]="true";
                     b.Configuration["Marb:Database:ExpectedServerId"]=server.ToString("D");
+                    b.WebHost.ConfigureKestrel(k=>k.Listen(IPAddress.Loopback,0,listen=>listen.UseHttps(cert)));
+#if MARB_TEST_HOST
+                    b.Services.AddSingleton<IHostPlatform>(platform);
+#endif
                 }))
             {
                 var runtime=gateway.Services.GetRequiredService<NpgsqlDataSource>();
@@ -74,7 +94,14 @@ internal static class RealRuntimeCompositionTests
                     System.Text.Json.JsonSerializer.SerializeToElement(new{synthetic=true}),"fixture-gated",1);
                 await gateway.StartAsync(ct);
                 var address=gateway.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
-                using var http=new HttpClient{BaseAddress=new Uri(address),Timeout=TimeSpan.FromSeconds(5)};
+                using var handler=new HttpClientHandler
+                {
+                    // Exact ephemeral fixture leaf only; no general certificate bypass.
+                    ServerCertificateCustomValidationCallback=(request,leaf,_,_)=>
+                        request.RequestUri?.Host=="127.0.0.1" && request.RequestUri.Scheme=="https" &&
+                        leaf is not null && leaf.RawData.AsSpan().SequenceEqual(cert.RawData)
+                };
+                using var http=new HttpClient(handler){BaseAddress=new Uri(address),Timeout=TimeSpan.FromSeconds(10)};
                 // Missing real grants cannot be confused with an empty queue or a
                 // provider failure. Verify both HTTP readiness and worker admission.
                 using(var blocked=await http.GetAsync("/health/ready",ct))
@@ -93,6 +120,53 @@ internal static class RealRuntimeCompositionTests
                 }
                 using(var denied=await http.GetAsync("/api/v1/server",ct))
                     Assert.Equal(HttpStatusCode.Unauthorized,denied.StatusCode);
+                // Real identity authority with the actual restricted DB account.
+                var identity=gateway.Services.GetRequiredService<IdentityService>();
+                const string password="Synthetic-fixture-password!5";
+                await identity.BootstrapOnServerAsync(server,"Fixture household","fixtureowner","Fixture owner",password,ct);
+                async Task<SessionTokens> LoginAsync(string username)
+                {
+                    using var response=await http.PostAsJsonAsync("/api/v1/auth/login",
+                        new IdentityModule.LoginRequest(username,password,"Fixture device"),ct);
+                    Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                    return (await response.Content.ReadFromJsonAsync<SessionTokens>(cancellationToken:ct))!;
+                }
+                var owner=await LoginAsync("fixtureowner");
+                var principal=await identity.AuthenticateAsync(owner.AccessToken,ct);
+                Assert.NotNull(principal);
+                http.DefaultRequestHeaders.Authorization=new("Bearer",owner.AccessToken);
+                using(var accepted=await http.GetAsync("/api/v1/server",ct))
+                    Assert.Equal(HttpStatusCode.OK,accepted.StatusCode);
+#if MARB_TEST_HOST
+                // Host owner provides real SCM/IPC separately. This fixture tests
+                // real TLS, real security authority, route projection and replay.
+                using(var ok=await http.GetAsync("/api/v1/host/status",ct))
+                {
+                    Assert.Equal(HttpStatusCode.OK,ok.StatusCode);
+                    Assert.DoesNotContain("fixture_private_reason",await ok.Content.ReadAsStringAsync(ct));
+                }
+                var invite=await identity.CreateInviteAsync(principal,"member",Guid.NewGuid(),ct);
+                await identity.RedeemInviteAsync(invite.Code,"fixturemember","Fixture member",password,IPAddress.Loopback,ct);
+                var member=await LoginAsync("fixturemember");
+                http.DefaultRequestHeaders.Authorization=new("Bearer",member.AccessToken);
+                using(var denied=await http.GetAsync("/api/v1/host/status",ct))
+                    Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
+                http.DefaultRequestHeaders.Add("Idempotency-Key","fixture-profile");
+                using(var denied=await http.PutAsJsonAsync("/api/v1/host/profile",new{profile="Gaming"},ct))
+                    Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
+                http.DefaultRequestHeaders.Authorization=new("Bearer",owner.AccessToken);
+                using(var changed=await http.PutAsJsonAsync("/api/v1/host/profile",new{profile="Gaming"},ct))
+                {
+                    Assert.Equal(HttpStatusCode.OK,changed.StatusCode);
+                    using var replay=await http.PutAsJsonAsync("/api/v1/host/profile",new{profile="Gaming"},ct);
+                    Assert.Equal(HttpStatusCode.OK,replay.StatusCode);
+                    Assert.Equal(await changed.Content.ReadAsStringAsync(ct),await replay.Content.ReadAsStringAsync(ct));
+                }
+                Assert.Equal(1,platform.Changes);
+                await identity.LogoutAsync(principal,ct);
+                using(var revoked=await http.GetAsync("/api/v1/host/status",ct))
+                    Assert.Equal(HttpStatusCode.Unauthorized,revoked.StatusCode);
+#endif
                 var job=await queue.EnqueueAsync(request,ct);
                 Assert.Equal(job.Id,(await lookup.FindAsync(request,ct))!.Id);
                 var lease=await queue.TryLeaseAsync(Guid.NewGuid(),[request.Type],TimeSpan.FromMinutes(1),ct);
@@ -109,5 +183,22 @@ internal static class RealRuntimeCompositionTests
             if(roleCreated) await AdminAsync("DROP ROLE "+role,cleanup.Token);
         }
     }
+#if MARB_TEST_HOST
+    private sealed class SyntheticHost:IHostPlatform
+    {
+        private ProfileMode profile=ProfileMode.Auto;
+        public int Changes {get;private set;}
+        private HostSnapshot Snapshot()
+        {
+            var now=DateTimeOffset.UtcNow;
+            return new(now,true,true,new(true,100,200,false),new(profile,profile,false,true,true,1,now),
+                [new("fixture",ComponentState.Healthy,true,"fixture_private_reason")]);
+        }
+        public ValueTask<HostSnapshot> GetStatusAsync(CancellationToken ct)=>ValueTask.FromResult(Snapshot());
+        public ValueTask<HostSnapshot> SetProfileAsync(ProfileMode mode,CancellationToken ct)
+        {profile=mode;Changes++;return ValueTask.FromResult(Snapshot());}
+        public ValueTask RequestRecoveryAsync(CancellationToken ct)=>throw new NotSupportedException();
+    }
+#endif
 }
 #endif

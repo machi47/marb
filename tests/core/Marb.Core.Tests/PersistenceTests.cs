@@ -148,6 +148,19 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
             await using(var runtime=Npgsql.NpgsqlDataSource.Create(config.ConnectionString))
             {
                 await CoreDatabasePrivileges.VerifyRuntimeAsync(runtime,id,ct);
+                // Table-level inspection alone misses column-specific immutable writes.
+                await using(var excess=fixture.Db.CreateCommand("GRANT UPDATE(id) ON marb_core.server_identity TO "+role))
+                    await excess.ExecuteNonQueryAsync(ct);
+                try
+                {
+                    await Assert.ThrowsAsync<InvalidOperationException>(()=>CoreDatabasePrivileges.VerifyRuntimeAsync(runtime,id,ct));
+                }
+                finally
+                {
+                    await using var revoke=fixture.Db.CreateCommand("REVOKE UPDATE(id) ON marb_core.server_identity FROM "+role);
+                    await revoke.ExecuteNonQueryAsync(ct);
+                }
+                await CoreDatabasePrivileges.VerifyRuntimeAsync(runtime,id,ct);
                 Assert.Equal(id,await new MigrationRunner(runtime).VerifyRuntimeAsync(manifest,id,ct));
                 var scope=Scope();
                 var queue=new PostgresJobQueue(runtime);
