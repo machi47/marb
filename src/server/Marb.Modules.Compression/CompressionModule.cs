@@ -31,6 +31,9 @@ public sealed class CompressionModule : IMarbModule
         services.TryAddSingleton<CompressionCapabilitySnapshot>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(CompressionPublicationJournal.Migration());
+        services.AddSingleton(CompressionPublicationJournal.ManagedWriterMigration());
+        if(configuration.GetSection("Compression:Storage").Get<CompressionStorageOptions>()?.ManagedArchiveOnly==true)
+            services.TryAddScoped<ICompressionWorkspaceFence,ManagedArchiveWorkspaceFence>();
 #if MARB_RUNTIME_PRIVILEGE_PARTICIPANT
         services.AddSingleton(new Marb.Persistence.RuntimePrivilegeParticipant("compression",
             CompressionDatabasePrivileges.GrantAsync,CompressionDatabasePrivileges.VerifyRuntimeAsync));
@@ -60,6 +63,7 @@ public sealed class CompressionModule : IMarbModule
 
     internal static NativeCodec? CreateCodec(IServiceProvider sp)
     {
+        if(sp.GetRequiredService<CompressionStorageOptions>().ManagedArchiveOnly)return null;
         var runner = sp.GetService<INativeProcessRunner>();
         var pins = sp.GetRequiredService<NativeToolchain>();
         var limits = sp.GetRequiredService<ProcessingLimits>();
@@ -118,7 +122,7 @@ public sealed class CompressionModule : IMarbModule
             sp.GetService<IQuotaReservations>() is not null && sp.GetService<IWorkloadPolicy>() is not null &&
             sp.GetService<ICompressionWorkloadSignal>() is not null && !string.IsNullOrWhiteSpace(storage.RootPath) &&
             Directory.Exists(storage.RootPath);
-        var native = sp.GetRequiredService<CompressionCapabilitySnapshot>().Current;
+        var native = storage.ManagedArchiveOnly ? null : sp.GetRequiredService<CompressionCapabilitySnapshot>().Current;
         bool video = native?.Encoders.Any(e => e.Available && e.Backend == "software") == true;
         var modes = Enum.GetValues<CompressionMode>().Select(mode =>
         {

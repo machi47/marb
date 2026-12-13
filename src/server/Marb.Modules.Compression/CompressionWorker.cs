@@ -56,6 +56,11 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
             capabilities.Set(null); return;
         }
         var store = new CompressionArtifactStore(options);
+        // Managed mode is a cooperating single-writer protocol on an explicitly
+        // configured host-local volume. The same scope owns the recovery proof.
+        var managed=sp.GetService<ICompressionWorkspaceFence>() as ManagedArchiveWorkspaceFence;
+        await using var writer=managed is null ? null : await managed.TryAcquireAsync(ct);
+        if(managed is not null&&writer is null)return;
         // Reconcile a bounded number of old attempts, including cancellation/expired leases.
         // The coordinator is the sole authority on whether an object can be deleted.
         var pending = store.PendingIntents(recoveryOffset, 32, out int nextOffset);
@@ -141,6 +146,7 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
         bool committed = false, commitStarted = false, writerQuiescenceUnknown = false;
         var outcome = new JobCompletion(LeaseOutcome.Retry, "compression_interrupted", TimeSpan.FromSeconds(30));
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        operation.CancelAfter(TimeSpan.FromSeconds(limits.TimeoutSeconds+60));
         using var heartbeatStop = new CancellationTokenSource();
         var heartbeat = HeartbeatAsync(lease, operation, heartbeatStop.Token);
         try
@@ -148,6 +154,8 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
             var payload = lease.Payload.Deserialize<CompressionJobPayload>(Json)
                 ?? throw new CompressionFailure("invalid_job_payload");
             payload.Policy.Validate(limits);
+            if(options.ManagedArchiveOnly&&payload.Policy.Mode!=CompressionMode.ReversibleArchive)
+                throw new CompressionFailure("native_unavailable");
             if (payload.AssetId == Guid.Empty || payload.AssetVersion < 1 || payload.SourceBytes <= 0 ||
                 payload.SourceBytes > limits.MaxInputBytes || !BoundedIo.IsSha256(payload.SourceSha256) ||
                 payload.RequestingUserId == Guid.Empty || payload.RequestingDeviceId == Guid.Empty ||

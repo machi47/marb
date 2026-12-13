@@ -31,7 +31,7 @@ public sealed class CoordinatorDatabaseTests
         await using(var check=db.CreateCommand("SELECT to_regnamespace('marb_core') IS NULL AND to_regnamespace('marb_compression') IS NULL"))
             Assert.True((bool)(await check.ExecuteScalarAsync(ct))!,"Compression fixture database must be fresh.");
         var migration=new MigrationRunner(db);
-        var migrations=new[]{MigrationRunner.CoreMigration(),MigrationRunner.IdempotencyMigration(),CompressionPublicationJournal.Migration()};
+        var migrations=new[]{MigrationRunner.CoreMigration(),MigrationRunner.IdempotencyMigration(),CompressionPublicationJournal.Migration(),CompressionPublicationJournal.ManagedWriterMigration()};
         await Task.WhenAll(migration.ApplyAsync(migrations,ct),new MigrationRunner(db).ApplyAsync(migrations,ct));
         var journal=new CompressionPublicationJournal(db);
         var catalog=new PostgresAssetCatalog(db);

@@ -40,7 +40,7 @@ public interface ICompressionMaintenance
 internal sealed record AdmissionRow(Guid Id, OwnerScope Scope, Guid ActorId, string Key, string Fingerprint,
     CompressionJobPayload Payload, long TemporaryBytes, long DerivativeBytes,
     Guid? TemporaryId, Guid? DerivativeId, string Phase, Guid? JobId, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
-internal sealed record AttemptRow(Guid Id, Guid AdmissionId, Guid JobId, int Number, Guid WorkerId, long Fence, string State);
+internal sealed record AttemptRow(Guid Id, Guid AdmissionId, Guid JobId, int Number, Guid WorkerId, long Fence, string State, string WriterProtocol);
 internal sealed record PublicationRow(Guid AttemptId, string Reference, long AccountedBytes, CompressionResult Result);
 
 /// Owns only marb_compression schema. Shared job/catalog/quota writes use their APIs or
@@ -49,7 +49,7 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal const string AdmissionColumns = "id,household_id,scope_kind,scope_id,actor_id,request_key,fingerprint,payload::text,temporary_bytes,derivative_bytes,temporary_id,derivative_id,phase,job_id,created_at,updated_at";
-    private const string AttemptColumns = "id,admission_id,job_id,attempt_number,worker_id,fence,state";
+    private const string AttemptColumns = "id,admission_id,job_id,attempt_number,worker_id,fence,state,writer_protocol";
     public static DatabaseMigration Migration()
     {
         using var stream = typeof(CompressionPublicationJournal).Assembly.GetManifestResourceStream(
@@ -57,6 +57,15 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
             throw new InvalidOperationException("Compression migration missing.");
         using var reader = new StreamReader(stream);
         return new("compression.001", reader.ReadToEnd(), ["core.001"]);
+    }
+
+    public static DatabaseMigration ManagedWriterMigration()
+    {
+        using var stream = typeof(CompressionPublicationJournal).Assembly.GetManifestResourceStream(
+            "Marb.Modules.Compression.Migrations.002_managed_writer.sql") ??
+            throw new InvalidOperationException("Compression writer migration missing.");
+        using var reader = new StreamReader(stream);
+        return new("compression.002-managed-writer", reader.ReadToEnd(), ["compression.001"]);
     }
 
     internal static NpgsqlCommand Command(NpgsqlConnection c, NpgsqlTransaction? tx, string sql,
@@ -91,7 +100,7 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
         NullableId(r,10), NullableId(r,11), r.GetString(12), NullableId(r,13),
         r.GetFieldValue<DateTimeOffset>(14),r.GetFieldValue<DateTimeOffset>(15));
     private static AttemptRow ReadAttempt(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetGuid(1), r.GetGuid(2),
-        r.GetInt32(3), r.GetGuid(4), r.GetInt64(5), r.GetString(6));
+        r.GetInt32(3), r.GetGuid(4), r.GetInt64(5), r.GetString(6), r.GetString(7));
     private static PublicationRow ReadPublication(NpgsqlDataReader r) =>
         new(r.GetGuid(0),r.GetString(1),r.GetInt64(2),Parse<CompressionResult>(r.GetString(3)));
 
@@ -428,6 +437,14 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
     public async Task<AttemptBudget> BeginAttemptAsync(JobLease lease,CompressionJobPayload payload,
         long temporaryBytes,long derivativeBytes,TimeSpan minimumLifetime,CancellationToken ct)
     {
+        string writerProtocol="host-v1";
+        if(workspaceFence is ManagedArchiveWorkspaceFence managed)
+        {
+            managed.RequireHeld();
+            if(payload.Policy.Mode!=CompressionMode.ReversibleArchive)
+                throw new CompressionFailure("native_unavailable");
+            writerProtocol=ManagedArchiveWorkspaceFence.Protocol;
+        }
         if(payload.AdmissionId==Guid.Empty||lease.Job.Id==Guid.Empty||lease.Fence<=0||lease.WorkerId==Guid.Empty||
             lease.Job.Attempt<1||minimumLifetime<=TimeSpan.Zero||minimumLifetime>ReservationLifetime)
             throw CompressionPublicationJournal.Fault();
@@ -465,10 +482,10 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
                 throw CompressionPublicationJournal.Fault();
             var attempt=Guid.NewGuid();
             await CompressionPublicationJournal.ExecuteAsync(c,tx,"""
-                INSERT INTO marb_compression.attempts(id,admission_id,job_id,attempt_number,worker_id,fence)
-                VALUES(@id,@admission,@job,@number,@worker,@fence)
+                INSERT INTO marb_compression.attempts(id,admission_id,job_id,attempt_number,worker_id,fence,writer_protocol)
+                VALUES(@id,@admission,@job,@number,@worker,@fence,@protocol)
                 """,ct,("id",attempt),("admission",a.Id),("job",lease.Job.Id),("number",lease.Job.Attempt),
-                ("worker",lease.WorkerId),("fence",lease.Fence));
+                ("worker",lease.WorkerId),("fence",lease.Fence),("protocol",writerProtocol));
             return new AttemptBudget(attempt,temp,derivative);
         },ct);
     }
@@ -506,6 +523,13 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
         {
             var attempt=await CompressionPublicationJournal.AttemptAsync(c,tx,intent.AttemptId,ct);
             if(attempt is null||!Matches(a,attempt,intent))return RecoveryDecision.ActiveOrUnknown;
+            if(workspaceFence is ManagedArchiveWorkspaceFence managed)
+            {
+                managed.RequireHeld();
+                if(attempt.WriterProtocol!=ManagedArchiveWorkspaceFence.Protocol||
+                   a.Payload.Policy.Mode!=CompressionMode.ReversibleArchive)
+                    return RecoveryDecision.ActiveOrUnknown;
+            }
             var publication=await CompressionPublicationJournal.PublicationAsync(c,tx,a.Id,ct);
             if(publication?.AttemptId==attempt.Id)
                 return publication.Reference=="compression:v1:"+intent.ObjectId.ToString("N")&&
@@ -534,6 +558,13 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
         {
             var attempt=await CompressionPublicationJournal.AttemptAsync(c,tx,intent.AttemptId,ct)??throw CompressionPublicationJournal.Fault();
             if(!Matches(a,attempt,intent))throw CompressionPublicationJournal.Fault();
+            if(workspaceFence is ManagedArchiveWorkspaceFence managed)
+            {
+                managed.RequireHeld();
+                if(attempt.WriterProtocol!=ManagedArchiveWorkspaceFence.Protocol||
+                   a.Payload.Policy.Mode!=CompressionMode.ReversibleArchive)
+                    throw CompressionPublicationJournal.Fault();
+            }
             var publication=await CompressionPublicationJournal.PublicationAsync(c,tx,a.Id,ct);
             if(committed)
             {
@@ -570,6 +601,7 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
 
     public async Task ReconcileAdmissionsAsync(CompressionArtifactStore store,int limit,CancellationToken ct)
     {
+        if(workspaceFence is ManagedArchiveWorkspaceFence managed)managed.RequireHeld();
         foreach(var id in await journal.PendingAdmissionsAsync(limit,ct))
         {
             ct.ThrowIfCancellationRequested();

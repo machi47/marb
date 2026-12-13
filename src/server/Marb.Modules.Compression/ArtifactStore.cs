@@ -4,7 +4,7 @@ using Marb.Workers.Media;
 
 namespace Marb.Modules.Compression;
 
-public sealed record CompressionStorageOptions(string? RootPath = null);
+public sealed record CompressionStorageOptions(string? RootPath = null, bool ManagedArchiveOnly = false);
 public sealed record AttemptIntent(Guid AttemptId, Guid JobId, OwnerScope Scope, long Fence,
     Guid TemporaryReservationId, Guid DerivativeReservationId, Guid ObjectId, bool Sealed);
 public sealed record StoredManifest(Guid ObjectId, Guid JobId, Guid OriginalAssetId, OwnerScope Scope,
