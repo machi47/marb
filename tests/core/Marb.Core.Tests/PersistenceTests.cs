@@ -26,6 +26,89 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
     }
 
     [Fact]
+    public async Task Publication_transaction_serializes_cancellation_and_rolls_back_catalog_on_lease_loss()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct=timeout.Token;var queue=new PostgresJobQueue(fixture.Db);
+        var catalog=new PostgresAssetCatalog(fixture.Db);var scope=Scope();
+        var type="fixture.publication."+Guid.NewGuid().ToString("N");
+        var request=Request(scope,type);
+        IJobRequestLookup lookup=queue;
+        Assert.Null(await lookup.FindAsync(request,ct));
+        var job=await queue.EnqueueAsync(request,ct);
+        Assert.Equal(job.Id,(await lookup.FindAsync(request,ct))!.Id);
+        Assert.Null(await lookup.FindAsync(request with {OwnerScope=Scope()},ct));
+        Assert.Equal(409,(await Assert.ThrowsAsync<MarbException>(()=>lookup.FindAsync(
+            request with {Payload=JsonSerializer.SerializeToElement(new{different=true})},ct))).Status);
+
+        var original=await catalog.RegisterAsync(new(scope,"photo","fixture","source-"+Guid.NewGuid().ToString("N"),
+            100,"ready",new string('a',64)),ct);
+        var lease=await queue.TryLeaseAsync(Guid.NewGuid(),[type],TimeSpan.FromMinutes(2),ct);
+        Assert.NotNull(lease);
+        var firstReference="publication-"+Guid.NewGuid().ToString("N");
+        Guid derivativeId;
+        await using(var conn=await fixture.Db.OpenConnectionAsync(ct))
+        await using(var tx=await conn.BeginTransactionAsync(ct))
+        {
+            var authoritative=await PostgresJobQueue.LockActiveForPublicationAsync(conn,tx,lease,ct);
+            Assert.Equal(job.Id,authoritative.Job.Id);
+            var locked=await PostgresAssetCatalog.GetForUpdateAsync(conn,tx,scope,original.Id,ct);
+            Assert.Equal(original,locked);
+            var derivative=await PostgresAssetCatalog.RegisterWithinAsync(conn,tx,
+                new(scope,"photo","fixture",firstReference,50,"ready",new string('b',64)),ct);
+            derivativeId=derivative.Id;
+            Assert.Null(await catalog.GetAsync(scope,derivativeId,ct));
+            // Cancellation must wait for the job row, or observe terminal success.
+            var cancel=queue.CancelAsync(scope,job.Id,ct);
+            Assert.Equal(JobState.Succeeded,(await PostgresJobQueue.CompletePublicationAsync(conn,tx,lease,ct)).State);
+            await tx.CommitAsync(ct);
+            Assert.Equal(JobState.Succeeded,(await cancel)!.State);
+        }
+        Assert.Equal(derivativeId,(await catalog.GetAsync(scope,derivativeId,ct))!.Id);
+        Assert.Equal(JobState.Succeeded,(await queue.GetAsync(scope,job.Id,ct))!.State);
+        Assert.False(await queue.CompleteAsync(lease,new(LeaseOutcome.Cancelled),ct));
+
+        var second=await queue.EnqueueAsync(request with {IdempotencyKey="publication-second"},ct);
+        var stale=await queue.TryLeaseAsync(Guid.NewGuid(),[type],TimeSpan.FromMinutes(2),ct);
+        Assert.NotNull(stale);
+        Guid rolledBack;
+        await using(var conn=await fixture.Db.OpenConnectionAsync(ct))
+        await using(var tx=await conn.BeginTransactionAsync(ct))
+        {
+            await Assert.ThrowsAsync<MarbException>(()=>PostgresJobQueue.LockActiveForPublicationAsync(conn,tx,
+                stale with {Job=stale.Job with {OwnerScope=Scope()}},ct));
+            await PostgresJobQueue.LockActiveForPublicationAsync(conn,tx,stale,ct);
+            var output=await PostgresAssetCatalog.RegisterWithinAsync(conn,tx,
+                new(scope,"photo","fixture","rollback-"+Guid.NewGuid().ToString("N"),30,"ready"),ct);
+            rolledBack=output.Id;
+            // Force the synthetic lease to expire INSIDE the uncommitted transaction.
+            // Completion must reject it and the transaction owner must roll back.
+            await using var expire=new Npgsql.NpgsqlCommand(
+                "UPDATE marb_core.jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=@id",conn,tx);
+            expire.Parameters.AddWithValue("id",second.Id);
+            Assert.Equal(1,await expire.ExecuteNonQueryAsync(ct));
+            var error=await Assert.ThrowsAsync<MarbException>(()=>
+                PostgresJobQueue.CompletePublicationAsync(conn,tx,stale,ct));
+            Assert.Equal("job_publication_lease_lost",error.Code);
+            await tx.RollbackAsync(ct);
+        }
+        Assert.Null(await catalog.GetAsync(scope,rolledBack,ct));
+        await using(var events=fixture.Db.CreateCommand("SELECT count(*) FROM marb_core.outbox WHERE aggregate_id=@id"))
+        {
+            events.Parameters.AddWithValue("id",rolledBack);
+            Assert.Equal(0L,(long)(await events.ExecuteScalarAsync(ct))!);
+        }
+        Assert.Equal(JobState.Running,(await queue.GetAsync(scope,second.Id,ct))!.State);
+        await queue.CancelAsync(scope,second.Id,ct);
+        await using(var conn=await fixture.Db.OpenConnectionAsync(ct))
+        await using(var tx=await conn.BeginTransactionAsync(ct))
+        {
+            await Assert.ThrowsAsync<MarbException>(()=>PostgresJobQueue.LockActiveForPublicationAsync(conn,tx,stale,ct));
+        }
+        Assert.True(await queue.CompleteAsync(stale,new(LeaseOutcome.Cancelled),ct));
+    }
+
+    [Fact]
     public async Task Runtime_role_has_exact_dml_and_read_only_migration_verification()
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));

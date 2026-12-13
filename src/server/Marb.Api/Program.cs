@@ -43,6 +43,7 @@ public partial class Program
         builder.Services.AddHostedService(sp => sp.GetRequiredService<CoreRuntime>());
         builder.Services.AddSingleton<PostgresJobQueue>();
         builder.Services.AddSingleton<IJobQueue>(sp => sp.GetRequiredService<PostgresJobQueue>());
+        builder.Services.AddSingleton<IJobRequestLookup>(sp => sp.GetRequiredService<PostgresJobQueue>());
         builder.Services.AddSingleton<PostgresAssetCatalog>();
         builder.Services.AddSingleton<IAssetCatalog>(sp=>sp.GetRequiredService<PostgresAssetCatalog>());
         builder.Services.AddSingleton<IProviderAssetResolver>(sp=>sp.GetRequiredService<PostgresAssetCatalog>());

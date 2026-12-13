@@ -7,14 +7,14 @@ using NpgsqlTypes;
 
 namespace Marb.Persistence;
 
-public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue
+public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobRequestLookup
 {
     private static Job Read(NpgsqlDataReader r) => new(r.Uuid("id"),r.Text("type"),r.ReadScope(),
         Enum.Parse<JobState>(r.Text("state")),r.Int("attempt"),
         r.IsDBNull(r.GetOrdinal("progress")) ? null : r.GetDouble(r.GetOrdinal("progress")),
         r.Time("created_at"),r.Time("updated_at"),r.OptionalText("safe_error_code"),r.Bool("cancellation_requested"));
 
-    public async Task<Job> EnqueueAsync(JobRequest request, CancellationToken ct)
+    private static (string Payload,string Hash) Describe(JobRequest request)
     {
         Sql.Token(request.Type);
         Sql.Token(request.IdempotencyKey);
@@ -25,6 +25,12 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue
             throw new MarbException(413,"job_payload_too_large","Job metadata exceeds 64 KiB.");
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             request.MaxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture)+"\n"+payload)));
+        return (payload,hash);
+    }
+
+    public async Task<Job> EnqueueAsync(JobRequest request, CancellationToken ct)
+    {
+        var (payload,hash)=Describe(request);
         await using var conn = await db.OpenConnectionAsync(ct);
         await using (var insert = new NpgsqlCommand("""
             INSERT INTO marb_core.jobs(id,household_id,scope_kind,scope_id,type,payload,idempotency_key,request_hash,max_attempts)
@@ -44,13 +50,25 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue
             if (rows.Count==1) return rows[0];
         }
         // Separate statement: READ COMMITTED sees the winner after unique-index contention.
+        return await FindCoreAsync(conn,request,hash,ct)
+            ??throw new MarbException(409,"idempotency_conflict","The original job could not be resolved.");
+    }
+    public async Task<Job?> FindAsync(JobRequest request,CancellationToken ct)
+    {
+        var (_,hash)=Describe(request);
+        await using var conn=await db.OpenConnectionAsync(ct);
+        return await FindCoreAsync(conn,request,hash,ct);
+    }
+    private static async Task<Job?> FindCoreAsync(NpgsqlConnection conn,JobRequest request,string hash,CancellationToken ct)
+    {
         await using var existing = new NpgsqlCommand(
             "SELECT * FROM marb_core.jobs WHERE "+Sql.Scope+" AND type=@type AND idempotency_key=@key",conn);
         existing.AddScope(request.OwnerScope);
         existing.Parameters.AddWithValue("type",request.Type);
         existing.Parameters.AddWithValue("key",request.IdempotencyKey);
         await using var r = await existing.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct) || r.Text("request_hash")!=hash)
+        if (!await r.ReadAsync(ct)) return null;
+        if(r.Text("request_hash")!=hash)
             throw new MarbException(409,"idempotency_conflict","The key was used for a different job request.");
         return Read(r);
     }
@@ -142,12 +160,50 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue
         using var doc=JsonDocument.Parse(r.Text("payload"));
         return new(Read(r),workerId,r.Long("fence"),r.Time("lease_expires_at"),doc.RootElement.Clone());
     }
-    private const string ActiveLease = "id=@id AND state='Running' AND worker_id=@worker AND fence=@fence AND lease_expires_at>clock_timestamp()";
+    private const string ActiveLease = Sql.Scope+" AND id=@id AND type=@type AND attempt=@attempt AND state='Running' AND worker_id=@worker AND fence=@fence AND lease_expires_at>clock_timestamp()";
     private static void BindLease(NpgsqlCommand cmd,JobLease lease)
     {
+        if(lease.Job.Id==Guid.Empty || lease.WorkerId==Guid.Empty || lease.Fence<1 || lease.Job.Attempt<1)
+            throw new MarbException(400,"invalid_lease","Invalid job lease.");
+        Sql.Token(lease.Job.Type);
+        cmd.AddScope(lease.Job.OwnerScope);
         cmd.Parameters.AddWithValue("id",lease.Job.Id);
+        cmd.Parameters.AddWithValue("type",lease.Job.Type);
+        cmd.Parameters.AddWithValue("attempt",lease.Job.Attempt);
         cmd.Parameters.AddWithValue("worker",lease.WorkerId);
         cmd.Parameters.AddWithValue("fence",lease.Fence);
+    }
+
+    /// Transaction participant for a trusted, already-validated output publisher.
+    /// The caller owns the transaction, module journal and authorization/quota locks.
+    /// Return the authoritative stored payload, not the caller's copy. Cancellation,
+    /// re-lease and recovery serialize on this row. No network/filesystem work under lock.
+    public static async Task<JobLease> LockActiveForPublicationAsync(NpgsqlConnection conn,
+        NpgsqlTransaction tx,JobLease lease,CancellationToken ct)
+    {
+        PublicationTransaction.Require(conn,tx);
+        await using var cmd=new NpgsqlCommand("SELECT * FROM marb_core.jobs WHERE "+
+            ActiveLease+" AND NOT cancellation_requested FOR UPDATE",conn,tx);
+        BindLease(cmd,lease);
+        await using var r=await cmd.ExecuteReaderAsync(ct);
+        if(!await r.ReadAsync(ct)) throw PublicationTransaction.LeaseLost();
+        using var doc=JsonDocument.Parse(r.Text("payload"));
+        return new(Read(r),r.Uuid("worker_id"),r.Long("fence"),r.Time("lease_expires_at"),doc.RootElement.Clone());
+    }
+
+    /// Final statement after all module journal, catalog and quota changes. All must
+    /// share this transaction. If the lease expired or cancellation won, throw and
+    /// ROLL BACK the entire transaction. Caller commits immediately on success.
+    public static async Task<Job> CompletePublicationAsync(NpgsqlConnection conn,
+        NpgsqlTransaction tx,JobLease lease,CancellationToken ct)
+    {
+        PublicationTransaction.Require(conn,tx);
+        await using var cmd=new NpgsqlCommand("""
+            UPDATE marb_core.jobs SET state='Succeeded',progress=1,safe_error_code=NULL,
+              worker_id=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE
+            """+" "+ActiveLease+" AND NOT cancellation_requested RETURNING *",conn,tx);
+        BindLease(cmd,lease);
+        return (await cmd.ReadAsync(Read,ct)).SingleOrDefault()??throw PublicationTransaction.LeaseLost();
     }
     public async Task<bool> RenewAsync(JobLease lease,TimeSpan duration,double? progress,CancellationToken ct)
     {
