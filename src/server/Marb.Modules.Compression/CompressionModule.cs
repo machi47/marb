@@ -31,6 +31,10 @@ public sealed class CompressionModule : IMarbModule
         services.TryAddSingleton<CompressionCapabilitySnapshot>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(CompressionPublicationJournal.Migration());
+#if MARB_RUNTIME_PRIVILEGE_PARTICIPANT
+        services.AddSingleton(new Marb.Persistence.RuntimePrivilegeParticipant("compression",
+            CompressionDatabasePrivileges.GrantAsync,CompressionDatabasePrivileges.VerifyRuntimeAsync));
+#endif
         services.TryAddSingleton<CompressionPublicationJournal>(sp =>
             new CompressionPublicationJournal(sp.GetRequiredService<Npgsql.NpgsqlDataSource>()));
         // Factory avoids ValidateOnBuild eagerly resolving optional peer adapters.

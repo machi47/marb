@@ -280,10 +280,17 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
 /// Real durable admission and attempt lifecycle using the shared quota/job/catalog/auth
 /// services. No duplicate quota ledger and no direct writes to another lane's tables.
 /// Activation additionally requires a coordinated atomic publisher and host quiescence proof.
+/// Optional owner-supplied noncreating exact quota lookup. No new capacity may
+/// be allocated merely to recover an ambiguous old reservation.
+public interface ICompressionReservationLookup
+{
+    Task<Reservation?> FindAsync(ReservationRequest request,CancellationToken ct);
+}
+
 public sealed class DurableCompressionCoordinator(CompressionPublicationJournal journal,
     IJobQueue queue,IQuotaReservations quota,IAssetCatalog catalog,IResourceAuthorizer authorizer,
     ICompressionPublicationTransaction publisher,ICompressionWorkspaceFence workspaceFence,
-    ProcessingLimits limits, TimeProvider clock, IJobRequestLookup? requestLookup = null) : ICompressionCoordinator,ICompressionMaintenance
+    ProcessingLimits limits, TimeProvider clock, IJobRequestLookup? requestLookup = null, ICompressionReservationLookup? reservationLookup = null) : ICompressionCoordinator,ICompressionMaintenance
 {
     private static readonly TimeSpan ReservationLifetime=TimeSpan.FromDays(1);
     private static readonly TimeSpan ReconcileAge=TimeSpan.FromHours(24);
@@ -403,9 +410,11 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
             throw CompressionPublicationJournal.Fault();
     }
 
+    private static ReservationRequest ReservationFor(AdmissionRow a,StorageClass kind)=>
+        new(a.Scope,kind==StorageClass.Temporary?a.TemporaryBytes:a.DerivativeBytes,
+            kind,ReservationKey(a.Id,kind),ReservationLifetime);
     private Task<Reservation> ReserveAsync(AdmissionRow a,StorageClass kind,CancellationToken ct)=>
-        quota.ReserveAsync(new(a.Scope,kind==StorageClass.Temporary?a.TemporaryBytes:a.DerivativeBytes,
-            kind,ReservationKey(a.Id,kind),ReservationLifetime),ct);
+        quota.ReserveAsync(ReservationFor(a,kind),ct);
     private void CheckReservation(AdmissionRow a,Reservation r,StorageClass kind,TimeSpan minimum)
     {
         Guid? expected=kind==StorageClass.Temporary?a.TemporaryId:a.DerivativeId;
@@ -620,16 +629,32 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
                     }
                     else if(a.Phase=="Preparing"&&a.CreatedAt<=clock.GetUtcNow()-ReconcileAge)
                     {
-                        // No durable enqueue intent ever existed. Replay deterministic
-                        // reservation keys to recover a possible unknown committed RPC;
-                        // if unavailable, keep the record and holds for later reconciliation.
+                        // No durable enqueue intent exists. Release only known or
+                        // positively located exact receipts, never allocate on recovery.
+                        // A negative lookup is not proof an interrupted reserve RPC
+                        // could never complete. Retain the unresolved intent for review.
+                        bool resolved=true;
                         foreach(var kind in new[]{StorageClass.Temporary,StorageClass.Derivative})
                         {
                             var known=kind==StorageClass.Temporary?a.TemporaryId:a.DerivativeId;
-                            var reservation=known??(await ReserveAsync(a,kind,ct)).Id;
-                            await ReleaseAsync(a,reservation,kind,ct);
+                            if(known is null && reservationLookup is not null)
+                            {
+                                var request=ReservationFor(a,kind);
+                                var found=await reservationLookup.FindAsync(request,ct);
+                                if(found is not null)
+                                {
+                                    if(found.Scope!=a.Scope||found.Class!=kind||found.Bytes!=request.Bytes||
+                                        found.IdempotencyKey!=request.IdempotencyKey||found.Id==Guid.Empty||
+                                        found.State==ReservationState.Committed)throw CompressionPublicationJournal.Fault();
+                                    known=found.Id;
+                                }
+                            }
+                            if(known is Guid reservation)await ReleaseAsync(a,reservation,kind,ct);
+                            else resolved=false;
                         }
-                        await CloseAsync(c,tx,a.Id,ct);return null;
+                        if(resolved)await CloseAsync(c,tx,a.Id,ct);
+                        else await TouchAsync(c,tx,a.Id,ct);
+                        return null;
                     }
                     // Rotate bounded scan fairly. An EnqueueRequested row with no
                     // positive lookup is ambiguous; no unattended creation/release.

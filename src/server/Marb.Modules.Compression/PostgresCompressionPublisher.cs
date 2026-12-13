@@ -32,7 +32,7 @@ public sealed class PostgresCompressionPublisher(NpgsqlDataSource db,IAssetCatal
         var lease=context.Lease;var payload=context.Payload;
         var owner=lease.Job.OwnerScope;
         if(!owner.IsValid||lease.Job.Type!=CompressionOperations.JobType||payload.AdmissionId==Guid.Empty||
-            !owner.IsValid||payload.RequestingUserId==Guid.Empty||payload.RequestingDeviceId==Guid.Empty||
+            payload.RequestingUserId==Guid.Empty||payload.RequestingDeviceId==Guid.Empty||
             payload.RequestingSessionId==Guid.Empty)
             throw CompressionPublicationJournal.Fault();
         // Read an observation before any locks; the authoritative row will be
@@ -53,29 +53,28 @@ public sealed class PostgresCompressionPublisher(NpgsqlDataSource db,IAssetCatal
             await tx.CommitAsync(ct);
             return replay;
         }
-        ValidateSource(observed,owner,payload);
-        var actor=new Principal(payload.RequestingUserId,owner.HouseholdId,payload.RequestingDeviceId,[],payload.RequestingSessionId);
+        // Accepted owner ordering (#10): journal -> authoritative job row ->
+        // security lock/actor -> source row -> quota -> catalog/outbox -> journal
+        // result -> reauthorize -> terminal job -> commit.
+        var active=await PostgresJobQueue.LockActiveForPublicationAsync(c,tx,lease,ct);
+        var stored=active.Payload.Deserialize<CompressionJobPayload>(CompressionPublicationJournal.Json);
+        if(stored is null||stored!=payload||active.Job.OwnerScope!=owner||
+            active.Job.Type!=CompressionOperations.JobType)
+            throw CompressionPublicationJournal.Fault();
+        ValidateSource(observed,owner,stored);
+        var actor=new Principal(stored.RequestingUserId,owner.HouseholdId,stored.RequestingDeviceId,[],stored.RequestingSessionId);
+        string readOperation=CatalogCompressionSource.SourceReadOperation(observed!.Provider);
+        await security.AuthorizeWithinAsync(c,tx,actor,observed,readOperation,ct);
+        var original=await PostgresAssetCatalog.GetForUpdateAsync(c,tx,owner,stored.AssetId,ct);
+        ValidateSource(original,owner,stored);
+        if(original!=observed)throw new CompressionFailure("source_changed");
 
-        // Lock ordering: module admission/attempt -> identity/authorization ->
-        // quota ledger -> active job row -> original catalog row -> new derivative.
-        // This matches the identity owner's identity-before-ledger write ordering.
-        // The final core transition checks the live fence/expiry/cancellation again.
-        await security.AuthorizeWithinAsync(c,tx,actor,observed!,
-            CatalogCompressionSource.SourceReadOperation(observed!.Provider),ct);
         var charged=await security.CommitDerivativeWithinAsync(c,tx,context.Budget,context.AccountedBytes,ct);
         var expected=context.Budget.Derivative;
         if(charged.Id!=expected.Id||charged.Scope!=owner||charged.Class!=StorageClass.Derivative||
             charged.Bytes!=expected.Bytes||charged.IdempotencyKey!=expected.IdempotencyKey||
             charged.State!=ReservationState.Committed)
             throw CompressionPublicationJournal.Fault();
-
-        var active=await PostgresJobQueue.LockActiveForPublicationAsync(c,tx,lease,ct);
-        var stored=active.Payload.Deserialize<CompressionJobPayload>(CompressionPublicationJournal.Json);
-        if(stored!=payload||active.Job.OwnerScope!=owner||active.Job.Type!=CompressionOperations.JobType)
-            throw CompressionPublicationJournal.Fault();
-        var original=await PostgresAssetCatalog.GetForUpdateAsync(c,tx,owner,payload.AssetId,ct);
-        ValidateSource(original,owner,payload);
-        if(original!=observed)throw new CompressionFailure("source_changed");
 
         var receipt=context.Receipt;
         var kind=receipt.Mode switch
@@ -94,6 +93,9 @@ public sealed class PostgresCompressionPublisher(NpgsqlDataSource db,IAssetCatal
             !BoundedIo.SameHash(derivative.ContentHash!,receipt.OutputSha256))
             throw CompressionPublicationJournal.Fault();
         var result=await CompressionPublicationJournal.RecordAsync(c,tx,context,derivative.Id,ct);
+        // Recheck time-based session/grant expiry immediately before success;
+        // the transaction already holds the security mutation lock.
+        await security.AuthorizeWithinAsync(c,tx,actor,original!,readOperation,ct);
         var completed=await PostgresJobQueue.CompletePublicationAsync(c,tx,active,ct);
         if(completed.Id!=lease.Job.Id||completed.OwnerScope!=owner||completed.State!=JobState.Succeeded)
             throw CompressionPublicationJournal.Fault();

@@ -157,6 +157,52 @@ public sealed class CoordinatorDatabaseTests
             Assert.Null(await coordinator.GetCommittedAsync(owner,next.Id,ct));
             Assert.Empty(Directory.EnumerateDirectories(Path.Combine(root,"staging")));
             Assert.Empty(Directory.EnumerateDirectories(Path.Combine(root,"objects")));
+
+            // A cancelled queued job with a lost admission reply never acquires
+            // a worker lease. Exact noncreating lookup must bind it and release holds.
+            faultQueue.FailOnce=true;
+            await Assert.ThrowsAsync<IOException>(()=>coordinator.AdmitAsync(actor,owner,payload,
+                "synthetic-queued-cancel",temporary,derivative,ct));
+            var orphan=Assert.Single((await queue.ListAsync(owner,null,100,ct)).Items.Where(x=>x.State==JobState.Queued));
+            Assert.Equal(JobState.Cancelled,(await queue.CancelAsync(owner,orphan.Id,ct))!.State);
+            Assert.Equal(2,quota.Pending);
+            await AgeAsync(db,ct);
+            await coordinator.ReconcileAdmissionsAsync(store,16,ct);
+            Assert.Equal(0,quota.Pending);
+
+            // Actual core publication APIs and compression journal under one DB
+            // transaction. Test-only security participant deliberately fails at
+            // the final reauthorization after quota/catalog/journal writes.
+            var publishedJob=await coordinator.AdmitAsync(actor,owner,payload,"synthetic-publication",temporary,derivative,ct);
+            var publicationLease=await queue.TryLeaseAsync(Guid.NewGuid(),[CompressionOperations.JobType],TimeSpan.FromSeconds(45),ct);
+            Assert.NotNull(publicationLease);
+            Assert.Equal(publishedJob.Id,publicationLease!.Job.Id);
+            var publicationPayload=publicationLease.Payload.Deserialize<CompressionJobPayload>(Json)!;
+            var publicationBudget=await coordinator.BeginAttemptAsync(publicationLease,publicationPayload,
+                temporary,derivative,TimeSpan.FromMinutes(6),ct);
+            var publicationAttempt=await store.BeginAsync(publicationLease,publicationBudget,ct);
+            await using var data=new MemoryStream(sourceBytes,false);
+            var preparedPublication=await new CompressionEngine(limits).PrepareAsync(data,
+                new(sourceBytes.Length,sourceHash,SourceFormat.Other,DateTimeOffset.UtcNow),policy,publicationAttempt.Workspace,ct);
+            var sealedPublication=await store.SealAsync(publicationAttempt,preparedPublication,asset.Id,ct);
+            var context=new CompressionPublicationContext(publicationLease,publicationPayload,publicationBudget,
+                sealedPublication.Reference,preparedPublication.Receipt,sealedPublication.AccountedBytes);
+            var security=new FixturePublicationSecurity { FailFinalAuthorization=true };
+            var publisher=new PostgresCompressionPublisher(db,catalog,queue,security);
+            await Assert.ThrowsAsync<MarbException>(()=>publisher.PublishAsync(context,ct));
+            Assert.Null(await journal.GetCommittedAsync(owner,publishedJob.Id,ct));
+            Assert.Equal(JobState.Running,(await queue.GetAsync(owner,publishedJob.Id,ct))!.State);
+            Assert.DoesNotContain((await catalog.ListAsync(owner,null,100,ct)).Items,x=>x.Provider==CompressionOperations.Provider);
+            security.FailFinalAuthorization=false;
+            security.Authorizations=0;
+            var committedResult=await publisher.PublishAsync(context,ct);
+            Assert.Equal(JobState.Succeeded,(await queue.GetAsync(owner,publishedJob.Id,ct))!.State);
+            Assert.Equal(committedResult,await journal.GetCommittedAsync(owner,publishedJob.Id,ct));
+            Assert.Equal(committedResult,await publisher.PublishAsync(context,ct));
+            Assert.Equal(2,security.Authorizations);
+            var derived=await catalog.GetAsync(owner,committedResult.DerivativeAssetId,ct);
+            Assert.NotNull(derived);Assert.Equal(preparedPublication.Receipt.OutputSha256,derived!.ContentHash);
+            Assert.Equal(JobState.Succeeded,(await queue.CancelAsync(owner,publishedJob.Id,ct))!.State);
         }
         finally {Directory.Delete(root,true);}
     }
@@ -167,6 +213,31 @@ public sealed class CoordinatorDatabaseTests
         // only the compression-owned journal, never core/identity/quota tables.
         await using var cmd=db.CreateCommand("UPDATE marb_compression.admissions SET updated_at=clock_timestamp()-interval '1 minute' WHERE phase<>'Closed'");
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    // Only the security participant is a test double. Actual core queue/catalog,
+    // outbox and compression journal commit or roll back on the same PostgreSQL tx.
+    // This is not quota/identity qualification; the owner-backed fixture is separate.
+    private sealed class FixturePublicationSecurity:ICompressionPublicationSecurity
+    {
+        public bool FailFinalAuthorization;
+        public int Authorizations;
+        public Task AuthorizeWithinAsync(NpgsqlConnection c,NpgsqlTransaction tx,Principal actor,Asset source,
+            string operation,CancellationToken ct)
+        {
+            Assert.Same(c,tx.Connection);
+            Assert.Equal("files.download",operation);
+            Assert.Equal(actor.UserId,source.OwnerScope.ScopeId);
+            if(++Authorizations==2&&FailFinalAuthorization)
+                throw new MarbException(403,"fixture_revoked","Synthetic final authorization denial.");
+            return Task.CompletedTask;
+        }
+        public Task<Reservation> CommitDerivativeWithinAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+            AttemptBudget budget,long actualBytes,CancellationToken ct)
+        {
+            Assert.Same(c,tx.Connection);Assert.InRange(actualBytes,1,budget.Derivative.Bytes);
+            return Task.FromResult(budget.Derivative with { State=ReservationState.Committed });
+        }
     }
 
     private sealed class RefusingPublisher:ICompressionPublicationTransaction
@@ -223,7 +294,7 @@ public sealed class CoordinatorDatabaseTests
         public Task<Reservation> CommitAsync(OwnerScope scope,Guid id,long actual,CancellationToken ct)=>throw new NotSupportedException("No fake publication.");
         public Task<StorageUsage> GetUsageAsync(OwnerScope scope,CancellationToken ct)=>throw new NotSupportedException();
     }
-    private sealed class FaultAfterEnqueue(IJobQueue inner):IJobQueue
+    private sealed class FaultAfterEnqueue(IJobQueue inner):IJobQueue,IJobRequestLookup
     {
         public bool FailOnce;
         public async Task<Job> EnqueueAsync(JobRequest request,CancellationToken ct)
@@ -232,6 +303,8 @@ public sealed class CoordinatorDatabaseTests
             if(FailOnce){FailOnce=false;throw new IOException("Synthetic response loss after enqueue.");}
             return result;
         }
+        public Task<Job?> FindAsync(JobRequest request,CancellationToken ct)=>
+            ((IJobRequestLookup)inner).FindAsync(request,ct);
         public Task<Job?> GetAsync(OwnerScope scope,Guid id,CancellationToken ct)=>inner.GetAsync(scope,id,ct);
         public Task<Page<Job>> ListAsync(OwnerScope scope,string? cursor,int limit,CancellationToken ct)=>inner.ListAsync(scope,cursor,limit,ct);
         public Task<Job?> CancelAsync(OwnerScope scope,Guid id,CancellationToken ct)=>inner.CancelAsync(scope,id,ct);

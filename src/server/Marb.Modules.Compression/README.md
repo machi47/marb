@@ -131,3 +131,5 @@ enabled. Runtime readiness should call VerifyRuntimeAsync with the actual runtim
 source. Grants are limited to schema USAGE, SELECT/INSERT/UPDATE admissions and
 attempts, SELECT/INSERT immutable publications; no DELETE/DDL/role creation.
 Core owner must wire these hooks. No production database mutation from this lane.
+
+Core follow-up c0b7647 introduces RuntimePrivilegeParticipant; the module automatically registers its exact grant/verifier when that source file exists in the assembled tree. The owner-approved lock order (#10) is journal → actual job → security → source → quota → derivative catalog/outbox → journal result → reauthorization → terminal job → commit. The actual queue lookup now also resolves cancelled queued jobs whose admission reply was lost before any worker leased them. Preparing admission cleanup uses noncreating owner quota lookup when supplied and never reserves capacity just to discover a prior receipt.

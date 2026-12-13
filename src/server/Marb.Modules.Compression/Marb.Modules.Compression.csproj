@@ -3,6 +3,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Core's additive versioned participant is optional until its follow-up
+         integrates. No runtime reflection or duplicate grant composition. -->
+    <DefineConstants Condition="Exists('../Marb.Persistence/RuntimePrivilegeParticipant.cs')">$(DefineConstants);MARB_RUNTIME_PRIVILEGE_PARTICIPANT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
