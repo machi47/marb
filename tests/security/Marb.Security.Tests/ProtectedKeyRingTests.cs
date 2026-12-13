@@ -49,6 +49,10 @@ public sealed class ProtectedKeyRingTests
             }
             using(var reopened=ProtectedKeyRing.Open(options))
                 Assert.Equal(secret,new DataProtectionCredentialCipher(reopened.Provider).Unprotect(scope,"nextcloud","fixture-user",ciphertext));
+            var badKey=Path.Combine(keys,"key-fixture-unencrypted.xml");
+            WritePrivate(badKey,System.Text.Encoding.UTF8.GetBytes("<key><descriptor><masterKey>fixture</masterKey></descriptor></key>"));
+            Assert.Throws<InvalidOperationException>(()=>ProtectedKeyRing.Open(options));
+            File.Delete(badKey);
             File.SetUnixFileMode(keys,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute|UnixFileMode.OtherRead);
             Assert.Throws<InvalidOperationException>(()=>ProtectedKeyRing.Open(options));
             File.SetUnixFileMode(keys,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);

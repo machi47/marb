@@ -51,7 +51,7 @@ public sealed class ProviderCredentialStore(IdentityDb db,IdentityService identi
         provider=="nextcloud"
         ?reference is {Length:>=1 and <=128}&&reference is not ("." or "..")&&
             reference.All(c=>char.IsAsciiLetterOrDigit(c)||c is '-' or '_' or '.')
-        :Guid.TryParse(reference,out var id)&&id!=Guid.Empty;
+        :(Guid.TryParseExact(reference,"D",out var id)||Guid.TryParseExact(reference,"N",out id))&&id!=Guid.Empty;
     private static bool MatchesOperation(string provider,string operation)=>
         (Operations.IsRead(operation)||Operations.IsWrite(operation))&&
         operation.StartsWith(provider switch

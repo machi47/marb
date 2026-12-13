@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text;
+using System.Xml;
+using System.Xml.Linq;
 using Marb.Contracts;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
@@ -51,8 +53,7 @@ public sealed class ProtectedKeyRing:IDisposable
         var directory=RequireDirectory(options.KeyDirectory);
         // Use a dedicated key directory. Reject reparse points, unexpected
         // subdirectories and permissive existing key files. Never clear/recreate it.
-        foreach(var path in Directory.EnumerateFileSystemEntries(directory))
-            RequireFile(path);
+        ValidateKeyDirectory(directory);
         var loaded=new List<X509Certificate2>();
         try
         {
@@ -72,12 +73,41 @@ public sealed class ProtectedKeyRing:IDisposable
             var probe=provider.CreateProtector("marb-security-keyring-probe-v1");
             var value=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             if(probe.Unprotect(probe.Protect(value))!=value)throw Invalid();
+            ValidateKeyDirectory(directory);
             return new ProtectedKeyRing(provider,certs);
         }
         catch
         {
             foreach(var cert in loaded)cert.Dispose();
             throw;
+        }
+    }
+
+    private static void ValidateKeyDirectory(string directory)
+    {
+        var paths=Directory.EnumerateFileSystemEntries(directory).Take(1025).ToArray();
+        if(paths.Length>1024)throw Invalid();
+        foreach(var path in paths)
+        {
+            RequireFile(path);
+            if(Path.GetExtension(path)!=".xml")throw Invalid();
+            var data=ReadPrivateFile(path,256*1024);
+            try
+            {
+                using var input=new MemoryStream(data,writable:false);
+                using var reader=XmlReader.Create(input,new XmlReaderSettings
+                {DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=256*1024});
+                var element=XElement.Load(reader);
+                if(element.Name.LocalName=="revocation")continue;
+                if(element.Name.LocalName!="key"||
+                   element.Descendants().Any(x=>x.Name.LocalName=="masterKey")||
+                   !element.Descendants().Any(x=>x.Name.LocalName=="encryptedSecret"&&
+                     ((string?)x.Attribute("decryptorType"))?.StartsWith(
+                      "Microsoft.AspNetCore.DataProtection.XmlEncryption.EncryptedXmlDecryptor,",StringComparison.Ordinal)==true))
+                    throw Invalid();
+            }
+            catch(XmlException){throw Invalid();}
+            finally{CryptographicOperations.ZeroMemory(data);}
         }
     }
 

@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Marb.Modules.Identity.csproj" />
+    <ProjectReference Include="../../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj" />
   </ItemGroup>
 </Project>
