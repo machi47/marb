@@ -20,7 +20,8 @@ SCHEMAS = {
     'marb_authorization': ['src/server/Marb.Modules.Authorization/Migrations/001_authorization.sql',
                            'src/server/Marb.Modules.Authorization/Migrations/002_provider_ownership.sql',
                            'src/server/Marb.Modules.Authorization/Migrations/003_canonical_accounts.sql'],
-    'marb_quotas': ['src/server/Marb.Modules.Quotas/Migrations/001_quotas.sql'],
+    'marb_quotas': ['src/server/Marb.Modules.Quotas/Migrations/001_quotas.sql',
+                    'src/server/Marb.Modules.Quotas/Migrations/002_provider_coverage.sql'],
 }
 STATE = re.compile(r'^\s*(?:psql:[^\r\n]*?:\s+)?(?:ERROR|FATAL):\s+([0-9A-Z]{5})\s*$', re.MULTILINE)
 STAGE = re.compile(r'[a-zA-Z0-9_.:/-]{1,160}\Z')
@@ -113,6 +114,9 @@ def qualify(pull=False, require_security=False):
                 raise RuntimeError('Core DB initialization or runtime login failed; '+diagnostic('runtime:login',r))
             print('PASS: pinned image initialized; runtime login',flush=True)
             check(sql(name,"SELECT (NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolbypassrls)::text FROM pg_roles WHERE rolname=current_user;",'runtime:attributes').stdout.strip()=='true','Runtime role overprivileged')
+            check(sql(name,"SELECT to_regnamespace('marb_core') IS NULL;",'fresh:schema').stdout.strip()=='t','Canonical fresh migration would refuse precreated core schema')
+            check(sql(name,"SELECT (NOT has_database_privilege(current_user,current_database(),'CREATE') AND NOT has_schema_privilege(current_user,'public','CREATE'));",'runtime:ddl-denial').stdout.strip()=='t','Runtime role has DDL permissions')
+            expect_denied(sql(name,'CREATE SCHEMA lane03_forbidden;','deny:schema',allow_failure=True),'deny:schema')
             for schema, files in paths.items():
                 if not all(p.is_file() for p in files):
                     continue
@@ -121,25 +125,14 @@ def qualify(pull=False, require_security=False):
                     sql(name,file.read_text(),stage,migrator=True)
                     print('PASS: '+stage,flush=True)
                 tested.append(schema)
-                if schema != 'marb_core':
-                    check(sql(name,f"SELECT NOT has_schema_privilege(current_user,'{schema}','USAGE') AND NOT has_schema_privilege(current_user,'{schema}','CREATE');",schema+':schema-denial').stdout.strip()=='t',f'{schema} unexpectedly granted to runtime')
-                    check(sql(name,f"SELECT NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='{schema}' AND c.relkind IN ('r','p') AND (has_table_privilege(current_user,c.oid,'SELECT') OR has_table_privilege(current_user,c.oid,'INSERT') OR has_table_privilege(current_user,c.oid,'UPDATE') OR has_table_privilege(current_user,c.oid,'DELETE') OR has_table_privilege(current_user,c.oid,'TRUNCATE')));",schema+':table-denial').stdout.strip()=='t',f'{schema} unsafe default privileges')
-                    continue
-                check(sql(name,f"SELECT has_schema_privilege(current_user,'{schema}','USAGE') AND NOT has_schema_privilege(current_user,'{schema}','CREATE');",'core:schema-acl').stdout.strip()=='t',f'{schema} schema privileges invalid')
-                sql(name,f'CREATE TABLE {schema}.lane03_role_fixture(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, payload text NOT NULL);','core:fixture-table',migrator=True)
-                for stage, statement, expected in (
-                    ('insert',f"INSERT INTO {schema}.lane03_role_fixture(payload) VALUES ('synthetic') RETURNING id;",'1'),
-                    ('update',f"UPDATE {schema}.lane03_role_fixture SET payload='verified' RETURNING payload;",'verified'),
-                    ('select',f'SELECT payload FROM {schema}.lane03_role_fixture;','verified'),
-                    ('delete',f'DELETE FROM {schema}.lane03_role_fixture RETURNING id;','1')):
-                    check(sql(name,statement,'core:'+stage).stdout.strip()==expected,'Unexpected core fixture result: '+stage)
-                for stage, statement in (
-                    ('create',f'CREATE TABLE {schema}.forbidden(id int);'),
-                    ('truncate',f'TRUNCATE {schema}.lane03_role_fixture;'),
-                    ('drop',f'DROP TABLE {schema}.lane03_role_fixture;')):
-                    expect_denied(sql(name,statement,'deny:'+stage,allow_failure=True),'deny:'+stage)
-            check(sql(name,'SELECT count(*) FROM marb_core.server_identity;','core:actual-table').stdout.strip()=='0','Runtime cannot query actual core table')
-            print('PASS: real isolated core-role initialization, core CRUD and security pre-grant denial: '+', '.join(tested))
+                # All schemas (including core) must remain unavailable until
+                # the actual canonical db-grants operator provisions exact ACLs.
+                check(sql(name,f"SELECT NOT has_schema_privilege(current_user,'{schema}','USAGE') AND NOT has_schema_privilege(current_user,'{schema}','CREATE');",schema+':schema-denial').stdout.strip()=='t',f'{schema} unexpectedly granted to runtime')
+                check(sql(name,f"SELECT NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='{schema}' AND c.relkind IN ('r','p') AND (has_table_privilege(current_user,c.oid,'SELECT') OR has_table_privilege(current_user,c.oid,'INSERT') OR has_table_privilege(current_user,c.oid,'UPDATE') OR has_table_privilege(current_user,c.oid,'DELETE') OR has_table_privilege(current_user,c.oid,'TRUNCATE')));",schema+':table-denial').stdout.strip()=='t',f'{schema} unsafe default privileges')
+                sql(name,f'CREATE TABLE {schema}.lane03_role_fixture(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, payload text NOT NULL);',schema+':migrator-table',migrator=True)
+                check(sql(name,f"INSERT INTO {schema}.lane03_role_fixture(payload) VALUES ('synthetic') RETURNING id;",schema+':migrator-insert',migrator=True).stdout.strip()=='1','Migrator fixture insert failed')
+                expect_denied(sql(name,f'SELECT payload FROM {schema}.lane03_role_fixture;',schema+':deny-select',allow_failure=True),schema+':deny-select')
+            print('PASS: real isolated role initialization, migrator schema creation and runtime pre-grant denial: '+', '.join(tested))
         finally:
             owner = docker('inspect','--format','{{index .Config.Labels "io.marb.qualification"}}',name,allow_failure=True,stage='fixture:cleanup-check')
             if owner.returncode == 0:

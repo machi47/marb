@@ -1,7 +1,7 @@
 #!/bin/sh
-# Fresh core DB only. Migrator owns schema; runtime has DML, not DDL.
+# Fresh core DB only. Create isolated roles; the canonical Marb.Api operator owns all schema and table grants.
 set -eu
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
+psql -X -v ON_ERROR_STOP=1 --single-transaction --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -f - <<'SQL'
 \getenv runtime MARB_DB_ROLE
 \getenv runtime_password MARB_DB_PASSWORD
 \getenv migrator MARB_DB_MIGRATOR_ROLE
@@ -13,14 +13,7 @@ ALTER DATABASE :"database" OWNER TO :"migrator";
 REVOKE CONNECT, TEMPORARY ON DATABASE :"database" FROM PUBLIC;
 GRANT CONNECT ON DATABASE :"database" TO :"runtime", :"migrator";
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO :"runtime";
--- Core migrations use CREATE SCHEMA IF NOT EXISTS; security migrations do
--- not. Pre-create only the core schema and scope defaults to it. Lane 08's
--- SecurityDatabasePrivileges operator grants exact security privileges after
--- migrations and rejects broad DELETE/UPDATE grants on those schemas.
-CREATE SCHEMA marb_core AUTHORIZATION :"migrator";
-REVOKE ALL ON SCHEMA marb_core FROM PUBLIC;
-GRANT USAGE ON SCHEMA marb_core TO :"runtime";
-ALTER DEFAULT PRIVILEGES FOR ROLE :"migrator" IN SCHEMA marb_core GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"runtime";
-ALTER DEFAULT PRIVILEGES FOR ROLE :"migrator" IN SCHEMA marb_core GRANT USAGE, SELECT ON SEQUENCES TO :"runtime";
+-- Do not precreate marb_core: db-migrate --fresh explicitly requires absence.
+-- Do not install blanket defaults: db-grants rejects excessive privileges.
+-- Exact grants and UUID fencing belong to the actual core/security operators.
 SQL
