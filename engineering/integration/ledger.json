@@ -81,9 +81,10 @@
       "status": "PASS_IDENTITY_FOUNDATION_APPLICABLE_GATES",
       "integratedTree": "935bc471534bc472eebb248ddf06dbafddcbb15e",
       "integratedRunId": 49140820715,
-      "integratedRunStatus": "IN_PROGRESS_AT_OBSERVATION",
+      "integratedRunStatus": "SUCCESS_DEVELOPMENT_ONLY",
       "observations": [
-        "Identity-only 10 builds each OS, Linux 6 core + 8 real security tests, Windows 6 security tests. Combined current core/identity/networking Linux 33 tests across 17 projects including required real PostgreSQL/TLS and pairing, process recovery. Combined Windows job success; Windows-specific DB/physical key-store and real provider gates remain open. Exact integrated tree matches intermediate combined source candidate."
+        "Identity-only 10 builds each OS, Linux 6 core + 8 real security tests, Windows 6 security tests. Combined current core/identity/networking Linux 33 tests across 17 projects including required real PostgreSQL/TLS and pairing, process recovery. Combined Windows job success; Windows-specific DB/physical key-store and real provider gates remain open. Exact integrated tree matches intermediate combined source candidate.",
+        "Integrated push 49140820715: five jobs success, fixture job not applicable; Linux artifact 16686989957 contains 17 core + 8 security tests PASS, named security DB test and process recovery PASS. NuGet conditional project locks remain BLOCKED."
       ]
     }
   ],
@@ -1125,5 +1126,102 @@
     "sha256Mismatches": 0,
     "unitTestsPassed": 12,
     "scope": "Extracted actual PR23 source ZIP, Python unittest suite executed locally"
+  },
+  "providerDiagnostic": {
+    "status": "FAIL_DOCKER_STAGE",
+    "runId": 49140967220,
+    "artifact": 16687920885,
+    "observations": [
+      "Authenticated Ubuntu FFmpeg 7:6.1.1-3ubuntu5 installed; ffmpeg SHA256 ed16af623947494a72e284b6eb8ff225f2da22b38b5d5069c2fd4b4ba3384e41, ffprobe 272f6ebc634a63d9c8b4ca68e964119d980f25154e5aa2c35e5487da48e9a58f. Real synthetic media generation PASS; actual owner fixture failed Docker command without phase diagnostics. No Jellyfin test executed confirmed."
+    ]
+  },
+  "currentAssembly": {
+    "status": "NOT_RUN",
+    "locks": {
+      "schemaVersion": 1,
+      "security": {
+        "schemaVersion": 1,
+        "baseSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
+        "heads": [
+          {
+            "branch": "lane/09-networking",
+            "sha": "61e72f845ec12eb05198de16ba4288aec22dc94e",
+            "pr": 18
+          }
+        ]
+      },
+      "host": {
+        "schemaVersion": 1,
+        "baseSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
+        "heads": [
+          {
+            "branch": "lane/02-windows",
+            "sha": "79ff70981f83ae7ccfb2800baa568208fdc36431",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "30791fd3c7b8197de973f18216c5d9f9623b1be2",
+            "pr": 22
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "ff518aaacbf91ade28ade30f18f8e63ef65e6030",
+            "pr": 17
+          }
+        ]
+      },
+      "full": {
+        "schemaVersion": 1,
+        "baseSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
+        "heads": [
+          {
+            "branch": "lane/09-networking",
+            "sha": "61e72f845ec12eb05198de16ba4288aec22dc94e",
+            "pr": 18
+          },
+          {
+            "branch": "lane/02-windows",
+            "sha": "79ff70981f83ae7ccfb2800baa568208fdc36431",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "30791fd3c7b8197de973f18216c5d9f9623b1be2",
+            "pr": 22
+          },
+          {
+            "branch": "lane/04-photos",
+            "sha": "c961b262d9f803e624ccf28dc78a9caa9b32b12d",
+            "pr": 7
+          },
+          {
+            "branch": "lane/05-files",
+            "sha": "6765703dbd9a2153718f8b5ead0294f0cc656aeb",
+            "pr": 13
+          },
+          {
+            "branch": "lane/06-media",
+            "sha": "0d8b5f8de777d3152d2ecb73c4d353e24c97e6b8",
+            "pr": 11
+          },
+          {
+            "branch": "lane/07-compression",
+            "sha": "f4f8ddc1b05bb6ae5acc4d262aa9e370e37b5ee1",
+            "pr": 14
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "ff518aaacbf91ade28ade30f18f8e63ef65e6030",
+            "pr": 17
+          },
+          {
+            "branch": "lane/11-experience",
+            "sha": "b971f2967c22f2a85c19d7a680a3ba4da344ff0f",
+            "pr": 5
+          }
+        ]
+      }
+    }
   }
 }

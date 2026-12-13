@@ -45,18 +45,8 @@
   },
   "provider": {
     "schemaVersion": 1,
-    "baseSha": "17309866525a05f96fb528f6e4acc2697c865a92",
+    "baseSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
     "heads": [
-      {
-        "branch": "lane/01-core",
-        "sha": "52916bb37e2fd2b50bc24e22b845dcf9d0f285b5",
-        "pr": 24
-      },
-      {
-        "branch": "lane/08-identity",
-        "sha": "a772134142896390c312f7745eab20e2aa9416a1",
-        "pr": 8
-      },
       {
         "branch": "lane/09-networking",
         "sha": "61e72f845ec12eb05198de16ba4288aec22dc94e",
@@ -64,7 +54,7 @@
       },
       {
         "branch": "lane/02-windows",
-        "sha": "0f5ff048af7aae4ecbabfcba04be3306136e281d",
+        "sha": "79ff70981f83ae7ccfb2800baa568208fdc36431",
         "pr": 4
       },
       {
@@ -74,17 +64,17 @@
       },
       {
         "branch": "lane/04-photos",
-        "sha": "13e564343823fd4841e55affeda1fcd994e045a3",
+        "sha": "c961b262d9f803e624ccf28dc78a9caa9b32b12d",
         "pr": 7
       },
       {
         "branch": "lane/05-files",
-        "sha": "6cdbe3b6526afb5d393bd835b825fbe0c95f95b5",
+        "sha": "6765703dbd9a2153718f8b5ead0294f0cc656aeb",
         "pr": 13
       },
       {
         "branch": "lane/06-media",
-        "sha": "b908d12197a8085880879e7cf651c55997e07fc8",
+        "sha": "0d8b5f8de777d3152d2ecb73c4d353e24c97e6b8",
         "pr": 11
       },
       {
@@ -99,7 +89,7 @@
       },
       {
         "branch": "lane/11-experience",
-        "sha": "0d9b5c0ed6ade8d71832f7995d96e413fd737860",
+        "sha": "b971f2967c22f2a85c19d7a680a3ba4da344ff0f",
         "pr": 5
       }
     ]

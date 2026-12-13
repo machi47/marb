@@ -13,6 +13,7 @@ import tempfile
 from candidate_review import ROOT, candidate, git, write_json
 from stage_candidate import dotnet_locks, execute, overlay_commit
 from release_inventory import collect
+from provider_diagnostics import run_media_fixture
 
 
 def main():
@@ -38,7 +39,7 @@ def main():
                 execute(["ffprobe", "-version"], work, output, "ffprobe-version", 30)
                 execute([sys.executable, "tests/media/fixtures.py", str(Path(tmp) / "synthetic-media")],
                         work, output, "synthetic-media", 180)
-                execute([sys.executable, "tests/media/provider_fixture.py"], work, output, "real-jellyfin", 1500)
+                run_media_fixture(work, output)
                 report["testedSha"] = report["candidateSha"]
                 report["state"] = "PASS_PROVIDER_ADAPTER_ONLY"
             else:
