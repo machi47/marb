@@ -31,12 +31,14 @@ public sealed class PipeControl(HostConfiguration config, IHostPlatform host, IL
         // Keep the original server instance alive between clients, preventing a name-squatting gap.
         // Only one connection at a time, with a hard request deadline.
         using var pipe = NamedPipeServerStreamAcl.Create(HostWire.PipeName, PipeDirection.InOut, 1,
-            PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, BuildSecurity(config.GatewaySid));
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 4096, 4096, BuildSecurity(config.GatewaySid));
         while (!stoppingToken.IsCancellationRequested)
         {
+            bool accepted = false;
             try
             {
                 await pipe.WaitForConnectionAsync(stoppingToken).ConfigureAwait(false);
+                accepted = true;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 deadline.CancelAfter(TimeSpan.FromSeconds(8));
                 var ct = deadline.Token;
@@ -54,11 +56,30 @@ public sealed class PipeControl(HostConfiguration config, IHostPlatform host, IL
                         _ => new(1, false, "invalid_operation", null)
                     };
                 await PipeFrames.WriteAsync(pipe, reply, ct).ConfigureAwait(false);
+                // DisconnectNamedPipe discards unread bytes. The existing v1 client
+                // closes its connection after reading the complete reply. Wait for
+                // EOF (or one invalid extra byte) within the same bounded deadline.
+                // No wire change and no unbounded synchronous WaitForPipeDrain.
+                try
+                {
+                    var extra = new byte[1];
+                    if (await pipe.ReadAsync(extra.AsMemory(), ct).ConfigureAwait(false) != 0)
+                        log.LogDebug("Unexpected bytes after completed IPC request.");
+                }
+                catch (IOException) { /* peer closed after receiving the reply */ }
+                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+                { log.LogDebug("IPC peer did not close before its deadline."); }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex) when (ex is IOException or JsonException or OperationCanceledException or UnauthorizedAccessException)
             { log.LogWarning("Local IPC request failed: {ErrorType}", ex.GetType().Name); }
-            finally { if (pipe.IsConnected) pipe.Disconnect(); }
+            finally
+            {
+                // IsConnected can be false after a peer closes or a broken pipe.
+                // A server that accepted a connection must still disconnect it
+                // before WaitForConnection can reuse the same protected handle.
+                if (accepted) pipe.Disconnect();
+            }
         }
     }
     private async Task<HostReply> RecoverAsync(CancellationToken ct)

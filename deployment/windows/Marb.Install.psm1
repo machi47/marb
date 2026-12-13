@@ -314,8 +314,14 @@ function Get-MarbStatus([string]$Exe) {
         $out = $process.StandardOutput.ReadToEndAsync()
         $err = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit(12000)) { $process.Kill(); throw 'Host IPC status timed out.' }
-        if ($process.ExitCode -ne 0) { throw 'Host IPC status failed.' }
         if (-not $out.Wait(2000) -or -not $err.Wait(2000)) { throw 'Host IPC output timeout.' }
+        if ($process.ExitCode -ne 0) {
+            # Host CLI only emits its exception type. Never relay arbitrary child stderr
+            # into an installer log or report.
+            $safe='unknown'
+            if ($err.Result.Length -le 512 -and $err.Result.Trim() -cmatch '^Marb host failed: ([A-Za-z0-9_]{1,80})$') { $safe=$Matches[1] }
+            throw "Host IPC status failed ($safe)."
+        }
         if ($out.Result.Length -gt 65536) { throw 'Oversized host status.' }
         $reply = $out.Result | ConvertFrom-Json
         if ($reply.version -ne 1 -or -not $reply.ok -or $null -eq $reply.status) { throw 'Invalid status reply.' }

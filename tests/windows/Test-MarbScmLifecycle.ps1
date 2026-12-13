@@ -82,9 +82,16 @@ try {
     $v2=New-TestBundle '0.1.0-ci.2'
     $s1=New-TestSlot $v1
     $s2=New-TestSlot $v2
+    Write-Output 'SCM_STEP initial activation'
     [void](Invoke-MarbHostSlotActivation (Read-State) $s1 Install $false $false)
     Assert-Active $s1
+    Write-Output 'SCM_STEP repeated status connections'
+    for ($i=0; $i -lt 12; $i++) {
+        $status=Get-MarbStatus (Test-MarbSlot $s1)
+        Check $status.initialized 'Repeated pipe status lost initialization.'
+    }
     $exe=Test-MarbSlot $s1
+    Write-Output 'SCM_STEP persistent profile and upgrade'
     $reply=(& $exe profile paused | ConvertFrom-Json)
     Check ($LASTEXITCODE -eq 0 -and $reply.ok -and $reply.status.policy.requested -eq 'paused') 'Real profile IPC failed.'
     [void](Invoke-MarbHostSlotActivation (Read-State) $s2 Upgrade $false $false)
@@ -95,10 +102,12 @@ try {
 
     # Public rollback uses the same transaction; the supported-install OS
     # guard remains unchanged and no product engines are used in this fixture.
+    Write-Output 'SCM_STEP public rollback'
     & (Join-Path $deployment 'Install-Marb.ps1') -Action Rollback | Out-Null
     Assert-Active $s1
     # Activation after actual service replacement fails the required readiness
     # check, then rolls back to the prior known slot instead of reporting success.
+    Write-Output 'SCM_STEP failed readiness rollback'
     $failed=$false
     try { [void](Invoke-MarbHostSlotActivation (Read-State) $s2 Upgrade $true $false 3) }
     catch { if ($_.Exception.Message -notmatch 'readiness') { throw }; $failed=$true }
@@ -107,6 +116,7 @@ try {
 
     # Simulate durable pending state after a real SCM switch, before final
     # activation commit. Restore the exact old slot using production recovery.
+    Write-Output 'SCM_STEP interrupted activation recovery'
     $state=Read-State
     $state.pending=[pscustomobject]@{candidate=$s2;oldActive=$s1;oldPrevious=$state.previous;oldInstalled=$true;requireReady=$false}
     Write-MarbJson $paths.Journal $state
@@ -116,6 +126,7 @@ try {
 
     # Damage only a synthetic inactive-on-stop payload. Repair re-stages the
     # exact known manifest rather than mutating the old verified version.
+    Write-Output 'SCM_STEP exact-manifest repair'
     Stop-MarbService
     $damaged=Join-Path (Get-MarbSlotPath $s1) 'Marb.Wsl.Worker.ps1'
     [IO.File]::AppendAllText($damaged,'# synthetic CI corruption')
@@ -129,6 +140,7 @@ try {
     Assert-Active $repaired
     Check ((Get-MarbSha $payload) -eq $payloadHash) 'Synthetic data changed during activation/repair.'
 
+    Write-Output 'SCM_STEP retained uninstall'
     & (Join-Path $deployment 'Install-Marb.ps1') -Action Uninstall | Out-Null
     Check ($null -eq (Get-MarbService) -and -not (Read-State).installed) 'SCM uninstall not settled.'
     Check ((Get-MarbSha $payload) -eq $payloadHash -and (Test-Path -LiteralPath $paths.Config) -and
