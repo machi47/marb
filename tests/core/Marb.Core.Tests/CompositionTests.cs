@@ -16,8 +16,34 @@ public sealed class CompositionTests
         var id=Guid.NewGuid().ToString("D");
         Assert.Throws<InvalidOperationException>(()=>DatabaseRuntimeMode.Read(Config(
             ("Marb:Database:RuntimeOnly","true"),("Marb:Database:ExpectedServerId",id),("ConnectionStrings:MarbMigrations","synthetic"))));
+        Assert.Throws<InvalidOperationException>(()=>DatabaseRuntimeMode.Read(Config(
+            ("Marb:Database:RuntimeOnly","true"),("Marb:Database:ExpectedServerId",id),("Marb:Database:MigrationConnectionFile","/synthetic"))));
         var valid=DatabaseRuntimeMode.Read(Config(("Marb:Database:RuntimeOnly","true"),("Marb:Database:ExpectedServerId",id)));
         Assert.True(valid.RuntimeOnly);Assert.Equal(Guid.Parse(id),valid.ExpectedServerId);
+    }
+
+    [Fact]
+    public void Protected_connection_file_rejects_ambiguity_and_public_permissions()
+    {
+        var directory=Directory.CreateTempSubdirectory("marb-core-fixture-");
+        try
+        {
+            if(!OperatingSystem.IsWindows()) File.SetUnixFileMode(directory.FullName,
+                UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+            var path=Path.Combine(directory.FullName,"connection.txt");
+            File.WriteAllText(path,"Host=127.0.0.1;Database=synthetic;Username=synthetic\n");
+            if(!OperatingSystem.IsWindows()) File.SetUnixFileMode(path,UnixFileMode.UserRead|UnixFileMode.UserWrite);
+            var config=Config(("Marb:Database:RuntimeConnectionFile",path));
+            Assert.Equal("Host=127.0.0.1;Database=synthetic;Username=synthetic",DatabaseConfiguration.ReadRuntime(config));
+            Assert.Throws<InvalidOperationException>(()=>DatabaseConfiguration.ReadRuntime(Config(
+                ("Marb:Database:RuntimeConnectionFile",path),("ConnectionStrings:Marb","synthetic"))));
+            if(!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(path,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.OtherRead);
+                Assert.Throws<InvalidOperationException>(()=>DatabaseConfiguration.ReadRuntime(config));
+            }
+        }
+        finally { directory.Delete(recursive:true); }
     }
 
     [Fact]

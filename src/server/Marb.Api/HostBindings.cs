@@ -66,7 +66,7 @@ internal sealed class HostBindings : IDisposable
         if(cert.NotBefore.ToUniversalTime()>now || cert.NotAfter.ToUniversalTime()<=now || cert.GetRSAPrivateKey() is not { } key)
             throw new InvalidOperationException("A current RSA key-encryption certificate is required.");
         key.Dispose();
-        builder.Services.AddDataProtection().SetApplicationName("Marb.Gateway.Locators.v1")
+        builder.Services.AddDataProtection().SetApplicationName("Marb.Gateway.v1")
             .PersistKeysToFileSystem(new DirectoryInfo(locator)).ProtectKeysWithCertificate(cert);
         builder.Services.TryAddSingleton<Marb.Modules.Authorization.IProviderCredentialCipher>(_=>
             Marb.Modules.Authorization.DataProtectionCredentialCipher.WithCertificate(provider,cert));
@@ -98,6 +98,9 @@ internal sealed class HostBindings : IDisposable
             expected=id;
         }
         var cert=LoadCertificate(section["CertificatePath"],section["PasswordFile"]);
+        if(certificates.Take(certificates.Count-1).Any(previous=>
+            previous.GetPublicKey().AsSpan().SequenceEqual(cert.GetPublicKey())))
+            throw new InvalidOperationException("Ingress and key-encryption certificates require distinct keys.");
         builder.ConfigurePrivateMarbIngress(origin,parsed,cert,expected);
 #else
         throw new InvalidOperationException("Private ingress is not compiled.");
@@ -138,7 +141,7 @@ internal sealed class HostBindings : IDisposable
     private X509Certificate2 LoadCertificate(string? path,string? passwordPath)
     {
         var certificatePath=ProtectedPath(path,directory:false);
-        var password=passwordPath is null?null:ReadPassword(ProtectedPath(passwordPath,directory:false));
+        var password=passwordPath is null?null:ReadSecretFile(passwordPath,4096);
         if(new FileInfo(certificatePath).Length is <1 or >1024*1024)
             throw new InvalidOperationException("Invalid host certificate file size.");
         try
@@ -153,11 +156,15 @@ internal sealed class HostBindings : IDisposable
         catch(System.Security.Cryptography.CryptographicException)
         { throw new InvalidOperationException("Host certificate could not be loaded."); }
     }
-    private static string ReadPassword(string path)
+    internal static string ReadSecretFile(string path,int maximumBytes)
     {
-        using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
-        if(stream.Length is <1 or >4096) throw new InvalidOperationException("Invalid host password file.");
-        var buffer=new byte[4097];
+        var full=ProtectedPath(path,directory:false);
+        if(maximumBytes is <1 or >16384 || new FileInfo(full).Length<1 || new FileInfo(full).Length>maximumBytes)
+            throw new InvalidOperationException("Invalid protected secret file size.");
+        using var stream=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(stream.Length<1 || stream.Length>maximumBytes)
+            throw new InvalidOperationException("Invalid protected secret file size.");
+        var buffer=new byte[maximumBytes+1];
         var count=0;
         try
         {
@@ -167,9 +174,9 @@ internal sealed class HostBindings : IDisposable
                 if(read==0) break;
                 count+=read;
             }
-            if(count>4096) throw new InvalidOperationException("Invalid host password file.");
+            if(count>maximumBytes) throw new InvalidOperationException("Invalid protected secret file size.");
             var value=new System.Text.UTF8Encoding(false,true).GetString(buffer,0,count).TrimEnd('\r','\n');
-            if(value.Length==0 || value.Contains('\0')) throw new InvalidOperationException("Invalid host password file.");
+            if(value.Length==0 || value.Any(char.IsControl)) throw new InvalidOperationException("Invalid protected secret.");
             return value;
         }
         finally { CryptographicOperations.ZeroMemory(buffer); }
@@ -179,7 +186,7 @@ internal sealed class HostBindings : IDisposable
         if(string.IsNullOrWhiteSpace(value)||!Path.IsPathFullyQualified(value))
             throw new InvalidOperationException("Host-managed absolute path required.");
         var full=Path.GetFullPath(value);
-        if(directory?!Directory.Exists(full):!File.Exists(full))
+        if(directory ? !Directory.Exists(full) : !File.Exists(full))
             throw new InvalidOperationException("Host-managed path is absent.");
         FileSystemInfo info=directory?new DirectoryInfo(full):new FileInfo(full);
         if((info.Attributes&FileAttributes.ReparsePoint)!=0)
@@ -189,10 +196,14 @@ internal sealed class HostBindings : IDisposable
             current is not null;current=current.Parent)
             if((current.Attributes&FileAttributes.ReparsePoint)!=0)
                 throw new InvalidOperationException("Host-managed path has a symbolic-link ancestor.");
-        if(!OperatingSystem.IsWindows() && (File.GetUnixFileMode(full)&
-            (UnixFileMode.GroupRead|UnixFileMode.GroupWrite|UnixFileMode.GroupExecute|
-             UnixFileMode.OtherRead|UnixFileMode.OtherWrite|UnixFileMode.OtherExecute))!=0)
-            throw new InvalidOperationException("Host-managed path must be accessible only to its owner.");
+        if(!OperatingSystem.IsWindows())
+        {
+            const UnixFileMode other=UnixFileMode.GroupRead|UnixFileMode.GroupWrite|UnixFileMode.GroupExecute|
+                UnixFileMode.OtherRead|UnixFileMode.OtherWrite|UnixFileMode.OtherExecute;
+            if((File.GetUnixFileMode(full)&other)!=0 ||
+                !directory && (File.GetUnixFileMode(Path.GetDirectoryName(full)!)&other)!=0)
+                throw new InvalidOperationException("Host-managed secret and its directory must be private.");
+        }
         return full;
     }
     public void Dispose()

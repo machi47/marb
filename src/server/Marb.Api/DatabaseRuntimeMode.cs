@@ -10,7 +10,7 @@ public sealed record DatabaseRuntimeMode(bool RuntimeOnly,Guid? ExpectedServerId
                 throw new InvalidOperationException("Invalid expected Marb server identity.");
             expected=id;
         }
-        if(runtime && (!expected.HasValue || !string.IsNullOrWhiteSpace(config.GetConnectionString("MarbMigrations"))))
+        if(runtime && (!expected.HasValue || DatabaseConfiguration.HasMigration(config)))
             throw new InvalidOperationException("Runtime-only gateway requires expected server identity and no migration connection.");
         return new(runtime,expected);
     }

@@ -1,4 +1,11 @@
 using System.Text.Json;
+using System.Net;
+using Marb.Core;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Marb.Contracts;
 using Marb.Persistence;
 using Xunit;
@@ -72,6 +79,41 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
                     Assert.Equal("42501",error.SqlState);
                 }
             }
+            // Actual Kestrel runtime-only process using the restricted account.
+            // Register synthetic test migrations explicitly to match this disposable DB.
+            await using(var gateway=Program.Build(["--environment","Development","--urls","http://127.0.0.1:0"],
+                [new FixtureMigrations(manifest.Skip(2).ToArray())],b=>
+                {
+                    b.Configuration["ConnectionStrings:Marb"]=config.ConnectionString;
+                    b.Configuration["ConnectionStrings:MarbMigrations"]=null;
+                    b.Configuration["Marb:Database:MigrationConnectionFile"]=null;
+                    b.Configuration["Marb:Database:RuntimeOnly"]="true";
+                    b.Configuration["Marb:Database:ExpectedServerId"]=id.ToString("D");
+                }))
+            {
+                await gateway.StartAsync(ct);
+                var address=gateway.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+                using var http=new HttpClient{BaseAddress=new Uri(address),Timeout=TimeSpan.FromSeconds(5)};
+                while(true)
+                {
+                    using var ready=await http.GetAsync("/health/ready",ct);
+                    if(ready.IsSuccessStatusCode) break;
+                    Assert.Equal(HttpStatusCode.ServiceUnavailable,ready.StatusCode);
+                    await Task.Delay(100,ct);
+                }
+                using(var denied=await http.GetAsync("/api/v1/server",ct))
+                    Assert.Equal(HttpStatusCode.Unauthorized,denied.StatusCode);
+                await SetServerIdAsync(Guid.NewGuid(),ct);
+                try
+                {
+                    using var notReady=await http.GetAsync("/health/ready",ct);
+                    Assert.Equal(HttpStatusCode.ServiceUnavailable,notReady.StatusCode);
+                }
+                finally { await SetServerIdAsync(id,CancellationToken.None); }
+                using(var stillNotReady=await http.GetAsync("/health/ready",ct))
+                    Assert.Equal(HttpStatusCode.ServiceUnavailable,stillNotReady.StatusCode);
+                await gateway.StopAsync(ct);
+            }
         }
         finally
         {
@@ -79,6 +121,20 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
             await using var drop=fixture.Db.CreateCommand($"DROP OWNED BY {role}; DROP ROLE {role}");
             await drop.ExecuteNonQueryAsync(cleanup.Token);
         }
+    }
+
+    private async Task SetServerIdAsync(Guid id,CancellationToken ct)
+    {
+        await using var cmd=fixture.Db.CreateCommand("UPDATE marb_core.server_identity SET id=@id WHERE singleton=true");
+        cmd.Parameters.AddWithValue("id",id);cmd.CommandTimeout=5;
+        Assert.Equal(1,await cmd.ExecuteNonQueryAsync(ct));
+    }
+    private sealed class FixtureMigrations(IReadOnlyList<DatabaseMigration> migrations):IMarbModule
+    {
+        public string Id=>"fixture.migrations";
+        public void RegisterServices(IServiceCollection services,IConfiguration configuration)
+        { foreach(var migration in migrations) services.AddSingleton(migration); }
+        public void MapEndpoints(RouteGroupBuilder routes) {}
     }
 
     [Fact]

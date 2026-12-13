@@ -27,7 +27,7 @@ internal static class CoreDatabaseOperator
         {
             var configuration=new ConfigurationBuilder().SetBasePath(Directory.GetCurrentDirectory())
                 .AddJsonFile("appsettings.json",optional:true).AddEnvironmentVariables().Build();
-            var connection=configuration.GetConnectionString("MarbMigrations");
+            var connection=DatabaseConfiguration.ReadMigration(configuration);
             if(string.IsNullOrWhiteSpace(connection))
                 throw new InvalidOperationException("Migration connection must be explicitly configured.");
             await using var db=NpgsqlDataSource.Create(connection);

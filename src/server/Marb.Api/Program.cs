@@ -35,10 +35,8 @@ public partial class Program
             o.Limits.MaxRequestBodySize = 1024L * 1024;
         });
         configure?.Invoke(builder);
-        var connection = builder.Configuration.GetConnectionString("Marb");
-        if (string.IsNullOrWhiteSpace(connection))
-            throw new InvalidOperationException("ConnectionStrings:Marb is required.");
         var databaseMode=DatabaseRuntimeMode.Read(builder.Configuration);
+        var connection=DatabaseConfiguration.ReadRuntime(builder.Configuration);
         builder.Services.AddSingleton(databaseMode);
         builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connection));
         builder.Services.AddSingleton<CoreRuntime>();

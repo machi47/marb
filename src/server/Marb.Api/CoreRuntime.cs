@@ -29,7 +29,7 @@ public sealed class CoreRuntime(NpgsqlDataSource db, IConfiguration config, Data
                     }
                     else
                     {
-                        var migrationConnection=config.GetConnectionString("MarbMigrations");
+                        var migrationConnection=DatabaseConfiguration.ReadMigration(config);
                         if(string.IsNullOrWhiteSpace(migrationConnection))
                             await ApplyAsync(db,timeout.Token);
                         else
