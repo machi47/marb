@@ -244,9 +244,9 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         {
             // Core must make RegisterAsync idempotent by scope/provider/reference.
             var asset = await catalog.RegisterAsync(new(scope,"photo","immich",t.ProviderId.Value.ToString("D"),
-                t.Input.Size,"available",t.Input.Sha256),ct);
+                t.Input.Size,"ready",t.Input.Sha256),ct);
             if (asset.Id == Guid.Empty || asset.OwnerScope != scope || asset.LogicalSizeBytes != t.Input.Size ||
-                asset.ContentHash != t.Input.Sha256)
+                asset.ContentHash != t.Input.Sha256 || asset.Provider!="immich" || asset.State!="ready")
                 throw PhotoErrors.Conflict("Catalog did not confirm this original.");
             t = t with { CatalogId = asset.Id };
             await Metadata.SaveAsync(scope,t,ct);

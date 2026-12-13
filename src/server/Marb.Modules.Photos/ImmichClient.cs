@@ -75,6 +75,10 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhoto
         Guid? assetId,CancellationToken ct)
     {
         var mapping = await accounts.ResolveAsync(scope,operation,assetId,ct);
+        return await ConfirmAccountAsync(mapping,expected,ct);
+    }
+    internal async Task<PhotoMapping> ConfirmAccountAsync(PhotoMapping mapping,Guid? expected,CancellationToken ct)
+    {
         if (expected.HasValue && expected != mapping.ProviderUserId)
             throw PhotoErrors.Unavailable("Photo account mapping changed; reconciliation required.");
         await CheckVersionAsync(ct);

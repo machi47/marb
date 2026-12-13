@@ -8,5 +8,6 @@
     <EmbeddedResource Include="Migrations/*.sql" />
     <ProjectReference Include="../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj" />
     <ProjectReference Include="../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj" />
+    <ProjectReference Include="../Marb.Modules.Compression/Marb.Modules.Compression.csproj" />
   </ItemGroup>
 </Project>

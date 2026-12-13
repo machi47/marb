@@ -27,6 +27,12 @@ internal interface IPhotoAccountResolver
     Task<PhotoMapping> ResolveAsync(OwnerScope scope,string operation,Guid? assetId,CancellationToken ct);
 }
 
+// Explicit actor from an admitted shared job. Never manufacture a current HTTP principal.
+internal interface IPhotoActorAccountResolver
+{
+    Task<PhotoMapping> ResolveForActorAsync(Principal actor,OwnerScope scope,string operation,Guid assetId,CancellationToken ct);
+}
+
 internal sealed record Transfer(Guid Id, PhotoStart Input, Guid ProviderUserId, DateTimeOffset Created,
     long Offset = 0, Guid? OriginalReservation = null, Guid? TemporaryReservation = null,
     Guid? ProviderId = null, Guid? CatalogId = null, bool Charged = false, bool Verified = false,

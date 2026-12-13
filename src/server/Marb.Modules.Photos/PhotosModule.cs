@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using Marb.Contracts;
+using Marb.Modules.Compression;
 using Marb.Core;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -23,7 +24,10 @@ public sealed class PhotosModule : IMarbModule
         services.AddScoped<IPhotoExpiredQuotaRecovery,ExpiredQuotaRecovery>();
         services.AddSingleton<IPhotoMetadata,PostgresPhotoMetadata>();
         services.AddSingleton<PhotoJournal>();
-        services.AddScoped<IPhotoAccountResolver,ProtectedPhotoAccountResolver>();
+        services.AddScoped<ProtectedPhotoAccountResolver>();
+        services.AddScoped<IPhotoAccountResolver>(sp=>sp.GetRequiredService<ProtectedPhotoAccountResolver>());
+        services.AddScoped<IPhotoActorAccountResolver>(sp=>sp.GetRequiredService<ProtectedPhotoAccountResolver>());
+        services.AddScoped<ICompressionProviderSource,PhotoCompressionSource>();
         services.AddHttpClient<ImmichClient>(client => client.Timeout = TimeSpan.FromMinutes(10))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false })
             .RemoveAllLoggers();
