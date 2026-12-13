@@ -441,7 +441,14 @@ class Host:
                 owner = self.docker(kind, 'inspect', '--format', fmt, item, capture=True).strip()
                 require(owner == self.config['id'], 'Unexpected project object; refusing lifecycle operation')
 
+    def gateway_quiescent(self):
+        # Canonical gateway and local operator are separately managed, but may
+        # hold database/payload mounts. Refuse even stale stopped containers.
+        require(not self.docker('ps', '-aq', '--filter', 'label=io.marb.gateway=' + self.config['id'], capture=True).strip(),
+                'Stop/remove canonical gateway and maintenance containers first')
+
     def stopped(self):
+        self.gateway_quiescent()
         self.owned()
         require(not self.docker('ps', '-q', '--filter', 'label=com.docker.compose.project=' + self.project, capture=True).strip(),
                 'Stop all project containers before this operation')
@@ -538,6 +545,7 @@ class Host:
     def stop(self):
         # Persist before touching Docker: even a failed stop must inhibit repair.
         self.intent(False)
+        self.gateway_quiescent()
         if not self.config['images']:
             self.stopped()
             return

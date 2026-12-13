@@ -1,0 +1,25 @@
+[Unit]
+Description=Marb canonical HTTPS gateway
+Requires=marb-stack.service
+After=marb-stack.service
+PartOf=marb-stack.service
+StartLimitIntervalSec=1800
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /opt/marb-host/gateway.py start
+ExecStopPost=/usr/bin/python3 /opt/marb-host/gateway.py stop
+Restart=on-failure
+RestartSec=30s
+TimeoutStartSec=360s
+TimeoutStopSec=120s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/marb-linux
+
+[Install]
+WantedBy=marb-stack.service

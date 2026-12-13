@@ -91,6 +91,7 @@ class IntentTests(unittest.TestCase):
         self.host.services = SERVICES
         self.addCleanup(patch.stopall)
         patch.object(self.host,'validate').start()
+        patch.object(self.host,'gateway_quiescent').start()
 
     def test_stop_disables_recovery_even_when_docker_fails(self):
         self.host.intent(True)

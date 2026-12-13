@@ -38,3 +38,6 @@ After mounting the intended filesystem at a stable root-owned mountpoint and ind
 
 ### Clean WSL seed artifact
 The source builder and first-boot service are in [wsl/README.md](wsl/README.md). They avoid exporting initialized secrets and state, require reviewed exact base/package inputs, and prepare the imported VHD before starting the stack. Actual artifact build and WSL2 boot qualification are still pending.
+
+## Canonical gateway deployment
+See [gateway.md](gateway.md) for the actual owner-built package, database operator, private ingress, local identity bootstrap and lifecycle contract. The installer stages the optional unit but does not enable it automatically. Stop/remove it before maintenance and upgrades. Native Linux gateway is not a second Windows gateway.
