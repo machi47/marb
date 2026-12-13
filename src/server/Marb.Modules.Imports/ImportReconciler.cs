@@ -21,7 +21,7 @@ internal sealed class ImportReconciler(IServiceScopeFactory scopes, IOptions<Imp
             {
                 try
                 {
-                    if (options.Value.Ready)
+                    if (options.Value.StorageReady)
                     {
                         admissions ??= ImportAdmission.Enumerate(options.Value.Root).GetEnumerator();
                         for (int i = 0; i < 16 && !stoppingToken.IsCancellationRequested; i++)

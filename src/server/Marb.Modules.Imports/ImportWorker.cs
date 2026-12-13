@@ -45,7 +45,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
         }
     }
 
-    private async Task ProcessAsync(IServiceProvider sp, IJobQueue queue, JobLease lease, CancellationToken stop)
+    internal async Task ProcessAsync(IServiceProvider sp, IJobQueue queue, JobLease lease, CancellationToken stop)
     {
         var config = options.Value;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -228,7 +228,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
     internal static async Task<(Receipt Receipt, string Path)> OpenOutputAsync(ImportOptions options,
         OwnerScope owner, Guid job, CancellationToken ct)
     {
-        if (!options.Ready || owner.Kind != ScopeKind.PrivateUser || job == Guid.Empty)
+        if (!options.StorageReady || owner.Kind != ScopeKind.PrivateUser || job == Guid.Empty)
             throw new MarbException(503, "imports_unavailable", "Import storage is unavailable.");
         var root = Path.GetFullPath(options.Root);
         for (var parent = new DirectoryInfo(root); parent is not null; parent = parent.Parent)

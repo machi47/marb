@@ -23,8 +23,9 @@ public sealed class ImportOptions
     public string PrlimitSha256 { get; set; } = "";
     public long MaxBytes { get; set; } = 8L * 1024 * 1024 * 1024;
     public int TimeoutMinutes { get; set; } = 30;
-    public bool Ready => Enabled && Path.IsPathFullyQualified(Root) &&
-        Directory.Exists(Root) && MaxBytes >= 16 && TimeoutMinutes is >= 1 and <= 60 &&
+    public bool StorageReady => Enabled && Path.IsPathFullyQualified(Root) &&
+        Directory.Exists(Root) && MaxBytes >= 16;
+    public bool Ready => StorageReady && TimeoutMinutes is >= 1 and <= 60 &&
         ImportProbeSandbox.IsConfigured(this);
 }
 public sealed record ImportRequest(string Url, long MaxBytes, string Format, string Destination,

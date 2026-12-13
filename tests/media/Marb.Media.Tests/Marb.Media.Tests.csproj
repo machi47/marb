@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../../src/server/Marb.Api/Marb.Api.csproj" />
     <ProjectReference Include="../../../src/server/Marb.Modules.Media/Marb.Modules.Media.csproj" />
     <ProjectReference Include="../../../src/server/Marb.Modules.Imports/Marb.Modules.Imports.csproj" />
     <PackageReference Include="xunit.v3" Version="3.2.2" />
