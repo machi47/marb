@@ -91,12 +91,22 @@ public sealed class IdentityService
             ReadAccount,ct,("name",username));
     }
 
-    public async Task<RecoveryEnrollment> BootstrapAsync(string householdName,string username,string displayName,string password,CancellationToken ct)
+    // Trusted in-process callers only. Local operator uses the server-fenced overload.
+    public Task<RecoveryEnrollment> BootstrapAsync(string householdName,string username,string displayName,string password,CancellationToken ct)=>
+        BootstrapCoreAsync(null,householdName,username,displayName,password,ct);
+    public Task<RecoveryEnrollment> BootstrapOnServerAsync(Guid expectedServerId,string householdName,string username,string displayName,string password,CancellationToken ct)
+    {
+        if(expectedServerId==Guid.Empty)throw Bad();
+        return BootstrapCoreAsync(expectedServerId,householdName,username,displayName,password,ct);
+    }
+    private async Task<RecoveryEnrollment> BootstrapCoreAsync(Guid? expectedServerId,string householdName,string username,string displayName,string password,CancellationToken ct)
     {
         householdName=Label(householdName); username=Username(username); displayName=Label(displayName);NewPassword(password);
         var hash=await HashAsync(username,password,ct);var code=NewToken();var h=Guid.NewGuid();var u=Guid.NewGuid();
         return await db.WriteAsync(async(c,tx)=>
         {
+            if(expectedServerId is Guid serverId)
+                await SecurityDatabasePrivileges.RequireServerAsync(c,tx,serverId,ct);
             var inserted=await ExecAsync(c,tx,"INSERT INTO marb_identity.household(id,display_name) VALUES(@h,@name) ON CONFLICT(singleton) DO NOTHING",ct,("h",h),("name",householdName));
             if(inserted!=1) throw Conflict();
             await InsertUserAsync(c,tx,h,u,username,displayName,Admin,hash,Digest(code),ct);

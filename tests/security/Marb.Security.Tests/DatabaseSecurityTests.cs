@@ -54,7 +54,11 @@ public sealed class DatabaseSecurityTests
         var disk=new TestDisk{Free=1000};
         var quota=new QuotaLedger(db,identity,disk,Options.Create(new QuotaOptions{Enabled=true,MinimumFreeBytes=100,MaxOutstandingPerScope=64}),clock);
 
-        var owner=await identity.BootstrapAsync("Synthetic household","owner","Owner",Password,ct);
+        Guid serverId;
+        await using(var command=source.CreateCommand("SELECT id FROM marb_core.server_identity WHERE singleton=true"))
+            serverId=(Guid)(await command.ExecuteScalarAsync(ct))!;
+        await Fails(409,()=>identity.BootstrapOnServerAsync(Guid.NewGuid(),"Wrong server","owner","Owner",Password,ct));
+        var owner=await identity.BootstrapOnServerAsync(serverId,"Synthetic household","owner","Owner",Password,ct);
         await Fails(409,()=>identity.BootstrapAsync("Another","another","Another",Password,ct));
         await Fails(401,()=>identity.LoginAsync("owner","incorrect","fixture",Ip,ct));
         var ownerSession=await identity.LoginAsync("owner",Password,"owner device",Ip,ct);
@@ -248,6 +252,48 @@ public sealed class DatabaseSecurityTests
         await Fails(401,()=>identity.RotateAsync(refreshed.RefreshToken,Ip,ct));
 
         await TlsHttpAsync(connection,clock,ct);
+        await RuntimeRoleAsync(source,connection,serverId,clock,ct);
+    }
+    private static async Task RuntimeRoleAsync(NpgsqlDataSource migrationSource,string connection,Guid serverId,ManualClock clock,CancellationToken ct)
+    {
+        // Fresh disposable CI database only; a random login role avoids collisions.
+        var name="marb_security_fixture_"+Guid.NewGuid().ToString("N");
+        var secret=IdentityRules.NewToken();
+        var quoted=new NpgsqlCommandBuilder().QuoteIdentifier(name);
+        await using(var c=await migrationSource.OpenConnectionAsync(ct))
+        {
+            await using(var cmd=new NpgsqlCommand("CREATE ROLE "+quoted+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '"+secret+"'",c))
+                await cmd.ExecuteNonQueryAsync(ct);
+            // Fixture-only core grants. Production core grants remain lane 01/03.
+            await using(var cmd=new NpgsqlCommand("GRANT USAGE ON SCHEMA marb_core TO "+quoted+
+                "; GRANT SELECT ON marb_core.server_identity,marb_core.assets,marb_core.jobs TO "+quoted,c))
+                await cmd.ExecuteNonQueryAsync(ct);
+        }
+        await Fails(409,()=>SecurityDatabasePrivileges.GrantAsync(migrationSource,Guid.NewGuid(),name,ct));
+        await SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
+        await SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
+        var cfg=new NpgsqlConnectionStringBuilder(connection){Username=name,Password=secret,Pooling=false};
+        await using var runtime=NpgsqlDataSource.Create(cfg.ConnectionString);
+        await using(var c=await runtime.OpenConnectionAsync(ct))
+        {
+            await using(var cmd=new NpgsqlCommand("SELECT current_user",c))
+                Assert.Equal(name,(string)(await cmd.ExecuteScalarAsync(ct))!);
+            foreach(var forbidden in new[]{"CREATE TABLE marb_identity.forbidden_fixture(id int)",
+                "DELETE FROM marb_identity.audit WHERE false","UPDATE marb_identity.audit SET action='forbidden' WHERE false"})
+            {
+                await using var cmd=new NpgsqlCommand(forbidden,c);
+                var fault=await Assert.ThrowsAsync<PostgresException>(()=>cmd.ExecuteNonQueryAsync(ct));
+                Assert.Equal("42501",fault.SqlState);
+            }
+        }
+        // Authenticate and mutate session/audit tables through the actual restricted role.
+        var identity=new IdentityService(new IdentityDb(runtime),clock);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var token=await identity.LoginAsync("owner",Password,"restricted runtime fixture",Ip,ct);
+        var p=await Require(identity,token,ct);
+        Assert.Contains(await identity.ReadAuditAsync(p,0,100,ct),a=>a.Action=="session.login");
+        await identity.LogoutAsync(p,ct);
+        Assert.Null(await identity.AuthenticateAsync(token.AccessToken,ct));
     }
     private static async Task<Principal> Require(IdentityService identity,SessionTokens tokens,CancellationToken ct)
     {
