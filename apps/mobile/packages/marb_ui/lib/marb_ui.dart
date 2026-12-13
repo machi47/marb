@@ -1,5 +1,7 @@
 import 'dart:ui' show FontVariation;
 import 'package:flutter/material.dart';
+export 'src/motion.dart';
+export 'src/range_selection.dart';
 
 /// Paper-white and OLED-black surfaces. The original cat mark
 /// retains its own colors; it is not the palette for every screen.
