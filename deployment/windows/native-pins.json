@@ -58,7 +58,7 @@
       "sha256": null,
       "size": null,
       "requiredExecutables": [],
-      "verification": "require separately authenticated published digest and exact trusted Authenticode signer certificate SHA-256; no unattended MSI execution"
+      "verification": "require independently authenticated package digest and exact trusted Authenticode signer certificate SHA-256; explicit installer activation available; physical runtime unqualified"
     }
   ]
 }

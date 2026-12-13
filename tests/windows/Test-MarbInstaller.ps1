@@ -92,6 +92,14 @@ try {
     if (-not (Test-MarbWslStopAck @{nonce=$nonce} @{nonce=$nonce;stopped=$true}) -or
         (Test-MarbWslStopAck @{nonce=$nonce} @{nonce=('a'*32);stopped=$true}) -or
         (Test-MarbWslStopAck @{nonce=$nonce} @{nonce=$nonce;stopped='true'})) { throw 'Invalid stop acknowledgement semantics.' }
+    $msi=[pscustomobject]@{ProductName='Tailscale';ProductVersion='1.106.4';ProductCode='{00000000-0000-0000-0000-000000000001}';Manufacturer='Tailscale fixture'}
+    if ((Assert-MarbTailscaleMsiIdentity $msi '1.106.4') -ne $msi.ProductCode) { throw 'MSI identity normalization failed.' }
+    foreach ($badVersion in @('1.106.40','1.106.3')) {
+        $msi.ProductVersion=$badVersion
+        $rejected=$false
+        try { [void](Assert-MarbTailscaleMsiIdentity $msi '1.106.4') } catch { $rejected=$true }
+        if (-not $rejected) { throw 'Wrong native MSI version accepted.' }
+    }
     Write-Output 'PowerShell syntax and isolated manifest/copy/ZIP fixtures passed.'
 } finally {
     # Only the freshly generated test fixture, not an installation or user data.

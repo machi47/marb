@@ -95,4 +95,67 @@ function Assert-MarbAuthenticode([string]$Path,[string]$SignerCertificateSha256)
     finally { $sha.Dispose() }
     if ($digest -ne $SignerCertificateSha256) { throw 'Unexpected Authenticode signer certificate.' }
 }
-Export-ModuleMember -Function Assert-MarbArchivePath,Get-MarbArchivePlan,Expand-MarbCheckedArchive,Assert-MarbAuthenticode
+# This consumes only a protected, previously staged exact archive. It does
+# not discover or execute arbitrary packages from PATH/Downloads.
+function Get-MarbStagedPackage([string]$SlotName,[string]$Id,[string]$Version,[string]$Format) {
+    if ($SlotName -notmatch ('^'+[Regex]::Escape($Id)+'-'+[Regex]::Escape($Version)+'-[a-f0-9]{32}$')) {
+        throw 'Invalid native artifact slot.'
+    }
+    $paths=Get-MarbPaths
+    Assert-MarbPrivateDirectory $paths.Program
+    $root=Join-Path $paths.Program 'native'
+    Assert-MarbPrivateDirectory $root
+    $slot=Join-Path $root $SlotName
+    Assert-MarbPrivateDirectory $slot
+    $receipt=Read-MarbJson (Join-Path $slot 'receipt.json') 8388608
+    if ($receipt.schemaVersion -ne 1 -or $receipt.id -ne $Id -or $receipt.version -ne $Version -or
+        $receipt.format -ne $Format -or $receipt.state -ne 'verified-bytes-not-activated') {
+        throw 'Unexpected artifact receipt.'
+    }
+    Assert-MarbHash $receipt.packageSha256
+    $archive=Join-Path $slot ('artifact.'+$Format)
+    Assert-MarbNoReparse $archive
+    if ((Get-Item -LiteralPath $archive).Length -ne $receipt.packageLength -or
+        (Get-MarbSha $archive) -ne $receipt.packageSha256) { throw 'Staged package changed.' }
+    if ($Format -eq 'msi') { Assert-MarbAuthenticode $archive $receipt.signerCertificateSha256 }
+    [pscustomobject]@{path=$archive;slot=$slot;receipt=$receipt}
+}
+function Get-MarbMsiIdentity([string]$Path) {
+    # Read-only MSI database. Do not use Win32_Product (which can initiate repairs).
+    $installer=New-Object -ComObject WindowsInstaller.Installer
+    $database=$null
+    $properties=[ordered]@{}
+    try {
+        $database=$installer.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$installer,@($Path,0))
+        $tick=[char]96
+        foreach ($property in @('ProductName','ProductVersion','ProductCode','Manufacturer')) {
+            $query="SELECT $tick"+"Value$tick FROM $tick"+"Property$tick WHERE $tick"+"Property$tick='$property'"
+            $view=$null; $record=$null
+            try {
+                $view=$database.GetType().InvokeMember('OpenView','InvokeMethod',$null,$database,@($query))
+                [void]$view.GetType().InvokeMember('Execute','InvokeMethod',$null,$view,$null)
+                $record=$view.GetType().InvokeMember('Fetch','InvokeMethod',$null,$view,$null)
+                if ($null -eq $record) { throw "MSI property missing: $property" }
+                $properties[$property]=[string]$record.GetType().InvokeMember('StringData','GetProperty',$null,$record,@(1))
+            } finally {
+                if ($null -ne $record) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($record) }
+                if ($null -ne $view) {
+                    [void]$view.GetType().InvokeMember('Close','InvokeMethod',$null,$view,$null)
+                    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($view)
+                }
+            }
+        }
+        [pscustomobject]$properties
+    } finally {
+        if ($null -ne $database) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($database) }
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
+    }
+}
+function Assert-MarbTailscaleMsiIdentity($Identity,[string]$Version) {
+    $product=[Guid]::Empty
+    if ($Identity.ProductName -ne 'Tailscale' -or $Identity.ProductVersion -ne $Version -or
+        -not [Guid]::TryParseExact([string]$Identity.ProductCode,'B',[ref]$product) -or $product -eq [Guid]::Empty -or
+        [string]::IsNullOrWhiteSpace($Identity.Manufacturer)) { throw 'Unexpected Tailscale MSI product identity.' }
+    $product.ToString('B').ToUpperInvariant()
+}
+Export-ModuleMember -Function Assert-MarbArchivePath,Get-MarbArchivePlan,Expand-MarbCheckedArchive,Assert-MarbAuthenticode,Get-MarbStagedPackage,Get-MarbMsiIdentity,Assert-MarbTailscaleMsiIdentity
