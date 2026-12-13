@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, cpSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
@@ -14,7 +14,9 @@ const peer={
   files:'features/files/client.ts',
   management:'features/files/management.ts',
   media:'features/media/media.ts',
-  networking:'features/connection/connection.ts'
+  networking:'features/connection/connection.ts',
+  photos:'features/photos/photo-actions.mjs',
+  photoClient:'features/photos/photo-client.mjs'
 };
 const present=Object.fromEntries(Object.entries(peer).map(([k,p])=>[k,existsSync(join(source,p))]));
 test('required integrated web peer source is present',()=>{
@@ -23,7 +25,7 @@ test('required integrated web peer source is present',()=>{
 const temp=mkdtempSync(join(tmpdir(),'marb-peer-contracts-')),out=join(temp,'compiled');
 after(()=>rmSync(temp,{recursive:true,force:true}));
 const files=['api/types.ts','api/transport.ts','api/file-operations.ts','api/feature-transport.ts','shell/pairing-flow.ts',
-  ...Object.entries(peer).filter(([k])=>present[k]).map(([,p])=>p)].map(p=>join(source,p));
+  ...Object.entries(peer).filter(([k,p])=>present[k]&&p.endsWith('.ts')).map(([,p])=>p)].map(p=>join(source,p));
 const config=join(temp,'tsconfig.json');
 writeFileSync(config,JSON.stringify({compilerOptions:{strict:true,target:'ES2022',module:'CommonJS',lib:['ES2022','DOM'],
   baseUrl:source,paths:{'$lib/*':['*']},rootDir:source,outDir:out},files}));
@@ -35,7 +37,7 @@ mkdirSync(alias,{recursive:true});cpSync(join(out,'api'),join(alias,'api'),{recu
 const require=createRequire(import.meta.url);
 const {GatewayClient}=require(join(out,'api/transport.js'));
 const {filesActions}=require(join(out,'api/file-operations.js'));
-const {mediaActions,pairingWriter}=require(join(out,'api/feature-transport.js'));
+const {mediaActions,pairingWriter,photoThumbnail}=require(join(out,'api/feature-transport.js'));
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const session=()=>new AbortController();
 const synthetic=(handler)=>new GatewayClient(async(path,init)=>{
@@ -102,5 +104,29 @@ test('lane09 actual PairingAdmin and network inspection use the verified session
     const admin=new PairingAdmin(pairingWriter(api,s.signal),server);
     const offer=await admin.create(id(3),s.signal);assert.equal(offer.pairingId,pairing);
     const connection=await inspectConnection(api,server,s.signal);assert.equal(connection.state,'online');assert.equal(connection.path.path,'derp_relay');
+  }finally{s.abort();api.close();}
+});
+
+test('lane04 actual photo verification consumes shell ETag-bound original and thumbnail transports',{skip:!(present.photos&&present.photoClient)&&skipped},async()=>{
+  const {verifiedOriginal,setFavorite}=await import(pathToFileURL(join(source,peer.photos)).href);
+  const {loadThumbnail}=await import(pathToFileURL(join(source,peer.photoClient)).href);
+  const s=session(),payload=new Uint8Array([1,2,3,4]);
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',payload)),n=>n.toString(16).padStart(2,'0')).join('');
+  const asset={id:id(6),name:'synthetic.jpg',mimeType:'image/jpeg',size:payload.length,sha256:hash,
+    favorite:false,capturedAt:'2026-12-13T12:00:00Z',motionVideoAssetId:null};
+  const base='/api/v1/photos/assets/'+asset.id,tag='"sha256-'+hash+'"';
+  let changed=false;
+  const api=synthetic((path,init)=>{
+    if(init.method==='PUT'){assert.equal(path,base+'/favorite');assert.deepEqual(JSON.parse(init.body),{favorite:true});return Response.json({...asset,favorite:true});}
+    if(path===base+'/thumbnail')return new Response(payload,{headers:{'Content-Type':'image/jpeg','Content-Length':'4'}});
+    assert.equal(path,base+'/original');assert.equal(init.headers['If-Match'],tag);
+    return new Response(changed?new Uint8Array([4,3,2,1]):payload,{headers:{'Content-Type':'image/jpeg','Content-Length':'4',etag:tag}});
+  });
+  try{
+    const original=await verifiedOriginal(api,asset,s.signal);
+    assert.deepEqual(new Uint8Array(await original.arrayBuffer()),payload);
+    const thumb=await loadThumbnail(photoThumbnail(api,s.signal),asset.id,s.signal);assert.equal(thumb.size,4);
+    assert.equal((await setFavorite(api,asset,true,s.signal)).favorite,true);
+    changed=true;await assert.rejects(verifiedOriginal(api,asset,s.signal),/checksum/i);
   }finally{s.abort();api.close();}
 });
