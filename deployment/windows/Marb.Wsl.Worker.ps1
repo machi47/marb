@@ -100,6 +100,10 @@ foreach ($path in @($config.installPath,$config.rootfsPath,$config.statusPath)) 
 }
 $prefix = '--distribution MarbRuntime --user root --exec '
 $delay=5
+# A task re-registration, retry or manual invocation must never run two
+# reconcilers for the same distribution. This is a non-admin account lock.
+$lockPath=Join-Path $config.statusPath 'worker.lock'
+$workerLock=[IO.FileStream]::new($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try {
     while ($true) {
         try {
@@ -150,4 +154,5 @@ try {
 } finally {
     Stop-Keepalive
     try { Set-Heartbeat $false } catch {}
+    $workerLock.Dispose()
 }

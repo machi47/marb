@@ -56,6 +56,42 @@ try {
     $rejected=$false
     try { [void](Expand-MarbCheckedArchive $badZip $dest @('escaped.exe')) } catch { $rejected=$true }
     if (-not $rejected -or (Test-Path -LiteralPath (Join-Path $fixture 'escaped.exe'))) { throw 'Unsafe ZIP accepted.' }
+    # Crash-window fixtures: journal survives prior config, prepared candidate,
+    # and replacement task registration before the final journal commit.
+    $control=Join-Path $fixture 'control'
+    [void][IO.Directory]::CreateDirectory($control)
+    $bindingPaths=[pscustomobject]@{WslBinding=(Join-Path $fixture 'binding.json');WslControl=$control}
+    $old=[pscustomobject]@{schemaVersion=1;accountSid='S-1-5-21-1-2-3-1001';accountName='TEST\marb'
+        rootfsSha256=$zero;rootfsPath='D:\MarbData\seed.tar';installPath='D:\MarbData\distribution';statusPath='C:\TestStatus'
+        taskExecutable='C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe';taskArguments='old arguments'}
+    $next=($old | ConvertTo-Json -Compress | ConvertFrom-Json)
+    $next.taskArguments='new arguments'
+    $next | Add-Member -NotePropertyName bindingId -NotePropertyValue ('a'*32)
+    $next | Add-Member -NotePropertyName slot -NotePropertyValue ([pscustomobject]@{slot='fixture';manifestSha256=$zero})
+    Write-MarbJson (Join-Path $control 'worker.json') $old
+    $journal=Read-MarbWslBinding $bindingPaths
+    if ($journal.active.taskArguments -ne 'old arguments' -or $null -ne $journal.pending) { throw 'Legacy WSL binding migration failed.' }
+    $journal.pending=$next
+    Write-MarbJson $bindingPaths.WslBinding $journal
+    $reloaded=Read-MarbWslBinding $bindingPaths
+    $task=[pscustomobject]@{Actions=@([pscustomobject]@{Execute=$old.taskExecutable;Arguments=$old.taskArguments})
+        Principal=[pscustomobject]@{UserId=$old.accountSid;LogonType='Password';RunLevel='Limited'}}
+    if ((Resolve-MarbWslTaskBinding $task $reloaded).taskArguments -ne $old.taskArguments) { throw 'Old task not recoverable.' }
+    $task.Actions[0].Arguments=$next.taskArguments
+    if ((Resolve-MarbWslTaskBinding $task $reloaded).bindingId -ne $next.bindingId) { throw 'Replacement task not recoverable.' }
+    $task.Actions[0].Arguments='foreign arguments'
+    $rejected=$false
+    try { [void](Resolve-MarbWslTaskBinding $task $reloaded) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Foreign task accepted.' }
+    $next.installPath='D:\different'
+    Write-MarbJson $bindingPaths.WslBinding ([pscustomobject]@{schemaVersion=1;active=$old;pending=$next})
+    $rejected=$false
+    try { [void](Read-MarbWslBinding $bindingPaths) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Changed runtime path accepted.' }
+    $nonce='b'*32
+    if (-not (Test-MarbWslStopAck @{nonce=$nonce} @{nonce=$nonce;stopped=$true}) -or
+        (Test-MarbWslStopAck @{nonce=$nonce} @{nonce=('a'*32);stopped=$true}) -or
+        (Test-MarbWslStopAck @{nonce=$nonce} @{nonce=$nonce;stopped='true'})) { throw 'Invalid stop acknowledgement semantics.' }
     Write-Output 'PowerShell syntax and isolated manifest/copy/ZIP fixtures passed.'
 } finally {
     # Only the freshly generated test fixture, not an installation or user data.

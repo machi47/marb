@@ -65,6 +65,10 @@ try {
             balancedConcurrency=2; nativeServices=@(); healthProbes=@(); wslEnabled=$false; gatewaySid=$null
         }
     }
+    $binding=Read-MarbWslBinding $paths
+    if ($null -ne $binding.pending) {
+        throw 'Interrupted WSL binding. Re-run Register-MarbWsl.ps1 with the same account before changing host slots or uninstalling. Stop-MarbWsl remains available.'
+    }
     if ($null -ne $state.pending) {
         if ($Action -notin @('Repair','Rollback')) { throw 'Interrupted activation. Run Repair to restore the prior known slot first.' }
         Restore-MarbPending $state

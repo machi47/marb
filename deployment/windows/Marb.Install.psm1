@@ -18,7 +18,8 @@ function Get-MarbPaths {
     $program = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Marb'
     [pscustomobject]@{ State=$state; Program=$program; Slots=(Join-Path $program 'slots')
         Journal=(Join-Path $state 'install.json'); Config=(Join-Path $state 'host.json')
-        WslControl=(Join-Path $state 'wsl-control'); WslStatus=(Join-Path $state 'wsl-status') }
+        WslControl=(Join-Path $state 'wsl-control'); WslStatus=(Join-Path $state 'wsl-status')
+        WslBinding=(Join-Path $state 'wsl-binding.json') }
 }
 function Assert-MarbNoReparse([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
@@ -318,31 +319,133 @@ function Restore-MarbPending($State) {
     $State.pending=$null
     Write-MarbJson $paths.Journal $State
 }
-function Request-MarbWslStop {
-    $task = Get-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\' -ErrorAction SilentlyContinue
-    if ($null -eq $task) { return }
-    $paths = Get-MarbPaths
-    $config = Read-MarbJson (Join-Path $paths.WslControl 'worker.json')
-    # Task identity/action must still match the journal created by registration.
-    if (@($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ne $config.taskExecutable -or
-        $task.Actions[0].Arguments -ne $config.taskArguments -or $task.Principal.UserId -notin @($config.accountName,$config.accountSid)) {
-        throw 'Unexpected WSL task; refusing to control it.'
+# The admin-only journal is authoritative. Never rewrite the config used by a
+# registered task. Legacy worker.json is preserved for the old task until it is stopped.
+function Assert-MarbWslIdentity($Binding) {
+    if ($null -eq $Binding) { throw 'Missing WSL binding.' }
+    if ($Binding.schemaVersion -ne 1 -or $Binding.accountSid -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$' -or
+        -not $Binding.accountName -or $Binding.rootfsSha256 -notmatch '^[a-fA-F0-9]{64}$' -or
+        -not $Binding.taskExecutable -or -not $Binding.taskArguments) {
+        throw 'Invalid WSL binding.'
     }
-    $nonce = [Guid]::NewGuid().ToString('N')
-    Write-MarbJson (Join-Path $paths.WslControl 'stop.json') @{ nonce=$nonce }
-    Enable-ScheduledTask -InputObject $task | Out-Null
-    Start-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\'
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        try {
-            $ack = Read-MarbJson (Join-Path $paths.WslStatus 'stopped.json') 4096
-            if ($ack.nonce -eq $nonce -and $ack.stopped) {
-                Disable-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\' | Out-Null
-                return
+}
+function Assert-MarbWslSameRuntime($Old,$New) {
+    foreach ($key in @('accountSid','installPath','rootfsPath','rootfsSha256','statusPath')) {
+        if ([string]$Old.$key -ne [string]$New.$key) { throw 'WSL binding changes runtime ownership or immutable seed.' }
+    }
+}
+function Read-MarbWslBinding($Paths = (Get-MarbPaths)) {
+    if (Test-Path -LiteralPath $Paths.WslBinding -PathType Leaf) {
+        $journal=Read-MarbJson $Paths.WslBinding 262144
+        if ($journal.schemaVersion -ne 1 -or ($null -eq $journal.active -and $null -eq $journal.pending)) {
+            throw 'Invalid WSL binding journal.'
+        }
+        if ($null -ne $journal.active) { Assert-MarbWslIdentity $journal.active }
+        if ($null -ne $journal.pending) {
+            Assert-MarbWslIdentity $journal.pending
+            if ($journal.pending.bindingId -notmatch '^[a-f0-9]{32}$' -or $null -eq $journal.pending.slot) {
+                throw 'Invalid pending WSL binding.'
             }
-        } catch { Write-Verbose 'Waiting for WSL stop acknowledgement.' }
+            if ($null -ne $journal.active) {
+                Assert-MarbWslSameRuntime $journal.active $journal.pending
+                if ($journal.active.taskArguments -eq $journal.pending.taskArguments) { throw 'Duplicate WSL task binding.' }
+            }
+        }
+        return $journal
+    }
+    $legacy=Join-Path $Paths.WslControl 'worker.json'
+    if (Test-Path -LiteralPath $legacy -PathType Leaf) {
+        $config=Read-MarbJson $legacy 65536
+        Assert-MarbWslIdentity $config
+        return [pscustomobject]@{ schemaVersion=1;active=$config;pending=$null }
+    }
+    [pscustomobject]@{ schemaVersion=1;active=$null;pending=$null }
+}
+function Get-MarbWslTask {
+    # Enumerate the root so access/provider errors are not conflated with a missing task.
+    $tasks=@(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq 'MarbWslRuntime')
+    if ($tasks.Count -gt 1) { throw 'Ambiguous Marb WSL task.' }
+    if ($tasks.Count -eq 1) { $tasks[0] }
+}
+function Resolve-MarbWslTaskBinding($Task,$Journal) {
+    if ($null -eq $Task) { return $null }
+    if (@($Task.Actions).Count -ne 1 -or [string]$Task.Principal.LogonType -ne 'Password' -or
+        [string]$Task.Principal.RunLevel -ne 'Limited') { throw 'Unexpected WSL task identity or action count.' }
+    $matched=@(@($Journal.active,$Journal.pending) | Where-Object {
+        $null -ne $_ -and $Task.Actions[0].Execute -eq $_.taskExecutable -and
+        $Task.Actions[0].Arguments -ceq $_.taskArguments -and
+        $Task.Principal.UserId -in @($_.accountName,$_.accountSid)
+    })
+    if ($matched.Count -ne 1) { throw 'WSL task does not match either journaled binding. Refusing to control it.' }
+    $matched[0]
+}
+function Get-MarbWslInstanceCount {
+    $scheduler=New-Object -ComObject 'Schedule.Service'
+    $folder=$null; $registered=$null; $instances=$null
+    try {
+        $scheduler.Connect()
+        $folder=$scheduler.GetFolder('\')
+        $registered=$folder.GetTask('MarbWslRuntime')
+        $instances=$registered.GetInstances(0)
+        [int]$instances.Count
+    } finally {
+        foreach ($item in @($instances,$registered,$folder,$scheduler)) {
+            if ($null -ne $item -and [Runtime.InteropServices.Marshal]::IsComObject($item)) {
+                [void][Runtime.InteropServices.Marshal]::ReleaseComObject($item)
+            }
+        }
+    }
+}
+function Test-MarbWslStopAck($Request,$Ack) {
+    return ($null -ne $Request -and $null -ne $Ack -and $Request.nonce -match '^[a-f0-9]{32}$' -and
+        $Ack.nonce -ceq $Request.nonce -and $Ack.stopped -is [bool] -and $Ack.stopped)
+}
+function Request-MarbWslStop {
+    $paths=Get-MarbPaths
+    $journal=Read-MarbWslBinding $paths
+    $task=Get-MarbWslTask
+    if ($null -eq $task) {
+        if ($null -ne $journal.active -or $null -ne $journal.pending) {
+            throw 'Owned WSL binding exists but task is missing; runtime stop cannot be certified.'
+        }
+        return
+    }
+    [void](Resolve-MarbWslTaskBinding $task $journal)
+    $stopPath=Join-Path $paths.WslControl 'stop.json'
+    $ackPath=Join-Path $paths.WslStatus 'stopped.json'
+    # An already disabled, quiesced task need not be restarted just to repeat an uninstall.
+    if ([string]$task.State -eq 'Disabled' -and (Get-MarbWslInstanceCount) -eq 0) {
+        try {
+            if (Test-MarbWslStopAck (Read-MarbJson $stopPath 4096) (Read-MarbJson $ackPath 4096)) { return }
+        } catch { Write-Verbose 'No valid prior stop acknowledgement.' }
+    }
+    $request=@{nonce=[Guid]::NewGuid().ToString('N')}
+    Write-MarbJson $stopPath $request
+    Enable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
+    Start-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\' -ErrorAction Stop
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        $acked=$false
+        try { $acked=Test-MarbWslStopAck $request (Read-MarbJson $ackPath 4096) }
+        catch { Write-Verbose 'Waiting for WSL stop acknowledgement.' }
+        if ($acked) {
+            # Keep the stop sentinel present even if a periodic trigger raced this check.
+            # Disable scheduling, then independently wait for *all* registered instances.
+            $current=Get-MarbWslTask
+            if ($null -eq $current) { throw 'WSL task disappeared during stop.' }
+            [void](Resolve-MarbWslTaskBinding $current $journal)
+            Disable-ScheduledTask -InputObject $current -ErrorAction Stop | Out-Null
+            while ($timer.Elapsed.TotalSeconds -lt 1450) {
+                $current=Get-MarbWslTask
+                if ($null -eq $current) { throw 'WSL task disappeared during stop.' }
+                [void](Resolve-MarbWslTaskBinding $current $journal)
+                if ([string]$current.State -eq 'Disabled' -and (Get-MarbWslInstanceCount) -eq 0) { return }
+                Start-Sleep -Seconds 2
+            }
+            break
+        }
         Start-Sleep -Seconds 2
     } while ($timer.Elapsed.TotalSeconds -lt 1450)
-    throw 'WSL stop not confirmed. Data and registration retained; inspect worker before retrying.'
+    throw 'WSL stop not confirmed. Data, stop sentinel and bindings retained; retry or inspect locally.'
 }
 Export-ModuleMember -Function *-Marb*
