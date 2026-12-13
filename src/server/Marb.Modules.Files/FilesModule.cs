@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -24,8 +25,10 @@ public sealed class FilesModule : IMarbModule
     public void RegisterServices(IServiceCollection services,IConfiguration configuration)
     {
         services.AddSingleton(new FilesConfiguration(configuration));
-        // Core/host must persist and protect this shared key ring; no separate auth system.
-        services.AddDataProtection();
+        // The accepted canonical host provisions the separate protected locator
+        // ring. Do not create a default, ephemeral or unwrapped replacement here.
+        if(!services.Any(d=>d.ServiceType==typeof(IDataProtectionProvider)))
+            throw new InvalidOperationException("Files requires the host-protected locator key ring.");
         services.AddSingleton<FileJournal>();
         services.AddHttpClient<NextcloudDav>(client=>client.Timeout=TimeSpan.FromMinutes(10))
             .RemoveAllLoggers() // Provider URLs contain private file names.
@@ -81,11 +84,12 @@ public sealed class FilesModule : IMarbModule
         group.MapGet("/uploads/{id:guid}",async (Guid id,UploadService service,CancellationToken ct)=>await service.GetAsync(id,ct));
         group.MapPut("/uploads/{id:guid}",async (Guid id,HttpContext http,UploadService service,CancellationToken ct)=>
         {
+            var offsetHeader=http.Request.Headers["Upload-Offset"];
             if(http.Request.ContentType!="application/octet-stream"||http.Request.ContentLength is not long length||
-                !long.TryParse(http.Request.Headers["Upload-Offset"],out var offset))
+                offsetHeader.Count!=1||!long.TryParse(offsetHeader[0],NumberStyles.None,CultureInfo.InvariantCulture,out var offset))
                 throw new MarbException(400,"files_chunk_headers","Content-Length, binary content type and Upload-Offset are required.");
             return await service.AppendAsync(id,offset,length,http.Request.Body,ct);
-        });
+        }).WithMetadata(new MarbRequestBodyLimit(FilesConfiguration.ChunkBytes));
         group.MapPost("/uploads/{id:guid}/complete",async (Guid id,UploadService service,CancellationToken ct)=>await service.FinishAsync(id,ct));
         group.MapDelete("/uploads/{id:guid}",async (Guid id,UploadService service,CancellationToken ct)=>await service.CancelAsync(id,ct));
     }
