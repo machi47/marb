@@ -35,6 +35,14 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
             new[]{new DatabaseMigration("fixture.invalid","SELECT 1",["missing.001"])},ct));
     }
 
+#if MARB_TEST_HOST
+    [Fact]
+    public async Task Host_admin_scope_and_atomic_replay_boundary()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await HostGatewayTests.RunAsync(fixture,timeout.Token);
+    }
+#endif
     [Fact]
     public async Task Gateway_startup_routing_and_contract()
     {

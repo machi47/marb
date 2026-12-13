@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -52,9 +53,19 @@ internal sealed class HostBindings : IDisposable
         var provider=ProtectedPath(section["ProviderKeyRingPath"],directory:true);
         var locator=ProtectedPath(section["LocatorKeyRingPath"],directory:true);
         var comparer=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
-        if(string.Equals(Path.TrimEndingDirectorySeparator(provider),Path.TrimEndingDirectorySeparator(locator),comparer))
+        static bool ContainsDirectory(string parent,string child,StringComparison cmp)
+        {
+            var relative=Path.GetRelativePath(parent,child);
+            return !Path.IsPathRooted(relative) && relative!=".." &&
+                !relative.StartsWith(".."+Path.DirectorySeparatorChar,cmp);
+        }
+        if(ContainsDirectory(provider,locator,comparer) || ContainsDirectory(locator,provider,comparer))
             throw new InvalidOperationException("Provider and locator key rings must be separate.");
         var cert=LoadCertificate(section["KeyEncryptionCertificatePath"],section["KeyEncryptionPasswordFile"]);
+        var now=DateTime.UtcNow;
+        if(cert.NotBefore.ToUniversalTime()>now || cert.NotAfter.ToUniversalTime()<=now || cert.GetRSAPrivateKey() is not { } key)
+            throw new InvalidOperationException("A current RSA key-encryption certificate is required.");
+        key.Dispose();
         builder.Services.AddDataProtection().SetApplicationName("Marb.Gateway.Locators.v1")
             .PersistKeysToFileSystem(new DirectoryInfo(locator)).ProtectKeysWithCertificate(cert);
         builder.Services.TryAddSingleton<Marb.Modules.Authorization.IProviderCredentialCipher>(_=>
@@ -111,7 +122,8 @@ internal sealed class HostBindings : IDisposable
             }));
         builder.Services.TryAddSingleton<IWorkloadPolicy>(sp=>sp.GetRequiredService<CoreWorkloadPolicy>());
 #if MARB_COMPRESSION_MODULE
-        builder.Services.TryAddSingleton<Marb.Modules.Compression.ICompressionWorkloadSignal,CompressionSignal>();
+        builder.Services.TryAddSingleton<Marb.Modules.Compression.ICompressionWorkloadSignal>(sp=>
+            new CompressionSignal(sp.GetRequiredService<CoreWorkloadPolicy>()));
 #endif
 #else
         throw new InvalidOperationException("Host adapter is not compiled.");
@@ -145,10 +157,22 @@ internal sealed class HostBindings : IDisposable
     {
         using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
         if(stream.Length is <1 or >4096) throw new InvalidOperationException("Invalid host password file.");
-        using var reader=new StreamReader(stream,System.Text.Encoding.UTF8,detectEncodingFromByteOrderMarks:false);
-        var value=reader.ReadToEnd().TrimEnd('\r','\n');
-        if(value.Length==0 || value.Contains('\0')) throw new InvalidOperationException("Invalid host password file.");
-        return value;
+        var buffer=new byte[4097];
+        var count=0;
+        try
+        {
+            while(count<buffer.Length)
+            {
+                var read=stream.Read(buffer,count,buffer.Length-count);
+                if(read==0) break;
+                count+=read;
+            }
+            if(count>4096) throw new InvalidOperationException("Invalid host password file.");
+            var value=new System.Text.UTF8Encoding(false,true).GetString(buffer,0,count).TrimEnd('\r','\n');
+            if(value.Length==0 || value.Contains('\0')) throw new InvalidOperationException("Invalid host password file.");
+            return value;
+        }
+        finally { CryptographicOperations.ZeroMemory(buffer); }
     }
     private static string ProtectedPath(string? value,bool directory)
     {

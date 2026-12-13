@@ -19,12 +19,17 @@ public sealed class HostGatewayModule:IMarbModule
     public string Id=>"host";
     public void RegisterServices(IServiceCollection services,IConfiguration configuration)
     {
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IProviderHealth,HostHealth>());
+        services.AddScoped<IProviderHealth>(sp=>new HostHealth(sp));
     }
     public void MapEndpoints(RouteGroupBuilder routes)
     {
-        routes.MapGet("/host/status",GetAsync).WithName("GetHostStatus");
+        routes.MapGet("/host/status",GetAsync).WithName("GetHostStatus")
+            .Produces<HostPublicStatus>(200).Produces<Problem>(401,"application/problem+json")
+            .Produces<Problem>(403,"application/problem+json").Produces<Problem>(503,"application/problem+json");
         routes.MapPut("/host/profile",SetAsync).WithName("SetHostProfile")
+            .Produces<HostPublicStatus>(200).Produces<Problem>(400,"application/problem+json")
+            .Produces<Problem>(401,"application/problem+json").Produces<Problem>(403,"application/problem+json")
+            .Produces<Problem>(409,"application/problem+json").Produces<Problem>(503,"application/problem+json")
             .WithMetadata(new MarbRequestBodyLimit(4096));
     }
     private static async Task<(Principal Principal,OwnerScope Scope)> AuthorizeAsync(HttpContext http,string operation)
@@ -68,18 +73,19 @@ public sealed class HostGatewayModule:IMarbModule
         await AuthorizeAsync(http,"host.read");
         return Project(await HostCallAsync(Platform(http).GetStatusAsync,http.RequestAborted));
     }
-    private static async Task<IResult> SetAsync(HttpContext http,HostProfileRequest request,IIdempotencyStore replay)
+    private static async Task<IResult> SetAsync(HttpContext http,HostProfileRequest request,IIdempotencyStore replay,
+        [Microsoft.AspNetCore.Mvc.FromHeader(Name="Idempotency-Key")] string? idempotencyKey)
     {
         var (principal,scope)=await AuthorizeAsync(http,"host.manage");
         if(!Enum.TryParse<ProfileMode>(request.Profile,false,out var profile) ||
             !Enum.IsDefined(profile)||profile.ToString()!=request.Profile)
             throw new MarbException(400,"invalid_profile","Invalid host profile.");
         var header=http.Request.Headers["Idempotency-Key"];
-        if(header.Count!=1 || string.IsNullOrWhiteSpace(header[0]))
+        if(header.Count!=1 || string.IsNullOrWhiteSpace(idempotencyKey))
             throw new MarbException(400,"idempotency_key_required","One Idempotency-Key is required.");
         var host=Platform(http); // no replay claim for an absent adapter
         var fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(profile.ToString())));
-        var key=new IdempotencyRequest(scope,principal.UserId,"host.manage.profile",header[0]!,fingerprint);
+        var key=new IdempotencyRequest(scope,principal.UserId,"host.manage.profile",idempotencyKey,fingerprint);
         var claim=await replay.BeginAsync(key,TimeSpan.FromMinutes(1),http.RequestAborted);
         if(claim.State==IdempotencyState.Replay && claim.Response is {StatusCode:200,JsonBody:not null} response)
             return Results.Text(response.JsonBody,"application/json",Encoding.UTF8,200);

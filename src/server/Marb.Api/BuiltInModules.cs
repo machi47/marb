@@ -8,6 +8,10 @@ public static class BuiltInModules
     {
         configuration ??= new ConfigurationBuilder().Build();
         var result=new List<IMarbModule>();
+        var configurable=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {"photos","files","media","imports","compression","networking","protection","host"};
+        if(configuration.GetSection("Marb:Modules").GetChildren().Any(c=>!configurable.Contains(c.Key)))
+            throw new InvalidOperationException("Unknown Marb module configuration.");
         var protectedKeys=HostBindings.HasKeyConfiguration(configuration);
         void Add(string id,Func<IMarbModule>? factory,bool defaultEnabled=true,bool needsKeys=false)
         {

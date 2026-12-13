@@ -98,6 +98,9 @@ public partial class Program
         app.Use(async (ctx, next) =>
         {
             var ip = ctx.Connection.RemoteIpAddress;
+            if (ctx.Request.Path.StartsWithSegments("/openapi") &&
+                (ip is null || !IPAddress.IsLoopback(ip)))
+                throw new MarbException(404,"not_found","Resource not found.");
             if (!ctx.Request.IsHttps && !(app.Environment.IsDevelopment() &&
                 ip is not null && IPAddress.IsLoopback(ip)))
                 throw new MarbException(400,"https_required","HTTPS is required.");
@@ -139,7 +142,7 @@ public partial class Program
                 : Results.Json(new HealthResponse("not_ready"),statusCode:503))
             .Produces<HealthResponse>(200).Produces<HealthResponse>(503);
         if (app.Environment.IsDevelopment())
-            app.MapOpenApi(); // development only, subject to HTTPS/loopback gate above
+            app.MapOpenApi(); // development only; additionally limited to loopback below
         var api = app.MapMarbApi();
         api.AddEndpointFilter(async (context,next) =>
         {
