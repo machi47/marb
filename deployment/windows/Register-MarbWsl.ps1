@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][PSCredential]$Credential,
-    [string]$RootfsTar,[string]$RootfsSha256,[string]$RootfsSource,[string]$RootfsVersion,[string]$RootfsLicense
+    [string]$RootfsTar,[string]$RootfsSha256,[string]$RootfsManifest,[string]$RootfsManifestSha256,
+    [string]$RootfsSource,[string]$RootfsVersion,[string]$RootfsLicense
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -49,6 +50,11 @@ try {
     if ($null -ne $existing) {
         if ($existing.accountSid -ne $user.SID.Value) { throw 'Changing WSL owner requires a separate verified migration.' }
         if ($RootfsSha256 -and $RootfsSha256 -ne $existing.rootfsSha256) { throw 'Existing distro seed is immutable; no implicit Linux upgrade.' }
+        if ($RootfsTar -or $RootfsManifest -or $RootfsManifestSha256) {
+            if (-not $existing.PSObject.Properties['seedManifestSha256'] -or -not $RootfsManifest -or
+                $RootfsManifestSha256 -ne $existing.seedManifestSha256) { throw 'Existing seed provenance is immutable; no implicit import or upgrade.' }
+            [void](Get-MarbWslSeedManifest $RootfsManifest $RootfsManifestSha256 $RootfsTar)
+        }
     }
     if ($null -ne $journal.pending) {
         # Resume the exact prepared binding, not a newly invented candidate. No password is journaled.
@@ -61,14 +67,15 @@ try {
             # Round-trip to a distinct object; never mutate the active binding in memory.
             $config=($existing | ConvertTo-Json -Depth 20 -Compress | ConvertFrom-Json)
         } else {
-            Assert-MarbHash $RootfsSha256
-            if (-not $RootfsTar -or -not $RootfsVersion -or -not $RootfsLicense -or $RootfsSource -notmatch '^https://[^ ]+$') {
-                throw 'A verified lane-03 rootfs tar, exact version, HTTPS provenance, license and trusted SHA-256 are required.'
+            if (-not $RootfsTar -or -not $RootfsManifest -or -not $RootfsManifestSha256 -or
+                -not $RootfsVersion -or -not $RootfsLicense -or $RootfsSource -notmatch '^https://[^ ]+$') {
+                throw 'New imports require lane-03 rootfs.tar, independently approved manifest.json digest, exact version, HTTPS provenance and license.'
             }
-            Assert-MarbNoReparse $RootfsTar
-            $file=Get-Item -LiteralPath $RootfsTar
-            if ($file.PSIsContainer -or $file.Length -le 0 -or $file.Length -gt 8GB) { throw 'Invalid rootfs artifact size.' }
-            if ((Get-MarbSha $RootfsTar) -ne $RootfsSha256) { throw 'Rootfs digest mismatch.' }
+            $approved=Get-MarbWslSeedManifest $RootfsManifest $RootfsManifestSha256 $RootfsTar
+            if ($RootfsSha256 -and $RootfsSha256 -ne $approved.manifest.rootfsSha256) {
+                throw 'Explicit rootfs digest differs from approved manifest.'
+            }
+            $RootfsSha256=[string]$approved.manifest.rootfsSha256
             $wslRoot=Join-Path $state.dataRoot 'wsl'
             Initialize-MarbDirectory $wslRoot
             $seed=Join-Path $wslRoot 'seed'
@@ -78,13 +85,15 @@ try {
             Initialize-MarbDirectory $paths.WslControl
             Initialize-MarbDirectory $paths.WslStatus
             $seedPath=Join-Path $seed 'rootfs.tar'
-            if (Test-Path -LiteralPath $seedPath) {
-                if ((Get-MarbSha $seedPath) -ne $RootfsSha256) { throw 'Existing seed differs; no overwrite.' }
-            } else { Copy-MarbCheckedFile $RootfsTar $seedPath $RootfsSha256 $file.Length }
+            $seedManifestPath=Join-Path $seed 'manifest.json'
+            Copy-MarbWslSeedFile $RootfsManifest $seedManifestPath $approved.manifestSha256 $approved.manifestBytes
+            Copy-MarbWslSeedFile $RootfsTar $seedPath $RootfsSha256 $approved.manifest.rootfsBytes
+            [void](Get-MarbWslSeedManifest $seedManifestPath $approved.manifestSha256)
             $config=[pscustomobject]@{
                 schemaVersion=1;accountSid=$user.SID.Value;accountName=$qualified
                 rootfsPath=$seedPath;rootfsSha256=$RootfsSha256.ToLowerInvariant();rootfsSource=$RootfsSource
                 rootfsVersion=$RootfsVersion;rootfsLicense=$RootfsLicense
+                seedManifestPath=$seedManifestPath;seedManifestSha256=$approved.manifestSha256;rootfsBytes=[long]$approved.manifest.rootfsBytes
                 installPath=(Join-Path $runtime 'distribution');statusPath=$paths.WslStatus
                 taskExecutable='';taskArguments=''
             }
@@ -112,6 +121,14 @@ try {
     $runtimeRoot = [IO.Path]::GetDirectoryName($config.installPath)
     $seedRoot = [IO.Path]::GetDirectoryName($config.rootfsPath)
     foreach ($dir in @($runtimeRoot,$seedRoot,$paths.WslControl,$paths.WslStatus)) { Assert-MarbNoReparse $dir }
+    if ($config.PSObject.Properties['seedManifestSha256']) {
+        $approved=Get-MarbWslSeedManifest $config.seedManifestPath $config.seedManifestSha256
+        if ($approved.manifest.rootfsSha256 -ne $config.rootfsSha256 -or $approved.manifest.rootfsBytes -ne $config.rootfsBytes) {
+            throw 'Stored seed manifest differs from the immutable WSL binding.'
+        }
+    } else {
+        Write-Warning 'Retaining existing legacy seed without a lane-03 manifest; no new manifestless imports or implicit migration.'
+    }
     Set-MarbDelegatedDirectory $seedRoot $user.SID 'ReadAndExecute'
     Set-MarbDelegatedDirectory $runtimeRoot $user.SID 'Modify'
     Set-MarbDelegatedDirectory $paths.WslControl $user.SID 'ReadAndExecute'

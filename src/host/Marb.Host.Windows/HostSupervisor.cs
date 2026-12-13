@@ -262,11 +262,39 @@ public sealed class HostSupervisor : BackgroundService, IHostPlatform
             if (beat is null || age < TimeSpan.FromSeconds(-5) || age > TimeSpan.FromSeconds(45))
                 return new("wsl", ComponentState.Unavailable, true, "wsl_heartbeat_stale");
             return beat.Healthy ? new("wsl", ComponentState.Healthy, true, null)
-                : new("wsl", ComponentState.Degraded, true, "wsl_stack_unhealthy");
+                : ReadWslPhase(Path.GetDirectoryName(path)!, beat.ObservedAt);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         { return new("wsl", ComponentState.Unavailable, true, "wsl_heartbeat_unreadable"); }
     }
+    private ComponentStatus ReadWslPhase(string directory, DateTimeOffset heartbeatAt)
+    {
+        // Only a phase recorded in the same heartbeat transaction is usable.
+        // Old retained workers have no phase file and degrade conservatively.
+        try
+        {
+            var path = Path.Combine(directory, "phase.json");
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length <= 4096 && !info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                var phase = JsonSerializer.Deserialize<WslPhase>(File.ReadAllBytes(path), HostWire.Json);
+                if (phase is not null && phase.ObservedAt == heartbeatAt)
+                    return ProjectWslPhase(phase.Phase);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+        return ProjectWslPhase(null);
+    }
+    public static ComponentStatus ProjectWslPhase(string? phase) => phase switch
+    {
+        "importing" => new("wsl", ComponentState.Starting, true, "wsl_importing"),
+        "preparing" => new("wsl", ComponentState.Starting, true, "wsl_seed_preparing"),
+        "starting" or "health-check" => new("wsl", ComponentState.Starting, true, "wsl_stack_starting"),
+        "stopping" => new("wsl", ComponentState.Degraded, true, "wsl_stopping"),
+        "stopped" => new("wsl", ComponentState.Unavailable, true, "wsl_stopped"),
+        _ => new("wsl", ComponentState.Degraded, true, "wsl_stack_unhealthy")
+    };
+    private sealed record WslPhase(DateTimeOffset ObservedAt, string Phase);
     private sealed record WslHeartbeat(DateTimeOffset ObservedAt, bool Healthy);
     public override void Dispose() { foreach (var client in pinnedProbes.Values) client.Dispose(); http.Dispose(); base.Dispose(); }
 }

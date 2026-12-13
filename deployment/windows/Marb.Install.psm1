@@ -450,6 +450,96 @@ function Invoke-MarbHostSlotActivation($State,$Candidate,
 
 # The admin-only journal is authoritative. Never rewrite the config used by a
 # registered task. Legacy worker.json is preserved for the old task until it is stopped.
+
+# Consume the exact lane-03 validate_seed.py format 1. A separately approved
+# manifest digest is the trust anchor; its self-reported archive hash alone
+# cannot authorize a new import. This is not a signature or boot attestation.
+function Get-MarbWslSeedManifest([string]$ManifestPath,[string]$ExpectedSha256,[string]$RootfsTar) {
+    Assert-MarbHash $ExpectedSha256
+    Assert-MarbNoReparse $ManifestPath
+    $item=Get-Item -LiteralPath $ManifestPath -Force
+    if ($item.PSIsContainer -or $item.Length -le 0 -or $item.Length -gt 262144) { throw 'Invalid WSL seed manifest size.' }
+    $stream=[IO.FileStream]::new($item.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        if ($stream.Length -ne $item.Length) { throw 'WSL seed manifest changed.' }
+        $bytes=New-Object byte[] ([int]$stream.Length)
+        $offset=0
+        while ($offset -lt $bytes.Length) {
+            $count=$stream.Read($bytes,$offset,$bytes.Length-$offset)
+            if ($count -le 0) { throw 'Truncated WSL seed manifest.' }
+            $offset+=$count
+        }
+        if ($stream.ReadByte() -ne -1) { throw 'WSL seed manifest changed.' }
+    } finally { $stream.Dispose() }
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { $digest=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    if ($digest -ne $ExpectedSha256) { throw 'WSL seed manifest digest mismatch.' }
+    $m=[Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json
+    $keys=@('format','platform','baseImage','buildImageId','rootfsSha256','rootfsBytes','packagePins','packageInventorySha256','packageCount','seedSourceSha256','qualification')
+    if ($null -eq $m -or @($m.PSObject.Properties).Count -ne $keys.Count -or
+        @($m.PSObject.Properties.Name | Where-Object { $_ -cnotin $keys }).Count -ne 0 -or
+        $m.format -ne 1 -or $m.platform -cne 'wsl2-amd64' -or
+        $m.baseImage -cnotmatch '^docker\.io/library/ubuntu@sha256:[0-9a-f]{64}$' -or
+        $m.buildImageId -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        ($m.rootfsBytes -isnot [int] -and $m.rootfsBytes -isnot [long]) -or
+        $m.rootfsBytes -le 0 -or $m.rootfsBytes -gt 8GB -or
+        ($m.packageCount -isnot [int] -and $m.packageCount -isnot [long]) -or
+        $m.packageCount -lt 4 -or $m.packageCount -gt 100000 -or
+        $m.qualification -cne 'archive-validated; WSL import/boot and release approval pending') {
+        throw 'Unsupported or incomplete lane-03 seed manifest.'
+    }
+    Assert-MarbHash $m.rootfsSha256
+    Assert-MarbHash $m.packageInventorySha256
+    $packages=@('docker-ce','docker-ce-cli','containerd.io','docker-compose-plugin')
+    if ($null -eq $m.packagePins -or @($m.packagePins.PSObject.Properties).Count -ne $packages.Count -or
+        @($m.packagePins.PSObject.Properties.Name | Where-Object { $_ -cnotin $packages }).Count -ne 0) {
+        throw 'Missing exact Docker package pins.'
+    }
+    foreach ($name in $packages) {
+        if ($m.packagePins.$name -isnot [string] -or $m.packagePins.$name -cnotmatch '^[0-9][A-Za-z0-9.+:~_-]{0,127}$') {
+            throw 'Invalid exact Debian package version.'
+        }
+    }
+    $required=@('etc/wsl.conf','opt/marb-host/host.py','opt/marb-host/wsl_prepare.py',
+        'opt/marb-host/wsl-seed.json','opt/marb-host/services/compose.json','opt/marb-host/services/images.json',
+        'opt/marb-host/services/init-role.sh','opt/marb-host/services/init-core-role.sh',
+        'etc/systemd/system/marb-stack.service','etc/systemd/system/marb-health.service',
+        'etc/systemd/system/marb-health.timer','etc/systemd/system/marb-files-cron.service',
+        'etc/systemd/system/marb-files-cron.timer','etc/systemd/system/marb-wsl-prepare.service',
+        'etc/systemd/system/marb-stack.service.d/seed.conf')
+    if ($null -eq $m.seedSourceSha256 -or @($m.seedSourceSha256.PSObject.Properties).Count -ne $required.Count -or
+        @($m.seedSourceSha256.PSObject.Properties.Name | Where-Object { $_ -cnotin $required }).Count -ne 0) {
+        throw 'Missing exact lane-03 source inventory.'
+    }
+    foreach ($name in $required) { Assert-MarbHash $m.seedSourceSha256.$name }
+    if ($RootfsTar) {
+        Assert-MarbNoReparse $RootfsTar
+        $tar=Get-Item -LiteralPath $RootfsTar -Force
+        if ($tar.PSIsContainer -or $tar.Length -ne $m.rootfsBytes -or (Get-MarbSha $tar.FullName) -ne $m.rootfsSha256) {
+            throw 'WSL rootfs bytes do not match the approved seed manifest.'
+        }
+    }
+    [pscustomobject]@{manifest=$m;manifestSha256=$digest;manifestBytes=$bytes.Length}
+}
+# Atomic verified staging prevents a partially copied seed being mistaken for
+# an approved immutable file after a restart. Never overwrite an existing file.
+function Copy-MarbWslSeedFile([string]$Source,[string]$Destination,[string]$Hash,[long]$Length) {
+    Assert-MarbNoReparse $Destination
+    if (Test-Path -LiteralPath $Destination) {
+        $existing=Get-Item -LiteralPath $Destination -Force
+        if ($existing.PSIsContainer -or $existing.Length -ne $Length -or (Get-MarbSha $Destination) -ne $Hash) {
+            throw 'Existing immutable WSL seed file differs; retain it for explicit inspection.'
+        }
+        return
+    }
+    $temporary=$Destination+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+    try {
+        Copy-MarbCheckedFile $Source $temporary $Hash $Length
+        [IO.File]::Move($temporary,$Destination)
+    } finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
+}
+
 function Assert-MarbWslIdentity($Binding) {
     if ($null -eq $Binding) { throw 'Missing WSL binding.' }
     if ($Binding.schemaVersion -ne 1 -or $Binding.accountSid -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$' -or
@@ -457,9 +547,22 @@ function Assert-MarbWslIdentity($Binding) {
         -not $Binding.taskExecutable -or -not $Binding.taskArguments) {
         throw 'Invalid WSL binding.'
     }
+    if ($Binding.PSObject.Properties['seedManifestSha256']) {
+        Assert-MarbHash $Binding.seedManifestSha256
+        if ($Binding.seedManifestPath -ne (Join-Path ([IO.Path]::GetDirectoryName($Binding.rootfsPath)) 'manifest.json') -or
+            ($Binding.rootfsBytes -isnot [int] -and $Binding.rootfsBytes -isnot [long]) -or
+            $Binding.rootfsBytes -le 0 -or $Binding.rootfsBytes -gt 8GB) { throw 'Invalid immutable seed manifest binding.' }
+    }
 }
 function Assert-MarbWslSameRuntime($Old,$New) {
-    foreach ($key in @('accountSid','installPath','rootfsPath','rootfsSha256','statusPath')) {
+    $identityKeys=@('accountSid','installPath','rootfsPath','rootfsSha256','statusPath')
+    if ($Old.PSObject.Properties['seedManifestSha256'] -or $New.PSObject.Properties['seedManifestSha256']) {
+        if (-not $Old.PSObject.Properties['seedManifestSha256'] -or -not $New.PSObject.Properties['seedManifestSha256']) {
+            throw 'Existing WSL seed provenance cannot be implicitly replaced.'
+        }
+        $identityKeys+=@('seedManifestSha256','seedManifestPath','rootfsBytes')
+    }
+    foreach ($key in $identityKeys) {
         if ([string]$Old.$key -ne [string]$New.$key) { throw 'WSL binding changes runtime ownership or immutable seed.' }
     }
 }

@@ -56,6 +56,49 @@ try {
     $rejected=$false
     try { [void](Expand-MarbCheckedArchive $badZip $dest @('escaped.exe')) } catch { $rejected=$true }
     if (-not $rejected -or (Test-Path -LiteralPath (Join-Path $fixture 'escaped.exe'))) { throw 'Unsafe ZIP accepted.' }
+    # Lane03 manifest v1 interoperability. Synthetic bytes are not an actual
+    # WSL rootfs or archive validation claim.
+    $rootfs=Join-Path $fixture 'rootfs.tar'
+    [IO.File]::WriteAllBytes($rootfs,[byte[]]@(8,7,6,5))
+    $seedManifest=Join-Path $fixture 'seed-manifest.json'
+    $sources=[ordered]@{}
+    foreach ($name in @('etc/wsl.conf','opt/marb-host/host.py','opt/marb-host/wsl_prepare.py',
+        'opt/marb-host/wsl-seed.json','opt/marb-host/services/compose.json','opt/marb-host/services/images.json',
+        'opt/marb-host/services/init-role.sh','opt/marb-host/services/init-core-role.sh',
+        'etc/systemd/system/marb-stack.service','etc/systemd/system/marb-health.service',
+        'etc/systemd/system/marb-health.timer','etc/systemd/system/marb-files-cron.service',
+        'etc/systemd/system/marb-files-cron.timer','etc/systemd/system/marb-wsl-prepare.service',
+        'etc/systemd/system/marb-stack.service.d/seed.conf')) { $sources[$name]=$zero }
+    $seedInfo=[ordered]@{format=1;platform='wsl2-amd64';baseImage=('docker.io/library/ubuntu@sha256:'+$zero)
+        buildImageId=('sha256:'+$zero);rootfsSha256=(Get-MarbSha $rootfs);rootfsBytes=4
+        packagePins=[ordered]@{'docker-ce'='5:29.1.0-1~ubuntu.24.04~noble';'docker-ce-cli'='5:29.1.0-1~ubuntu.24.04~noble'
+            'containerd.io'='2.1.5-1';'docker-compose-plugin'='2.40.3-1~ubuntu.24.04~noble'}
+        packageInventorySha256=$zero;packageCount=4;seedSourceSha256=$sources
+        qualification='archive-validated; WSL import/boot and release approval pending'}
+    Write-MarbJson $seedManifest $seedInfo
+    $approved=Get-MarbWslSeedManifest $seedManifest (Get-MarbSha $seedManifest) $rootfs
+    if ($approved.manifest.rootfsSha256 -ne $seedInfo.rootfsSha256) { throw 'Lane03 seed manifest was not consumed.' }
+    $staged=Join-Path $fixture 'staged-rootfs.tar'
+    Copy-MarbWslSeedFile $rootfs $staged $seedInfo.rootfsSha256 4
+    Copy-MarbWslSeedFile $rootfs $staged $seedInfo.rootfsSha256 4
+    $rejected=$false
+    try { [void](Get-MarbWslSeedManifest $seedManifest $zero $rootfs) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Unauthenticated WSL seed manifest accepted.' }
+    [IO.File]::AppendAllText($rootfs,'x')
+    $rejected=$false
+    try { [void](Get-MarbWslSeedManifest $seedManifest (Get-MarbSha $seedManifest) $rootfs) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Tampered rootfs accepted.' }
+    $seedInfo.packagePins['docker-ce']='latest'
+    Write-MarbJson $seedManifest $seedInfo
+    $rejected=$false
+    try { [void](Get-MarbWslSeedManifest $seedManifest (Get-MarbSha $seedManifest)) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Unpinned Docker version accepted.' }
+    $seedInfo.packagePins['docker-ce']='5:29.1.0-1~ubuntu.24.04~noble'
+    $seedInfo.seedSourceSha256.Remove('opt/marb-host/wsl_prepare.py')
+    Write-MarbJson $seedManifest $seedInfo
+    $rejected=$false
+    try { [void](Get-MarbWslSeedManifest $seedManifest (Get-MarbSha $seedManifest)) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Incomplete lane03 seed source inventory accepted.' }
     # Crash-window fixtures: journal survives prior config, prepared candidate,
     # and replacement task registration before the final journal commit.
     $control=Join-Path $fixture 'control'

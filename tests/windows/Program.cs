@@ -400,6 +400,21 @@ public sealed class HostTests
         finally { Directory.Delete(credentialFixture, recursive: true); }
     }
 
+    [Theory]
+    [InlineData("importing", ComponentState.Starting, "wsl_importing")]
+    [InlineData("preparing", ComponentState.Starting, "wsl_seed_preparing")]
+    [InlineData("health-check", ComponentState.Starting, "wsl_stack_starting")]
+    [InlineData("stopped", ComponentState.Unavailable, "wsl_stopped")]
+    [InlineData("healthy", ComponentState.Degraded, "wsl_stack_unhealthy")]
+    [InlineData(null, ComponentState.Degraded, "wsl_stack_unhealthy")]
+    public void WslPhaseNeverSubstitutesForEngineHealth(string? phase, ComponentState expected, string reason)
+    {
+        var status = HostSupervisor.ProjectWslPhase(phase);
+        Assert.Equal(expected, status.State);
+        Assert.Equal(reason, status.Reason);
+        Assert.True(status.Required);
+    }
+
     private sealed class FakeTime : TimeProvider
     {
         private long ticks;
