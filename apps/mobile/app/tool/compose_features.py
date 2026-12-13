@@ -9,7 +9,7 @@ import pathlib
 import re
 
 APP = pathlib.Path(__file__).resolve().parents[1]
-CONNECTION_REV = "9222f5359cf8c978898d730d979915e3dcaa99ad"
+CONNECTION_REV = "dd84c9ec2149b9f089279a2aae57abdda55469ac"
 FEATURES = (
     ("photos", "marb_photos", "MarbPhotosPage"),
     ("files", "marb_files", "MarbFilesPage"),

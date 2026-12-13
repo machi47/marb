@@ -22,38 +22,47 @@ class _PinnedGateway implements MarbTransferTransport {
   final net.PinnedTransport transport;
   final Set<net.PinnedTransport> _extra={};
   bool _closed=false;
+  int _operations=0;
+  void _acquire(){
+    if(_closed)throw const MarbApiException(0,'Session closed.');
+    if(_operations>=8)throw const MarbApiException(429,'Too many active requests. Try again shortly.');
+    _operations++;
+  }
+  void _release(){_operations--;}
   @override Future<Object?> request(String method,String path,{Map<String,Object?>? body,String? bearer}) async {
     if(bearer==null)throw const MarbApiException(401,'A trusted session is required.');
     return jsonRequest(method,path,bearer:bearer,body:body);
   }
   @override Future<Object?> jsonRequest(String method,String path,{required String bearer,Map<String,Object?>? body,
       String? idempotencyKey,Duration deadline=const Duration(seconds:30)})async{
-    if(_closed)throw const MarbApiException(0,'Session closed.');
     final delegate=net.PinnedTransport(transport.trust,timeout:deadline);
+    _acquire();
     _extra.add(delegate);
     try{return await delegate.requestJson(method,path,bearer:bearer,body:body,idempotencyKey:idempotencyKey);}
     on net.ConnectionFailure catch(e){throw _connectionError(e);}
-    finally{_extra.remove(delegate);delegate.close();}
+    finally{_extra.remove(delegate);delegate.close();_release();}
   }
   @override Future<Object?> uploadChunk(String method,String path,{required String bearer,required int offset,
       required int length,required Stream<List<int>> source,String? idempotencyKey,
       Duration deadline=const Duration(minutes:2)})async{
-    if(_closed)throw const MarbApiException(0,'Session closed.');
+    _acquire();
     try{return await transport.uploadChunk(method,path,bearer:bearer,offset:offset,length:length,source:source,
       idempotencyKey:idempotencyKey,deadline:deadline);}
     on net.ConnectionFailure catch(e){throw _connectionError(e);}
+    finally{_release();}
   }
   MarbDownloadMetadata _metadata(net.DownloadMetadata m)=>MarbDownloadMetadata(m.status,m.length,m.contentType,m.etag,m.contentRange);
   @override Future<MarbDownloadReceipt> download(String path,{required String bearer,required int maxBytes,
       required FutureOr<void> Function(MarbDownloadMetadata) onHeaders,required FutureOr<void> Function(List<int>) onChunk,
       int? rangeStart,int? rangeEnd,String? ifMatch,Duration deadline=const Duration(minutes:2)})async{
-    if(_closed)throw const MarbApiException(0,'Session closed.');
+    _acquire();
     try{
       final result=await transport.download(path,bearer:bearer,maxBytes:maxBytes,
         onHeaders:(m)=>onHeaders(_metadata(m)),onChunk:onChunk,rangeStart:rangeStart,
         rangeEnd:rangeEnd,ifMatch:ifMatch,deadline:deadline);
       return MarbDownloadReceipt(_metadata(result.metadata),result.bytes);
     }on net.ConnectionFailure catch(e){throw _connectionError(e);}
+    finally{_release();}
   }
   @override void close(){
     _closed=true;transport.close();for(final delegate in _extra){delegate.close();}_extra.clear();
@@ -204,19 +213,20 @@ class NativeConnectionPort implements ConnectionPort,NativePairingView {
   }
   @override Future<void> forget(TrustedAccount account)=>_serial(()=>_remove(account));
   @override Future<bool> signOut(TrustedAccount account)=>_serial(()async{
-    // Request real revocation, but the peer's generic JSON return conflates
-    // HTTP 204 and 200 JSON null. Do not report confirmed revocation yet.
+    // Lane 09's typed logout succeeds only on exact HTTP 204 with no content.
+    // Local deletion must still complete when remote revocation is uncertain.
+    var revoked=false;
     try{
       final trust=await _vault.readTrust(account.serverId);
       if(trust!=null&&trust.origin==account.origin){
         final prior=await _vault.readSession(trust,account.userId);
         if(prior!=null){
           final session=await _fresh(trust,prior),transport=net.PinnedTransport(trust);
-          try{await transport.requestJson('POST','/api/v1/auth/logout',bearer:session.accessToken);}
+          try{await transport.logout(session.accessToken);revoked=true;}
           finally{transport.close();}
         }
       }
     }catch(_){/* No remote success claim. Local removal must still complete. */}
-    await _remove(account);return false;
+    await _remove(account);return revoked;
   });
 }

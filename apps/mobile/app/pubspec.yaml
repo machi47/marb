@@ -15,7 +15,7 @@ dependencies:
   marb_connection:
     git:
       url: https://github.com/machi47/marb.git
-      ref: 9222f5359cf8c978898d730d979915e3dcaa99ad
+      ref: dd84c9ec2149b9f089279a2aae57abdda55469ac
       path: apps/mobile/packages/marb_connection
   # END MARB CONNECTION DEPENDENCY
   # BEGIN MARB LOCAL FEATURE DEPENDENCIES

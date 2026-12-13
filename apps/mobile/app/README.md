@@ -1,5 +1,5 @@
 # Native Marb app
-Flutter 3.38.5 / Dart 3.10 per integration toolchain. Flutter upstream BSD-3-Clause: https://github.com/flutter/flutter/tree/3.38.5. Package dependencies are sibling marb_api and marb_ui and lane 09's exact Git revision 9222f5359cf8c978898d730d979915e3dcaa99ad (convert to sibling path after integration). Flutter secure storage 11.2.0 matches lane 09. No added telemetry. Build from repository checkout:
+Flutter 3.38.5 / Dart 3.10 per integration toolchain. Flutter upstream BSD-3-Clause: https://github.com/flutter/flutter/tree/3.38.5. Package dependencies are sibling marb_api and marb_ui and lane 09's exact Git revision dd84c9ec2149b9f089279a2aae57abdda55469ac (convert to sibling path after integration). Flutter secure storage 11.2.0 matches lane 09. No added telemetry. Build from repository checkout:
 ```sh
 cd apps/mobile/app
 python3 tool/compose_features.py  # after assembling peer lanes; review changes
