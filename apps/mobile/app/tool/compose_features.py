@@ -15,6 +15,7 @@ FEATURES = (
     ("files", "marb_files", "MarbFilesPage"),
     ("media", "marb_media", "MarbMediaPage"),
     ("backups", "marb_protection", "MarbProtectionPage"),
+    ("compression", "marb_compression", "MarbCompressionPage"),
 )
 
 def replace_block(text, label, lines):

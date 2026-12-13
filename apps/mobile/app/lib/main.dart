@@ -4,6 +4,7 @@ import 'package:marb_api/marb_api.dart';
 import 'package:marb_ui/marb_ui.dart';
 import 'connection_port.dart';
 import 'device_panel.dart';
+import 'host_panel.dart';
 import 'pairing_panel.dart';
 import 'shell_controller.dart';
 import 'composition.dart';
@@ -194,7 +195,10 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
     ]),'Member list unavailable.')),
     if(controller.context!=null&&{CapabilityState.available,CapabilityState.degraded}.contains(_featureState('networking')))
       DevicePanel(key:ValueKey('devices:${controller.epoch}'),feature:controller.context!),
-    _feature('identity','Household administration'),_feature('compression','Compression preferences'),_feature('backups','Protection and recovery'),_feature('host','Host and diagnostics'),_feature('networking','Devices and connections'),
+    if(controller.user?.role=='admin'&&controller.context!=null&&{CapabilityState.available,CapabilityState.degraded}.contains(_featureState('host')))
+      HostPanel(key:ValueKey('host:${controller.epoch}'),feature:controller.context!)
+    else const MarbPanel(title:'Host and workload profiles',child:Text('A verified household administrator session and available host adapter are required.')),
+    _feature('identity','Household administration'),_feature('compression','Compression preferences'),_feature('backups','Protection and recovery'),_feature('networking','Devices and connections'),
   ];
   @override Widget build(BuildContext context)=>ListenableBuilder(listenable:controller,builder:(context,child){
     return LayoutBuilder(builder:(context,constraints){

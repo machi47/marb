@@ -3,6 +3,7 @@
   import { Dashboard, type DashboardState } from '$lib/shell/dashboard';
   import { navigation, routeFromHash, type RouteId } from '$lib/shell/navigation';
   import { features, featureState, propsForFeature, pairingAdminFor, type FeatureId } from '$lib/shell/features';
+  import HostPanel from '$lib/shell/HostPanel.svelte';
   import DevicePanel from '$lib/shell/DevicePanel.svelte';
   import PairingPanel from '$lib/shell/PairingPanel.svelte';
   import { BrowserSession, secureWebOrigin } from '$lib/api/identity';
@@ -29,7 +30,6 @@
     {id:'identity',label:'Household and accounts',description:'Family users, invitations, permissions and quotas'},
     {id:'compression',label:'Compression',description:'Originals, optimized copies and storage preferences'},
     {id:'backups',label:'Protection',description:'Backup verification, recovery and replication'},
-    {id:'host',label:'Host and diagnostics',description:'Workload profiles, services and storage health'},
     {id:'networking',label:'Devices and connections',description:'Pairing, trusted servers and device revocation'}
   ];
   function updateRoute(){
@@ -144,6 +144,9 @@
         {#if context && server && ['available','degraded'].includes(featureState(server.capabilities,'networking'))}
           {#key context}<section class="panel"><DevicePanel {context}/></section>{/key}
         {/if}
+        {#if context && server && state.user?.role==='admin' && ['available','degraded'].includes(featureState(server.capabilities,'host'))}
+          {#key context}<section class="panel"><HostPanel {context}/></section>{/key}
+        {:else}<section class="panel"><h2>Host and workload profiles</h2><p>{state.user?.role==='admin'?'Host control is unavailable on this server.':'A verified household administrator session is required.'}</p></section>{/if}
         {#each settings as item}
           {@const component=features[item.id]}
           <section class="panel"><div class="section-title"><h2>{item.label}</h2><span class="status">{server?featureState(server.capabilities,item.id):'unavailable'}</span></div><p>{item.description}</p>

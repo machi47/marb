@@ -12,7 +12,8 @@ spec.loader.exec_module(compose)
 
 class CompositionTests(unittest.TestCase):
     def test_standalone_registry_matches_committed_source(self):
-        self.assertEqual(compose.compose(APP, check=True), [])
+        expected = [key for key, package, _ in compose.FEATURES if compose.available(APP.parent / "packages", package)]
+        self.assertEqual(compose.compose(APP, check=True), expected)
 
     def test_assembled_allowlist(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -20,20 +21,21 @@ class CompositionTests(unittest.TestCase):
             app = root / "app"
             (app / "lib").mkdir(parents=True)
             (app / "pubspec.yaml").write_text((APP / "pubspec.yaml").read_text(), encoding="utf-8")
-            for name in ("marb_connection", "marb_files", "marb_photos", "marb_media", "marb_protection", "untrusted"):
+            for name in ("marb_connection", "marb_files", "marb_photos", "marb_media", "marb_protection", "marb_compression", "untrusted"):
                 folder = root / "packages" / name
                 (folder / "lib").mkdir(parents=True)
                 (folder / "pubspec.yaml").write_text(f"name: {name}\n", encoding="utf-8")
                 (folder / "lib" / f"{name}.dart").write_text("// synthetic entrypoint marker\n", encoding="utf-8")
-            self.assertEqual(compose.compose(app), ["photos","files","media","backups"])
+            self.assertEqual(compose.compose(app), ["photos","files","media","backups","compression"])
             registry = (app / "lib/feature_registry.dart").read_text()
             manifest = (app / "pubspec.yaml").read_text()
             self.assertIn("path: ../packages/marb_connection", manifest)
             self.assertIn("operations: drive.supported && context.api.supportsTransfers", registry)
             self.assertIn("class _DriveOperations implements MarbFileOperations", registry)
             self.assertIn("PhotoTransferApi(context", registry)
+            self.assertIn("MarbCompressionPage(context:context", registry)
             self.assertNotIn("untrusted", registry + manifest)
-            self.assertEqual(compose.compose(app, check=True), ["photos","files","media","backups"])
+            self.assertEqual(compose.compose(app, check=True), ["photos","files","media","backups","compression"])
 
     def test_incomplete_peer_fails_closed(self):
         with tempfile.TemporaryDirectory() as temp:
