@@ -82,14 +82,19 @@ void main(){
       expect(()=>gatewayUri(origin,path),throwsFormatException);
     }
   });
-  testWidgets('phone navigates to explicit unavailable feature without a session',(tester)async{
+  testWidgets('phone has welcoming first run and actionable disconnected feature screens',(tester)async{
     tester.view.physicalSize=const Size(360,740);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(const MarbApp());await tester.pumpAndSettle();
-    expect(find.text('Your household, your data'),findsOneWidget);
+    expect(find.text('Your digital life, at home.'),findsOneWidget);
+    expect(find.byKey(const ValueKey('welcome-connect')),findsOneWidget);
+    expect(find.text('Gateway capability: unavailable.'),findsNothing);
     final photos=find.byKey(const ValueKey('nav-1'));
     await tester.ensureVisible(photos);await tester.tap(photos);await tester.pumpAndSettle();
-    expect(find.text('Photos unavailable'),findsOneWidget);expect(tester.takeException(),isNull);
+    expect(find.text('All your memories, together.'),findsOneWidget);
+    expect(find.text('Connect my phone'),findsOneWidget);
+    for(var i=0;i<5;i++)expect(find.byKey(ValueKey('nav-$i')),findsOneWidget);
+    expect(tester.takeException(),isNull);
   });
   testWidgets('wide shell uses navigation rail and large text has a bounded layout',(tester)async{
     tester.view.physicalSize=const Size(1200,900);tester.view.devicePixelRatio=1;
@@ -99,5 +104,48 @@ void main(){
     expect(find.byType(NavigationRail),findsOneWidget);
     tester.platformDispatcher.textScaleFactorTestValue=1.8;await tester.pumpAndSettle();
     expect(find.byType(NavigationRail),findsNothing);expect(tester.takeException(),isNull);
+  });
+  testWidgets('setup guide works without server or pairing adapter',(tester)async{
+    tester.view.physicalSize=const Size(360,800);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const MarbApp());await tester.pumpAndSettle();
+    final guide=find.byKey(const ValueKey('welcome-setup'));
+    await tester.ensureVisible(guide);await tester.tap(guide);await tester.pumpAndSettle();
+    expect(find.text('Set up your own cloud'),findsOneWidget);
+    expect(find.text('Get the computer ready'),findsOneWidget);
+    expect(find.text('I have an invitation'),findsNothing);
+    expect(tester.takeException(),isNull);
+  });
+  testWidgets('compact navigation reaches every space and settings without horizontal scrolling',(tester)async{
+    tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
+    tester.platformDispatcher.textScaleFactorTestValue=1.8;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(const MarbApp());await tester.pumpAndSettle();
+    for(var i=1;i<5;i++){
+      await tester.tap(find.byKey(ValueKey('nav-$i')));await tester.pumpAndSettle();
+      expect(tester.takeException(),isNull);
+    }
+    await tester.tap(find.byKey(const ValueKey('settings')));await tester.pumpAndSettle();
+    expect(find.text('Your home computers'),findsOneWidget);
+    await tester.tap(find.byTooltip('Back'));await tester.pumpAndSettle();
+    expect(find.text('Keep track of your transfers.'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+  });
+  testWidgets('saved account can still open real scoped controller and storage view',(tester)async{
+    final transport=_Transport((path)async{
+      if(path.endsWith('/me'))return profile;
+      if(path.endsWith('/server'))return server;
+      if(path.contains('/storage'))return storage;
+      if(path.contains('/jobs'))return {'items':[],'nextCursor':null};
+      throw StateError('Unexpected test path');
+    });
+    await tester.pumpWidget(MarbApp(port:_Port(transport)));await tester.pumpAndSettle();
+    expect(find.text('Welcome back.'),findsOneWidget);
+    await tester.tap(find.text('Test'));await tester.pumpAndSettle();
+    expect(find.text('Hello, Test.'),findsOneWidget);
+    expect(find.text('100 B'),findsOneWidget);
+    expect(find.text('Storage limits are not currently verified.'),findsOneWidget);
+    expect(tester.takeException(),isNull);
   });
 }

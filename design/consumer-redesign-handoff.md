@@ -1,0 +1,7 @@
+# Consumer redesign handoff
+
+User requested direct implementation ownership after inspecting Android screenshots. Branch lane/11-consumer-redesign is based on lane/11-experience at 551a2db98ea9e93fd775d80544c6a6c04b4d552d. It is a separate proposed change set to avoid concurrent writes to lane 11. Target PR base is lane/11-experience; the existing lane 11 integration PR stays under lane 12 authority.
+
+Changes: neutral light/dark design, original cat artwork, first-run welcome and offline setup guide, feature-specific disconnected states, fixed adaptive navigation, settings and diagnostics separated, real connected storage summary. Existing verified context, feature registry, pinned transport and session controller are preserved.
+
+New/updated Flutter widget tests cover welcome, offline setup, compact/large-text navigation, and a synthetic authenticated storage view. Local environment has no Flutter/Dart SDK and direct Git DNS fails. No local compilation or test result claimed. Branch push invokes existing development workflow; inspect exact head job output, not previous green runs. No APK claim until artifact is verified. Standalone lane checkout does not contain the assembled peer registry. Need lane 11 review and lane 12 exact candidate composition before release. The actual connected photo grid, file browser and media artwork/playback interfaces still need dedicated redesign; no functionality faked. No new dependencies.
