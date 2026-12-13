@@ -1,4 +1,4 @@
-"""Build the actual explicit gateway against exact peer heads without merging."""
+"""Build the canonical owner-maintained gateway against exact peer heads."""
 import argparse
 import json
 from pathlib import Path
@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 from candidate_review import ROOT, candidate, git, write_json
-from stage_candidate import execute, record_file, overlay_commit
+from stage_candidate import execute
 
 
 def main():
@@ -25,19 +25,13 @@ def main():
         work=Path(tmp)/"source"
         git("worktree","add","--detach",str(work),report["candidateSha"])
         try:
-            # Own source overlay, not a change to any peer file.
-            for source in sorted((ROOT/"build/gateway").iterdir()):
-                if not source.is_file():
-                    continue
-                rel=source.relative_to(ROOT).as_posix()
-                dest=work/rel
-                dest.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copyfile(source,dest)
-                record_file(work,out,rel,generated)
-            report["testedSha"]=overlay_commit(work,report,generated)
-            project=work/"build/gateway/Marb.Gateway.csproj"
-            execute(["dotnet","restore",str(project),"--use-lock-file"],work,out,"gateway-restore",600)
-            execute(["dotnet","build",str(project),"-c","Release","--no-restore"],work,out,"gateway-build",600)
+            report["testedSha"]=report["candidateSha"]
+            for project_rel in ("src/server/Marb.Api/Marb.Api.csproj",
+                                "src/server/Marb.Modules.Identity/Operator/Marb.Security.Operator.csproj"):
+                project=work/project_rel
+                label=project.stem
+                execute(["dotnet","restore",str(project),"--use-lock-file"],work,out,label+"-restore",600)
+                execute(["dotnet","build",str(project),"-c","Release","--no-restore"],work,out,label+"-build",600)
             execute([sys.executable,str(ROOT/"tests/e2e/assembled_gateway.py"),"--root",str(work),
                      "--output",str(out/"smoke")],work,out,"assembled-gateway-smoke",420)
             report["state"]="PASS_DEVELOPMENT_ONLY"

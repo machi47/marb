@@ -4,42 +4,42 @@
   "heads": [
     {
       "branch": "lane/08-identity",
-      "sha": "5b9348d212a278af634bedf5b6f9a807061745cf",
+      "sha": "aa332c5e23d5a82a7fb929649daa4ed88440a011",
       "pr": 8
     },
     {
       "branch": "lane/09-networking",
-      "sha": "2da56d9596c6216cf0a9b694ae548e1d4e74df0d",
+      "sha": "d7f2f9ed962db0ba0757116950caeb01f81ba752",
       "pr": 18
     },
     {
       "branch": "lane/02-windows",
-      "sha": "2261106633118f7a7867ff747a306896dcc8e850",
+      "sha": "8f38bb18a7e4523e78a927f145c14dc93cdfe1b9",
       "pr": 4
     },
     {
       "branch": "lane/03-linux",
-      "sha": "9036dcbef5e228ab0bf0a72bf3f4c4a03e814192",
+      "sha": "01c617f15f27fabd9f26840d594dca876171dd4f",
       "pr": 22
     },
     {
       "branch": "lane/04-photos",
-      "sha": "c76b1528dfa30eb2dcab8fe7888a994ebe091c0d",
+      "sha": "b191b3b73060387bd2d603faceb1a3b690735d13",
       "pr": 7
     },
     {
       "branch": "lane/05-files",
-      "sha": "c3410beb1d41e8110aa72d2b83b8505d1b14779d",
+      "sha": "2fa75393a620ecdc1fcb008a26ec8366b2db4332",
       "pr": 13
     },
     {
       "branch": "lane/06-media",
-      "sha": "ca956639ebee8cde46fc2b358b9c122d0d49967e",
+      "sha": "10ba66ea09ef6e72074a186c1a8d6b5ed00e5317",
       "pr": 11
     },
     {
       "branch": "lane/07-compression",
-      "sha": "125d918320def3b5336f76abdbdaebbee3afb5ba",
+      "sha": "4f84b45c61e0c5519c66bac5075160a9742b5ee5",
       "pr": 14
     },
     {
@@ -49,8 +49,13 @@
     },
     {
       "branch": "lane/11-experience",
-      "sha": "6f9ea8698f0518c5f0ace3be081a75c6072b263c",
+      "sha": "50479f7accbcc8f8fc8e11d7c793a86fb2d4079e",
       "pr": 5
+    },
+    {
+      "branch": "lane/01-core",
+      "sha": "27ef89a9cd39fb8f04c437b06ae6082ac2cd63f2",
+      "pr": 24
     }
   ]
 }

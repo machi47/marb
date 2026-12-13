@@ -7,6 +7,10 @@ import hashlib
 import http.client
 import json
 import os
+import pty
+import re
+import select
+import errno
 from pathlib import Path
 import secrets
 import socket
@@ -107,9 +111,9 @@ def until_ready(client,process,expected,budget=60):
 
 
 @contextlib.contextmanager
-def serve(dll,config,output,label):
+def serve(dll,private,output,label,env):
     with (output/f"gateway-{label}.log").open("wb") as log:
-        proc=subprocess.Popen(["dotnet",str(dll),"serve",str(config)],stdout=log,stderr=subprocess.STDOUT)
+        proc=subprocess.Popen(["dotnet",str(dll)],cwd=private,env=env,stdout=log,stderr=subprocess.STDOUT)
         try:
             yield proc
         finally:
@@ -122,26 +126,69 @@ def serve(dll,config,output,label):
 
 
 def roles(db):
-    # Only this unique, disposable CI database. Runtime is non-superuser and no DDL.
+    # Unique disposable database; migration/grants remain owner-maintained.
     password=secrets.token_hex(24)
     user="marb_runtime"
-    db.docker("exec",db.container,"psql","-v","ON_ERROR_STOP=1","-U","marb_ci","-d",db.database,
-              "-c",f"CREATE ROLE {user} LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB NOCREATEROLE;")
-    # Precreate schemas under migration owner with explicit default runtime grants.
-    for schema in ("marb_core","marb_identity","marb_authorization","marb_quotas"):
-        statement=f"""
-        CREATE SCHEMA IF NOT EXISTS {schema} AUTHORIZATION marb_ci;
-        GRANT USAGE ON SCHEMA {schema} TO {user};
-        ALTER DEFAULT PRIVILEGES FOR ROLE marb_ci IN SCHEMA {schema}
-            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {user};
-        ALTER DEFAULT PRIVILEGES FOR ROLE marb_ci IN SCHEMA {schema}
-            GRANT USAGE, SELECT ON SEQUENCES TO {user};
-        """
-        db.docker("exec",db.container,"psql","-v","ON_ERROR_STOP=1","-U","marb_ci","-d",db.database,"-c",statement)
-    # Prevent runtime from creating objects in public schema.
-    db.docker("exec",db.container,"psql","-v","ON_ERROR_STOP=1","-U","marb_ci","-d",db.database,
-              "-c","REVOKE CREATE ON SCHEMA public FROM PUBLIC;")
+    sql=f"CREATE ROLE {user} LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB NOCREATEROLE;"
+    result=subprocess.run(["docker","exec","-i",db.container,"psql","-v","ON_ERROR_STOP=1","-U","marb_ci","-d",db.database],
+                          input=sql.encode(),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
+    require(result.returncode==0,"Disposable runtime role creation failed")
     return f"Host=127.0.0.1;Port={db.port};Database={db.database};Username={user};Password={password};Timeout=3;Command Timeout=10"
+
+
+def run_operator(dll, args, cwd, env, output, expect_success=True):
+    result=subprocess.run(["dotnet",str(dll),*args],cwd=cwd,env=env,stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT,timeout=120)
+    # Core operator emits sanitized messages and a non-secret server UUID.
+    output.write_bytes(result.stdout)
+    require((result.returncode==0)==expect_success,"Database operator unexpected exit")
+    return result.stdout.decode("utf-8","replace")
+
+
+def bootstrap_operator(dll, server_id, password, env, cwd):
+    # Exercise the actual local interactive operator. No terminal transcript in artifacts.
+    master,slave=pty.openpty()
+    process=subprocess.Popen(["dotnet",str(dll),"bootstrap",server_id],stdin=slave,stdout=slave,
+                             stderr=slave,cwd=cwd,env=env,start_new_session=True)
+    os.close(slave)
+    pending=bytearray()
+    deadline=time.monotonic()+90
+    def await_prompt(marker):
+        while marker not in pending:
+            if time.monotonic()>deadline:
+                raise RuntimeError("Operator terminal timed out before expected prompt")
+            if not select.select([master],[],[],.25)[0]:
+                if process.poll() is not None:
+                    raise RuntimeError("Operator exited before expected prompt")
+                continue
+            try: data=os.read(master,4096)
+            except OSError as exc:
+                if exc.errno==errno.EIO:
+                    raise RuntimeError("Operator terminal closed before expected prompt") from None
+                raise
+            if not data: raise RuntimeError("Operator terminal closed")
+            pending.extend(data)
+            if len(pending)>65536: raise RuntimeError("Operator output exceeded bound")
+        end=pending.index(marker)+len(marker)
+        del pending[:end]
+    try:
+        for marker,answer in ((b"Type the full server UUID to confirm:",server_id),
+                              (b"Household name:","Synthetic"),
+                              (b"Administrator username:","owner"),
+                              (b"Administrator display name:","Owner"),
+                              (b"New password (at least 15 characters):",password),
+                              (b"Confirm password:",password)):
+            await_prompt(marker)
+            # Console.ReadKey switches terminal input mode; wait for the prompt.
+            time.sleep(.15)
+            os.write(master,(answer+"\n").encode())
+        await_prompt(b"Household created.")
+        require(process.wait(timeout=20)==0,"Security bootstrap operator failed")
+    finally:
+        for i in range(len(pending)): pending[i]=0
+        if process.poll() is None:
+            process.kill();process.wait(timeout=10)
+        os.close(master)
 
 
 def main():
@@ -151,7 +198,9 @@ def main():
     a=p.parse_args()
     out=a.output.resolve()
     out.mkdir(parents=True,exist_ok=True)
-    dll=a.root/"build/gateway/bin/Release/net10.0/Marb.Gateway.dll"
+    dll=a.root/"src/server/Marb.Api/bin/Release/net10.0/Marb.Api.dll"
+    operator=a.root/"src/server/Marb.Modules.Identity/Operator/bin/Release/net10.0/marb-security.dll"
+    require(operator.is_file(),"Canonical security operator not built")
     require(dll.is_file(),"Composed gateway not built")
     with tempfile.TemporaryDirectory(prefix="marb-assembly-secrets-") as tmp, PostgresFixture("marb_e2e_test_assembly") as db:
         private=Path(tmp)
@@ -163,33 +212,34 @@ def main():
         put(runtime,roles(db))
         put(migration,db.connection)
         port=reserve_port()
-        config=private/"config.json"
-        settings={"origin":f"https://127.0.0.1:{port}","listenAddresses":["127.0.0.1"],"expectedServerId":None,
-                  "ingressPfx":str(ingress),"ingressPasswordFile":str(ingresspw),
-                  "keyEncryptionPfx":str(key),"keyEncryptionPasswordFile":str(keypw),
-                  "gatewayKeyDirectory":str(directory(private/"gateway-keys")),
-                  "providerKeyDirectory":str(directory(private/"provider-keys")),
-                  "runtimeConnectionFile":str(runtime),"migrationConnectionFile":str(migration),
-                  "settings":{"Marb:DisplayName":"Marb synthetic assembly"}}
+        config=private/"appsettings.json"
+        settings={"Marb":{"DisplayName":"Marb synthetic assembly",
+            "Modules":{name:True for name in ("photos","files","media","imports","compression","networking","protection")},
+            "Database":{"RuntimeConnectionFile":str(runtime),"MigrationConnectionFile":str(migration)},
+            "Security":{"ProviderKeyRingPath":str(directory(private/"provider-keys")),
+                "LocatorKeyRingPath":str(directory(private/"gateway-keys")),
+                "KeyEncryptionCertificatePath":str(key),"KeyEncryptionPasswordFile":str(keypw)},
+            "Ingress":{"Origin":f"https://127.0.0.1:{port}","Addresses":["127.0.0.1"],
+                "CertificatePath":str(ingress),"PasswordFile":str(ingresspw)}}}
         put(config,json.dumps(settings))
+        env={k:v for k,v in os.environ.items() if not k.lower().startswith(("marb__","connectionstrings__","aspnetcore_","dotnet_environment"))}
+        env.update(ASPNETCORE_ENVIRONMENT="Production",DOTNET_ENVIRONMENT="Production")
+        migrated=run_operator(dll,["db-migrate","--fresh"],private,env,out/"migration.log")
+        match=re.search(r"Server ID: ([0-9a-fA-F-]{36})",migrated)
+        require(match is not None,"Migration operator did not report canonical UUID")
+        expected=match.group(1)
+        run_operator(dll,["db-migrate","--fresh"],private,env,out/"migration-repeat.log",expect_success=False)
+        run_operator(dll,["db-grants","--server-id",expected,"--runtime-role","marb_runtime"],private,env,out/"grants.log")
         password="Synthetic-"+secrets.token_hex(16)
-        bootstrap=private/"bootstrap.json"
-        recovery=private/"recovery.json"
-        put(bootstrap,json.dumps({"householdName":"Synthetic","username":"owner","displayName":"Owner","password":password}))
-        with (out/"bootstrap.log").open("wb") as log:
-            subprocess.run(["dotnet",str(dll),"bootstrap",str(config),str(bootstrap),str(recovery)],
-                           stdout=log,stderr=subprocess.STDOUT,check=True,timeout=90)
-        require(recovery.stat().st_mode&0o777==0o600,"Recovery file not private")
-        result=json.loads(recovery.read_text())
-        require(bool(result.get("recoveryCode")),"No recovery output")
-        recovery_hash=hashlib.sha256(recovery.read_bytes()).digest()
-        again=subprocess.run(["dotnet",str(dll),"bootstrap",str(config),str(bootstrap),str(recovery)],
-                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=90)
-        require(again.returncode!=0 and hashlib.sha256(recovery.read_bytes()).digest()==recovery_hash,
-                "Bootstrap overwrite not rejected")
-        print("PASS: local protected bootstrap, recovery file, repeat refusal",flush=True)
+        bootstrap_operator(operator,expected,password,{**env,"ConnectionStrings__Marb":runtime.read_text()},private)
+        print("PASS: canonical migration operator, fresh replay refusal, runtime grants and local interactive bootstrap",flush=True)
+        # The serving process never receives migration credentials.
+        settings["Marb"]["Database"]={"RuntimeConnectionFile":str(runtime),"RuntimeOnly":True,"ExpectedServerId":expected}
+        settings["Marb"]["Ingress"]["ExpectedServerId"]=expected
+        config.write_text(json.dumps(settings))
+        migration.unlink()
         client=Client(port,pem)
-        with serve(dll,config,out,"initial") as proc:
+        with serve(dll,private,out,"initial",env) as proc:
             until_ready(client,proc,200)
             for path in ("/api/v1/server","/api/v1/network","/api/v1/quotas","/api/v1/photos/assets",
                          "/api/v1/files","/api/v1/media/libraries","/api/v1/compression/capabilities","/api/v1/backups/status"):
@@ -200,6 +250,7 @@ def main():
             status,server=client.request("GET","/api/v1/server",token)
             require(status==200 and server.get("id"),"Canonical server unavailable")
             server_id=server["id"]
+            require(server_id==expected,"Served UUID differs from migration operator")
             status,network=client.request("GET","/api/v1/network",token)
             require(status==200 and network.get("serverId")==server_id and network.get("fingerprint")==client.pin,
                     "Network identity/pin mismatch")
@@ -215,7 +266,7 @@ def main():
             db.start()
             until_ready(client,proc,200)
             print("PASS: composed gateway real PostgreSQL outage/recovery",flush=True)
-        with serve(dll,config,out,"restart") as proc:
+        with serve(dll,private,out,"restart",env) as proc:
             until_ready(client,proc,200)
             status,server=client.request("GET","/api/v1/server",token)
             require(status==200 and server["id"]==server_id,"Gateway restart changed identity/session")
