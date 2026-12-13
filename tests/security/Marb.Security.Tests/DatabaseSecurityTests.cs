@@ -407,11 +407,10 @@ public sealed class DatabaseSecurityTests
         {
             await using(var cmd=new NpgsqlCommand("CREATE ROLE "+quoted+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '"+secret+"'",c))
                 await cmd.ExecuteNonQueryAsync(ct);
-            // Fixture-only core grants. Production core grants remain lane 01/03.
-            await using(var cmd=new NpgsqlCommand("GRANT USAGE ON SCHEMA marb_core TO "+quoted+
-                "; GRANT SELECT ON marb_core.server_identity,marb_core.assets,marb_core.jobs TO "+quoted,c))
-                await cmd.ExecuteNonQueryAsync(ct);
         }
+        // Use the actual accepted core grant operator, not a fixture-only
+        // approximation. TLS startup has already applied core.002.
+        await CoreDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
         await Fails(409,()=>SecurityDatabasePrivileges.GrantAsync(migrationSource,Guid.NewGuid(),name,ct));
         await Fails(409,()=>SecurityDatabasePrivileges.VerifyRuntimeAsync(migrationSource,serverId,ct));
         var cfg=new NpgsqlConnectionStringBuilder(connection){Username=name,Password=secret,Pooling=false};
@@ -419,6 +418,7 @@ public sealed class DatabaseSecurityTests
         await Fails(503,()=>SecurityDatabasePrivileges.VerifyRuntimeAsync(runtime,serverId,ct));
         await SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
         await SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
+        await CoreDatabasePrivileges.VerifyRuntimeAsync(runtime,serverId,ct);
         await SecurityDatabasePrivileges.VerifyRuntimeAsync(runtime,serverId,ct);
         await Fails(409,()=>SecurityDatabasePrivileges.VerifyRuntimeAsync(runtime,Guid.NewGuid(),ct));
         // Even column-level audit changes and grant delegation are outside the runtime allowlist.
@@ -454,6 +454,45 @@ public sealed class DatabaseSecurityTests
         var token=await identity.LoginAsync("owner",Password,"restricted runtime fixture",Ip,ct);
         var p=await Require(identity,token,ct);
         Assert.Contains(await identity.ReadAuditAsync(p,0,100,ct),a=>a.Action=="session.login");
+        // The new publication participants must work with the true deployment
+        // role, including core catalog/outbox/job writes. Synthetic bytes only.
+        var scope=new OwnerScope(p.HouseholdId,ScopeKind.PrivateUser,p.UserId);
+        var db=new IdentityDb(runtime);
+        var quota=new QuotaLedger(db,identity,new TestDisk{Free=10000},
+            Options.Create(new QuotaOptions{Enabled=true,MinimumFreeBytes=100}),clock);
+        await quota.SetLimitAsync(p,scope,1000,ct);
+        var prior=await quota.GetUsageAsync(scope,ct);
+        Assert.True(prior.EnforcementAvailable);
+        var request=new ReservationRequest(scope,5,StorageClass.Derivative,"restricted-publication",TimeSpan.FromMinutes(2));
+        var reserved=await quota.ReserveAsync(request,ct);
+        var catalog=new PostgresAssetCatalog(runtime);
+        var auth=new ResourceAuthorization(db,identity,catalog,clock);
+        var original=await catalog.RegisterAsync(new(scope,"file","nextcloud","restricted-original",1,"ready",
+            new string('b',64)),ct);
+        var queue=new PostgresJobQueue(runtime);
+        const string type="fixture.restricted.publication";
+        var job=await queue.EnqueueAsync(new(type,scope,JsonSerializer.SerializeToElement(new{original.Id}),"restricted-job"),ct);
+        var lease=await queue.TryLeaseAsync(Guid.NewGuid(),new[]{type},TimeSpan.FromMinutes(2),ct);
+        Assert.NotNull(lease);
+        Guid derivativeId;
+        await using(var c=await runtime.OpenConnectionAsync(ct))
+        await using(var tx=await c.BeginTransactionAsync(ct))
+        {
+            var current=await PostgresJobQueue.LockActiveForPublicationAsync(c,tx,lease!,ct);
+            await auth.RequirePublicationAsync(c,tx,p,scope,"compression.create",original.Id,ct);
+            Assert.NotNull(await PostgresAssetCatalog.GetForUpdateAsync(c,tx,scope,original.Id,ct));
+            await quota.CommitForPublicationAsync(c,tx,reserved,3,ct);
+            derivativeId=(await PostgresAssetCatalog.RegisterWithinAsync(c,tx,
+                new(scope,"derivative","compression","restricted-result",3,"ready",new string('c',64)),ct)).Id;
+            await auth.RequirePublicationAsync(c,tx,p,scope,"compression.create",original.Id,ct);
+            await PostgresJobQueue.CompletePublicationAsync(c,tx,current,ct);
+            await tx.CommitAsync(ct);
+        }
+        Assert.Equal(3L,(await quota.FindAsync(request,ct))!.ActualBytes);
+        Assert.Equal(prior.DerivativeBytes+3,(await quota.GetUsageAsync(scope,ct)).DerivativeBytes);
+        Assert.NotNull(await catalog.GetAsync(scope,derivativeId,ct));
+        await queue.CancelAsync(scope,job.Id,ct);
+        Assert.Equal(JobState.Succeeded,(await queue.GetAsync(scope,job.Id,ct))!.State);
         await identity.LogoutAsync(p,ct);
         Assert.Null(await identity.AuthenticateAsync(token.AccessToken,ct));
     }

@@ -60,6 +60,20 @@ public static class ProtectedLocalSecrets
         {
             service,new(WellKnownSidType.LocalSystemSid,null),new(WellKnownSidType.BuiltinAdministratorsSid,null)
         };
+        // The actual lane02 SCM service uses the fixed virtual account
+        // NT SERVICE\\MarbGateway. Permit its ACEs during an elevated local
+        // administrative operation, not arbitrary configured SIDs. Under the
+        // service token itself, its SID is already the current user above.
+        if(new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        {
+            try
+            {
+                var serviceSid=(SecurityIdentifier)new NTAccount("NT SERVICE","MarbGateway")
+                    .Translate(typeof(SecurityIdentifier));
+                allowed.Add(serviceSid);
+            }
+            catch(IdentityNotMappedException) { /* service not installed yet */ }
+        }
         FileSystemSecurity security=info is DirectoryInfo d?d.GetAccessControl():((FileInfo)info).GetAccessControl();
         if(security.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner||!allowed.Contains(owner))throw Invalid();
         foreach(FileSystemAccessRule rule in security.GetAccessRules(true,true,typeof(SecurityIdentifier)))

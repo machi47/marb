@@ -1,4 +1,7 @@
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Runtime.Versioning;
 using System.Security.Cryptography.X509Certificates;
 using Marb.Contracts;
 using Marb.Modules.Authorization;
@@ -11,6 +14,7 @@ namespace Marb.Security.Tests;
 public sealed class ProtectedKeyRingTests
 {
     public static bool Linux=>OperatingSystem.IsLinux();
+    public static bool Windows=>OperatingSystem.IsWindows();
     [Fact]
     public void UnconfiguredKeyRingFailsClosed()=>
         Assert.Throws<InvalidOperationException>(()=>ProtectedKeyRing.Open(new ProtectedKeyRingOptions()));
@@ -122,6 +126,63 @@ public sealed class ProtectedKeyRingTests
             File.CreateSymbolicLink(link,runtime);
             settings["Marb:Database:RuntimeConnectionFile"]=link;
             Assert.Throws<InvalidOperationException>(()=>ProtectedLocalSecrets.ReadConnection(Config(),false));
+        }
+        finally{Directory.Delete(root,true);}
+    }
+    [Fact(Skip="Requires actual Windows filesystem ACLs.",SkipUnless=nameof(Windows))]
+    [SupportedOSPlatform("windows")]
+    public void WindowsPrivateAclAndSplitRingRoundTrip()
+    {
+        using var identity=WindowsIdentity.GetCurrent();
+        var user=identity.User??throw new InvalidOperationException("Fixture identity has no SID.");
+        var root=Path.Combine(Path.GetTempPath(),"marb-win-acl-fixture-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var security=new DirectorySecurity();
+            security.SetOwner(user);
+            security.SetAccessRuleProtection(true,false);
+            security.AddAccessRule(new FileSystemAccessRule(user,FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
+            new DirectoryInfo(root).SetAccessControl(security);
+            var provider=Path.Combine(root,"provider");Directory.CreateDirectory(provider);
+            var locator=Path.Combine(root,"locator");Directory.CreateDirectory(locator);
+            var pfx=Path.Combine(root,"wrapping.pfx");
+            var pass=Path.Combine(root,"wrapping.pass");
+            var password=IdentityRules.NewToken();
+            using(var rsa=RSA.Create(3072))
+            using(var cert=new CertificateRequest("CN=synthetic Marb Windows key",rsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1)
+                .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddDays(1)))
+            {
+                var bytes=cert.Export(X509ContentType.Pfx,password);
+                try{File.WriteAllBytes(pfx,bytes);}
+                finally{CryptographicOperations.ZeroMemory(bytes);}
+                File.WriteAllText(pass,password);
+            }
+            Assert.Equal(password,ProtectedLocalSecrets.ReadText(pass,4096));
+            var settings=new Dictionary<string,string?>{
+                ["Marb:Security:ProviderKeyRingPath"]=provider,
+                ["Marb:Security:LocatorKeyRingPath"]=locator,
+                ["Marb:Security:KeyEncryptionCertificatePath"]=pfx,
+                ["Marb:Security:KeyEncryptionPasswordFile"]=pass};
+            var config=new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+            var scope=new OwnerScope(Guid.NewGuid(),ScopeKind.PrivateUser,Guid.NewGuid());
+            var synthetic=IdentityRules.NewToken();
+            string ciphertext;
+            using(var ring=ProtectedKeyRing.OpenForHost(config))
+                ciphertext=new DataProtectionCredentialCipher(ring.Provider).Protect(scope,"nextcloud","fixture-user",synthetic);
+            Assert.NotEmpty(Directory.GetFiles(provider,"*.xml"));
+            using(var reopened=ProtectedKeyRing.OpenForHost(config))
+                Assert.Equal(synthetic,new DataProtectionCredentialCipher(reopened.Provider).Unprotect(scope,"nextcloud","fixture-user",ciphertext));
+            // An actual unexpected ACL entry must fail; do not weaken the host
+            // validation to make the test work. Only fixture directory touched.
+            var file=new FileInfo(pass);
+            var acl=file.GetAccessControl();
+            acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid,null),
+                FileSystemRights.Read,AccessControlType.Allow));
+            file.SetAccessControl(acl);
+            Assert.Throws<InvalidOperationException>(()=>ProtectedLocalSecrets.ReadText(pass,4096));
+            Assert.Throws<InvalidOperationException>(()=>ProtectedKeyRing.OpenForHost(config));
         }
         finally{Directory.Delete(root,true);}
     }
