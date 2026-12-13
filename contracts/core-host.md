@@ -58,3 +58,19 @@ Three invariant projects have actual generated NuGet lockfiles from Linux stage-
 - Marb.Persistence: 80bbc8915f256bfffa16f90a8c1155e9e01b07f03b3ff6a934ec8755efbd6fa1
 
 API and test project graphs differ between composition stages. Do not reuse those differing locks or invent hashes; lane 12 must generate and qualify locks for the final assembled profile and coordinate a profile-specific approach if standalone graph remains supported.
+
+## Windows SCM composition (PR27 follow-up)
+
+The canonical Marb.Api.exe supports the exact host-owned registration contract (lane 02):
+
+```text
+--Marb:Host:WindowsServiceEnabled=true --Marb:Host:WindowsConfigurationPath=<actual CommonApplicationData>/Marb/gateway/runtime.json
+```
+
+The real SCM command quotes the second argument as a single argument. The path must equal WindowsGatewayDeployment.DefaultPath and both arguments must be exact; no additional flags. Requires actual Windows SCM context and the configured NT SERVICE\\MarbGateway virtual account. No alternate explicit module composition or ambient appsettings/environment service mode; production builder uses the immutable executable directory, clears ambient configuration and accepts only the peer descriptor's fixed configuration values. AddWindowsService uses MarbGateway service name. The host-owned runtime descriptor and separate ingress binding must agree on server UUID and SID. The actual nonexportable machine TLS leaf is loaded by WindowsIngressCertificateStore; host validates separately escrowed key-encryption PFX digest/key, and the gateway uses lane 08's checked persistent provider and locator rings. No runtime migration secret, no auto-start/registration by the gateway. Schema v1 does not carry provider origins/storage policy; those capabilities remain unavailable until a qualified protected topology configuration is supplied. Do not pass arbitrary provider config by SCM CLI/env. Host installer owns ACLs and actual activation, lane12 qualifies service boot. Linux direct PFX ingress and maintenance commands remain separate.
+
+## Actual module-owned database privilege participants
+
+RuntimePrivilegeParticipant in Marb.Persistence has Id, GrantAsync(NpgsqlDataSource, expectedServerId, role, ct) and VerifyAsync(NpgsqlDataSource, expectedServerId, ct). The actual default composition and maintenance operator register the same selected modules, order core first, identity second, then feature IDs ordinal. Identity uses lane08 SecurityDatabasePrivileges actual methods; photos use lane04 PhotoDatabasePrivileges; compression registers its actual lane07 CompressionDatabasePrivileges participant (required when selected). Duplicates or conflicting owner implementations fail. Each participant owns only its schema and uses its own transaction; partial grant failures require explicit operator repair, not a claim of atomic multi-schema DDL. The actual running restricted login must pass read-only verification before readiness. No broad DML, no immutable audit/identity/ledger writes, no role escalation. Runtime-only startup and feature grants require matching migration manifest, actual selected modules and fixed UUID. The gateway's injected IJobExecutionGate checks CoreRuntime.ProbeAsync for job operations; no work is leased while not ready, renewal/completion refuse, and lookup throws 503 instead of reporting nonexistent jobs. Trusted direct persistence tests may construct queue without gateway gate; production DI never does.
+
+PR27 qualification must use exact assembled current peer revisions. Actual restricted-role tests exercise missing grants -> blocked readiness/queue -> owner provisioning -> TLS authentication, then conditional real host admin/member routes using only synthetic IPC. Windows actual service-manager execution, machine key ACL and real providers require independent integration tests.
