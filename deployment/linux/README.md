@@ -35,3 +35,6 @@ Nextcloud maintenance: marb-files-cron.timer schedules host.py files-cron as a s
 
 ### Explicit external data volume example
 After mounting the intended filesystem at a stable root-owned mountpoint and independently verifying its UUID, use `sudo bash deployment/linux/install.sh --data-root /mnt/marb-disk/data --data-mount /mnt/marb-disk --data-uuid YOUR-FILESYSTEM-UUID` (replace placeholder with exact UUID; add prerequisite flag if needed). Reruns must supply the same pin. `findmnt --target /mnt/marb-disk --output TARGET,UUID,FSTYPE` is read-only. An existing unpinned installation is not silently re-pinned. Upgrade from a pinned source requires `--target-mount` and `--target-uuid` for the new root even on the same filesystem; rollback restores the original pin and refuses if its volume is absent. Do not use mount IDs/device names as stable identities or assume cloned UUIDs establish independence. Physical missing-disk reboot and hot-unplug qualification remain open.
+
+### Clean WSL seed artifact
+The source builder and first-boot service are in [wsl/README.md](wsl/README.md). They avoid exporting initialized secrets and state, require reviewed exact base/package inputs, and prepare the imported VHD before starting the stack. Actual artifact build and WSL2 boot qualification are still pending.

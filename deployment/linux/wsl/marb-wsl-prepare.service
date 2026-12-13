@@ -1,0 +1,16 @@
+[Unit]
+Description=Initialize Marb WSL seed once
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target local-fs.target
+Before=marb-stack.service
+PartOf=marb-stack.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /opt/marb-host/wsl_prepare.py
+TimeoutStartSec=5h
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
