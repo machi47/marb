@@ -75,6 +75,7 @@ public sealed class FilesModule : IMarbModule
             await service.MoveAsync(body,Key(http),ct));
         group.MapPost("/copy",async (CopyFile body,HttpContext http,UploadService service,CancellationToken ct)=>
             await service.CopyAsync(body,Key(http),ct));
+        group.MapGet("/uploads",async(string? cursor,int? limit,UploadService service,CancellationToken ct)=>await service.ListAsync(cursor,limit,ct));
         group.MapPost("/uploads",async (BeginUpload body,HttpContext http,UploadService service,CancellationToken ct)=>
             await service.BeginAsync(body,Key(http),ct));
         group.MapGet("/uploads/{id:guid}",async (Guid id,UploadService service,CancellationToken ct)=>await service.GetAsync(id,ct));

@@ -2,20 +2,26 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Marb.Contracts;
 using Marb.Modules.Quotas;
+using Microsoft.AspNetCore.DataProtection;
 
 namespace Marb.Modules.Files;
 
 public sealed record BeginUpload(string? folder,string name,long SizeBytes,string sha256);
 public sealed record UploadStatus(Guid id,long sizeBytes,long receivedBytes,int chunkBytes,string state,FileEntry? file);
+public sealed record UploadRecoveryEntry(Guid id,string name,long sizeBytes,long receivedBytes,string state,
+    DateTimeOffset? expiresAt,bool canCancel,bool requiresReconciliation);
+internal sealed record UploadCursor(OwnerScope Scope,string Binding,Guid After);
 internal sealed record UploadRecord(Guid Id,OwnerScope Scope,string Binding,string Key,string ParentPath,string ParentId,string Name,long Size,
     string Sha256,long Received,string Phase,Guid? OriginalReservation,Guid? TemporaryReservation,
-    DateTimeOffset? Expires,string? StageId,string? StageTag,Guid? CatalogId,FileEntry? Result);
+    DateTimeOffset? Expires,string? StageId,string? StageTag,Guid? CatalogId,FileEntry? Result,
+    bool? OriginalAttempted=null,bool? TemporaryAttempted=null,bool? StageAttempted=null);
 
 /// <summary>Resumable append-only gateway upload. No overwrite. All state transitions
 /// persist before an irreversible provider effect; a lost response is reconciled on retry.</summary>
 public sealed class UploadService(FilesConfiguration config,FileJournal journal,FilesAccess access,NextcloudDav dav,
-    IQuotaReservations quotas,IAssetCatalog catalog,QuotaLedger quotaLedger,FileAssets assets)
+    IQuotaReservations quotas,IAssetCatalog catalog,QuotaLedger quotaLedger,FileAssets assets,IDataProtectionProvider protection)
 {
+    private readonly IDataProtector uploadCursors=protection.CreateProtector("Marb.Files.UploadCursor.v1");
     private static readonly TimeSpan Lifetime=TimeSpan.FromHours(24);
     private static readonly SemaphoreSlim FinishSlots=new(4);
     private static readonly SemaphoreSlim AppendSlots=new(8);
@@ -99,18 +105,21 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
         if(old is not null && old.Phase!="starting")return View(old);
         await access.EnsureFreeNameAsync(c,parent.Path,name,ct);
         var r=old??new UploadRecord(id,c.Scope,c.Binding,keyHash,parent.Path,parent.ProviderId,name,request.SizeBytes,hash,0,
-            "starting",null,null,null,null,null,null,null);
+            "starting",null,null,null,null,null,null,null,false,false,false);
+        // Persist before each external reservation call. A missing receipt after
+        // interruption is unknown, not evidence of zero reserved bytes.
+        r=r with{OriginalAttempted=true};
         await SaveAsync(c,r,ct);
         long reserve=r.Size; // Lane 08 accepts zero-byte reservations.
         var original=await quotas.ReserveAsync(new ReservationRequest(c.Scope,reserve,StorageClass.Original,
             "files-original-"+keyHash,Lifetime),ct);
-        if(original.Scope!=c.Scope||original.State!=ReservationState.Pending||original.Bytes<reserve)
+        if(original.Scope!=c.Scope||original.State!=ReservationState.Pending||original.Bytes!=reserve||original.Class!=StorageClass.Original||original.IdempotencyKey!="files-original-"+keyHash||(r.OriginalReservation is Guid savedOriginal&&savedOriginal!=original.Id))
             throw new MarbException(409,"files_reservation_invalid","Original storage reservation is not pending.");
-        r=r with{OriginalReservation=original.Id,Expires=original.ExpiresAt};
+        r=r with{OriginalReservation=original.Id,Expires=original.ExpiresAt,TemporaryAttempted=true};
         await SaveAsync(c,r,ct);
         var temporary=await quotas.ReserveAsync(new ReservationRequest(c.Scope,reserve,StorageClass.Temporary,
             "files-temp-"+keyHash,Lifetime),ct);
-        if(temporary.Scope!=c.Scope||temporary.State!=ReservationState.Pending||temporary.Bytes<reserve)
+        if(temporary.Scope!=c.Scope||temporary.State!=ReservationState.Pending||temporary.Bytes!=reserve||temporary.Class!=StorageClass.Temporary||temporary.IdempotencyKey!="files-temp-"+keyHash||(r.TemporaryReservation is Guid savedTemporary&&savedTemporary!=temporary.Id))
             throw new MarbException(409,"files_reservation_invalid","Temporary storage reservation is not pending.");
         r=r with{TemporaryReservation=temporary.Id,Expires=original.ExpiresAt<temporary.ExpiresAt?original.ExpiresAt:temporary.ExpiresAt};
         await SaveAsync(c,r,ct);
@@ -118,7 +127,8 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
         {
             if(stream.Length!=0)throw new MarbException(503,"files_journal_invalid","Unexpected upload bytes.");
         }
-        r=r with{Phase="receiving"};
+        // Only newly created journals prove no provider write has begun.
+        r=r with{Phase="receiving",StageAttempted=r.StageAttempted??(old is null?false:null)};
         await SaveAsync(c,r,ct);
         return View(r);
     }
@@ -220,8 +230,12 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                 var stage=await dav.StatStageAsync(c.Account,id,ct);
                 if(stage is null)
                 {
+                    if(r.StageAttempted!=false)
+                        throw new MarbException(409,"files_stage_reconcile_required","A previous provider write may still be unresolved. No new provider write was started.");
                     await access.RevalidateAsync(c,"files.create",ct);
                     await RequirePendingAsync(c,r,ct);
+                    r=r with{StageAttempted=true};
+                    await SaveAsync(c,r,ct);
                     stream.Position=0;
                     await dav.PutStageAsync(c.Account,id,stream,r.Size,ct);
                     stage=await dav.StatStageAsync(c.Account,id,ct)??throw new MarbException(503,"files_stage_missing","Provider staging file is missing.");
@@ -231,7 +245,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                 using(var response=await dav.ReadStageAsync(c.Account,id,tag,ct))
                 await using(var read=await response.Content.ReadAsStreamAsync(ct))
                     VerifyHash(await ReadHashAsync(read,r.Size,ct),r.Sha256);
-                r=r with{Phase="staged",StageId=stage.ProviderId,StageTag=stage.ETag};
+                r=r with{Phase="staged",StageId=stage.ProviderId,StageTag=stage.ETag,StageAttempted=true};
                 await SaveAsync(c,r,ct);
             }
             if(r.Phase=="staged")
@@ -368,16 +382,59 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
         finally{CopySlots.Release();}
     }
 
+    public async Task<Page<UploadRecoveryEntry>> ListAsync(string? token,int? requested,CancellationToken ct)
+    {
+        var c=await access.GetAsync("files.create",ct);
+        int limit=requested??50;
+        if(limit is <1 or >100)throw new MarbException(400,"files_invalid_limit","Limit must be 1–100.");
+        Guid after=Guid.Empty;
+        if(token is not null)
+        {
+            try
+            {
+                if(token.Length>4096)throw new CryptographicException();
+                var state=JsonSerializer.Deserialize<UploadCursor>(uploadCursors.Unprotect(token))??throw new JsonException();
+                if(state.Scope!=c.Scope||state.Binding!=c.Binding)throw new CryptographicException();
+                after=state.After;
+            }
+            catch(Exception e) when(e is CryptographicException or JsonException or FormatException)
+            {throw new MarbException(400,"files_invalid_cursor","Invalid upload cursor.");}
+        }
+        await using var lease=await journal.LockAsync(c.Scope,ct);
+        var entries=new List<UploadRecoveryEntry>();
+        int count=0;
+        foreach(var path in Directory.EnumerateFiles(journal.ScopeDirectory(c.Scope),"*.json",SearchOption.TopDirectoryOnly))
+        {
+            ct.ThrowIfCancellationRequested();
+            if(++count>20000)throw new MarbException(413,"files_listing_limit","Transfer journal exceeds supported bounds.");
+            if(!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path),"N",out var id))continue;
+            var record=await FileJournal.ReadAsync<UploadRecord>(path,ct);
+            if(record is null||record.Scope!=c.Scope||record.Id!=id||record.Binding!=c.Binding||record.Phase is "complete" or "cancelled"||id.CompareTo(after)<=0)continue;
+            var canCancel=UploadRecoveryPolicy.CanCancel(record.Phase,record.OriginalReservation,record.TemporaryReservation,
+                record.OriginalAttempted,record.TemporaryAttempted,record.StageAttempted,record.StageId,record.StageTag);
+            var needsReconciliation=(!canCancel&&record.Phase is "starting" or "receiving" or "staged" or "cancelling")
+                ||record.Phase is "charging" or "charged" or "published" or "catalogued";
+            entries.Add(new UploadRecoveryEntry(record.Id,record.Name,record.Size,record.Received,record.Phase,
+                record.Expires,canCancel,needsReconciliation));
+        }
+        var page=entries.OrderBy(x=>x.id).Take(limit+1).ToArray();
+        var items=page.Take(limit).ToArray();
+        return new Page<UploadRecoveryEntry>(items,page.Length>limit?
+            uploadCursors.Protect(JsonSerializer.Serialize(new UploadCursor(c.Scope,c.Binding,items[^1].id))):null);
+    }
+
     public async Task<UploadStatus> CancelAsync(Guid id,CancellationToken ct)
     {
         var c=await access.GetAsync("files.create",ct);
         await using var lease=await journal.LockAsync(c.Scope,ct);
         var r=await LoadAsync(c,id,ct);
-        await ParentAsync(c,r,ct);
+        // The transfer belongs to the private scope, not to a surviving folder.
+        // Cancellation must still be possible if the destination was moved.
         if(r.Phase=="cancelled")return View(r);
-        // Charging is deliberately irreversible until the shared compensation contract exists.
-        if(r.Phase is not ("starting" or "receiving" or "staged" or "cancelling"))
-            throw new MarbException(409,"files_reconcile_required","Upload may already be charged or published; retry finalization.");
+        await access.RevalidateAsync(c,"files.create",ct);
+        if(!UploadRecoveryPolicy.CanCancel(r.Phase,r.OriginalReservation,r.TemporaryReservation,
+            r.OriginalAttempted,r.TemporaryAttempted,r.StageAttempted,r.StageId,r.StageTag))
+            throw new MarbException(409,"files_reconcile_required","Quota or provider write outcome is unresolved. No reservation was released.");
         r=r with{Phase="cancelling"};
         await SaveAsync(c,r,ct);
         var stage=await dav.StatStageAsync(c.Account,id,ct);
@@ -385,7 +442,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
         {
             // Only this upload's generated stage, never a user path. If we have
             // already persisted an identity, refuse to delete a replaced object.
-            if(r.StageId is not null && (r.StageId!=stage.ProviderId||r.StageTag!=stage.ETag))
+            if(r.StageId is null||r.StageTag is null||r.StageId!=stage.ProviderId||r.StageTag!=stage.ETag)
                 throw new MarbException(409,"files_stage_reconcile_required","Provider staging cleanup requires reconciliation.");
             await access.RevalidateAsync(c,"files.create",ct);
             await dav.DeleteStageAsync(c.Account,id,FilesAccess.StrongTag(stage.ETag),ct);
@@ -394,13 +451,13 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
         if(r.OriginalReservation is Guid original)
         {
             var result=await quotas.ReleaseAsync(c.Scope,original,ct);
-            if(result.State is not (ReservationState.Released or ReservationState.Expired))
+            if(result.Scope!=c.Scope||result.State!=ReservationState.Released)
                 throw new MarbException(503,"files_reservation_invalid","Original reservation needs reconciliation.");
         }
         if(r.TemporaryReservation is Guid temporary)
         {
             var result=await quotas.ReleaseAsync(c.Scope,temporary,ct);
-            if(result.State is not (ReservationState.Released or ReservationState.Expired))
+            if(result.Scope!=c.Scope||result.State!=ReservationState.Released)
                 throw new MarbException(503,"files_reservation_invalid","Temporary reservation needs reconciliation.");
         }
         r=r with{Phase="cancelled"};
