@@ -29,7 +29,7 @@ internal static class PhotoRuntimeFixture
     private const string Base="/api/v1/photos";
     // A deterministic, valid 1x1 PNG. Both accounts deliberately upload identical bytes.
     private static readonly byte[] Bytes=Convert.FromBase64String(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==");
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1sAAAAASUVORK5CYII=");
 
     private static async Task<SessionTokens> LoginAsync(HttpClient client,string user,CancellationToken ct)
     {

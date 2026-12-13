@@ -18,14 +18,18 @@ internal sealed class PhotoFixtureEngine : IAsyncDisposable
 {
     internal sealed record Account(Guid Id,string Key);
     private sealed record Item(Guid Id,Guid Owner,byte[] Bytes,bool Favorite);
-    private readonly WebApplication app;
+    private readonly WebApplication? app;
     public Uri Origin {get;}
     public Account Owner {get;}
     public Account Member {get;}
-    private PhotoFixtureEngine(WebApplication app,Uri origin,Account owner,Account member)
+    private PhotoFixtureEngine(WebApplication? app,Uri origin,Account owner,Account member)
     {this.app=app;Origin=origin;Owner=owner;Member=member;}
     public static async Task<PhotoFixtureEngine> StartAsync(CancellationToken ct)
     {
+        if(Environment.GetEnvironmentVariable("MARB_PHOTOS_LIVE_DISPOSABLE")=="1")
+            return await StartLiveAsync(ct);
+        if(Environment.GetEnvironmentVariable("MARB_PHOTOS_LIVE_ORIGIN") is not null)
+            throw new InvalidOperationException("Live fixture requires explicit disposable opt-in.");
         Account NewAccount()=>new(Guid.NewGuid(),Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
         var owner=NewAccount();var member=NewAccount();
         var accounts=new[]{owner,member};
@@ -78,5 +82,68 @@ internal sealed class PhotoFixtureEngine : IAsyncDisposable
         }
         catch{await app.DisposeAsync();throw;}
     }
-    public async ValueTask DisposeAsync(){try{await app.StopAsync();}finally{await app.DisposeAsync();}}
+    // The external runner owns the fresh, digest-pinned engine and both accounts.
+    // Never use household data or accept a non-loopback endpoint.
+    private static async Task<PhotoFixtureEngine> StartLiveAsync(CancellationToken ct)
+    {
+        if(!Uri.TryCreate(Environment.GetEnvironmentVariable("MARB_PHOTOS_LIVE_ORIGIN"),UriKind.Absolute,out var origin)||
+            origin.Scheme!="http"||origin.Host!="127.0.0.1"||origin.IsDefaultPort||
+            origin.AbsolutePath!="/"||origin.UserInfo.Length!=0||origin.Query.Length!=0||origin.Fragment.Length!=0)
+            throw new InvalidOperationException("Expected a disposable loopback Immich origin.");
+        Account Read(string prefix)
+        {
+            if(!Guid.TryParse(Environment.GetEnvironmentVariable(prefix+"_ID"),out var id)||id==Guid.Empty||
+                Environment.GetEnvironmentVariable(prefix+"_KEY") is not {Length:>0 and <=1024} secret||
+                secret.Any(char.IsControl))
+                throw new InvalidOperationException("Missing disposable provider account.");
+            return new(id,secret);
+        }
+        var owner=Read("MARB_PHOTOS_LIVE_OWNER");
+        var member=Read("MARB_PHOTOS_LIVE_MEMBER");
+        if(owner.Id==member.Id||owner.Key==member.Key)throw new InvalidOperationException("Expected two distinct provider accounts.");
+        using var handler=new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false};
+        using var client=new HttpClient(handler){BaseAddress=origin,Timeout=TimeSpan.FromSeconds(15)};
+        async Task<JsonDocument> ReadJson(string path,Account? account)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Get,path);
+            if(account is not null)request.Headers.Add("x-api-key",account.Key);
+            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
+            if(!response.IsSuccessStatusCode)throw new InvalidOperationException("Live fixture endpoint rejected: "+path);
+            await using var stream=await response.Content.ReadAsStreamAsync(ct);
+            using var buffer=new MemoryStream();
+            var chunk=new byte[4096];
+            int count;
+            while((count=await stream.ReadAsync(chunk,ct))!=0)
+            {
+                if(buffer.Length+count>1024*1024)throw new InvalidOperationException("Unexpected fixture response size.");
+                buffer.Write(chunk,0,count);
+            }
+            return JsonDocument.Parse(buffer.ToArray());
+        }
+        using(var version=await ReadJson("/api/server/version",null))
+        {
+            var v=version.RootElement;
+            if(v.GetProperty("major").GetInt32()!=3||v.GetProperty("minor").GetInt32()!=4||v.GetProperty("patch").GetInt32()!=2)
+                throw new InvalidOperationException("Provider version differs from adapter pin.");
+        }
+        foreach(var account in new[]{owner,member})
+        {
+            using var me=await ReadJson("/api/users/me",account);
+            if(me.RootElement.GetProperty("id").GetGuid()!=account.Id||
+                me.RootElement.GetProperty("isAdmin").GetBoolean())
+                throw new InvalidOperationException("Provider account identity or privilege mismatch.");
+            foreach(var trashed in new[]{"false","true"})
+            {
+                using var stats=await ReadJson("/api/assets/statistics?isTrashed="+trashed,account);
+                if(stats.RootElement.GetProperty("total").GetInt64()!=0)
+                    throw new InvalidOperationException("Live fixture requires fresh empty accounts.");
+            }
+        }
+        return new PhotoFixtureEngine(null,origin,owner,member);
+    }
+    public async ValueTask DisposeAsync()
+    {
+        if(app is null)return;
+        try{await app.StopAsync();}finally{await app.DisposeAsync();}
+    }
 }
