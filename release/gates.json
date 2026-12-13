@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "requiredGates": [
+    "source-provenance",
+    "linux-build",
+    "windows-build",
+    "android-apk",
+    "web-build",
+    "contract-tests",
+    "security-isolation",
+    "real-photo-upload",
+    "real-file-transfer",
+    "real-media-playback",
+    "quota-concurrency",
+    "clean-linux-install",
+    "clean-windows-install-wsl",
+    "upgrade-rollback",
+    "service-restart-recovery",
+    "verified-backup-restore",
+    "android-physical-device",
+    "windows-reboot-gaming",
+    "dependency-license-sbom",
+    "reproducibility"
+  ],
+  "note": "Development reports never satisfy product gates automatically. Integration owner must independently validate evidence on the same exact commit."
+}
