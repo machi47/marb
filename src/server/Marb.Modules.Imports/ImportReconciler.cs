@@ -100,7 +100,15 @@ internal sealed class ImportReconciler(IServiceScopeFactory scopes, IOptions<Imp
         }
         if (job.State is not (JobState.Cancelled or JobState.Failed)) return;
         if (state.ChargeStarted || state.HasFinal || state.HasCommitted)
-            return; // retained, hidden from result endpoint; manual/provider-accounting recovery required
+        {
+            if (state.ChargeStarted && !state.HasFinal && !state.HasSealed &&
+                (state.HasCommitted || await state.ReadCompensationAsync(ct) is not null))
+                await ImportCompensation.ReconcileAsync(state, job,
+                    services.GetRequiredService<IQuotaReservations>(),
+                    services.GetRequiredService<IImportReservationGuard>(),
+                    services.GetRequiredService<IAssetCatalog>(), ct);
+            return;
+        }
         state.DeleteUnchargedOutput();
         var quota = services.GetRequiredService<IQuotaReservations>();
         await quota.ReleaseAsync(intent.Scope, intent.Reservation, ct);

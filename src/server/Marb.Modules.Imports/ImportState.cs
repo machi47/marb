@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Marb.Contracts;
 
@@ -188,6 +189,77 @@ internal sealed class ImportState : IAsyncDisposable
         if (Directory.Exists(path)) throw Invalid();
         // A torn zero-length marker is still treated as an ambiguous charge.
         return File.Exists(path);
+    }
+
+    internal async Task<ImportCompensationRecord?> ReadCompensationAsync(CancellationToken ct)
+    {
+        var path = Path.Combine(_state, "compensation.json");
+        CheckIfExists(path);
+        if (!File.Exists(path)) return null;
+        if (new FileInfo(path).Length is < 1 or > 8192) throw Invalid();
+        var record = JsonSerializer.Deserialize<ImportCompensationRecord>(await File.ReadAllTextAsync(path, ct));
+        return record is not null && record.ValidFor(Intent) ? record : throw Invalid();
+    }
+    internal async Task WriteCompensationAsync(ImportCompensationRecord record, CancellationToken ct)
+    {
+        if (!ChargeStarted || HasFinal || HasSealed || !record.ValidFor(Intent)) throw Invalid();
+        var previous = await ReadCompensationAsync(ct);
+        if (previous is null && (!HasCommitted || record.DeletionObservedAt is not null) ||
+            previous is not null && ((previous with { DeletionObservedAt = record.DeletionObservedAt }) != record ||
+                previous.DeletionObservedAt is not null && previous.DeletionObservedAt != record.DeletionObservedAt))
+            throw Invalid();
+        if (previous == record) return;
+        var target = Path.Combine(_state, "compensation.json");
+        CheckIfExists(target);
+        var temp = Path.Combine(_state, "compensation-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            await using (var f = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 4096, FileOptions.Asynchronous))
+            {
+                await JsonSerializer.SerializeAsync(f, record, cancellationToken: ct);
+                await f.FlushAsync(ct); f.Flush(true);
+            }
+            File.Move(temp, target, overwrite: previous is not null);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+    internal async Task DeleteCommittedForCompensationAsync(ImportCompensationRecord record, CancellationToken ct)
+    {
+        if (!ChargeStarted || HasFinal || HasSealed || !record.ValidFor(Intent) ||
+            await ReadCompensationAsync(ct) != record) throw Invalid();
+        if (!HasCommitted) return;
+        if (record.DeletionObservedAt is not null) throw Invalid(); // data reappeared after recorded deletion
+        var name = "media" + record.Receipt.Extension;
+        var entries = Directory.EnumerateFileSystemEntries(Committed).Take(3).ToArray();
+        foreach (var path in entries)
+        {
+            RejectLink(path);
+            if (!File.Exists(path) || Path.GetFileName(path) != name && Path.GetFileName(path) != "receipt.json")
+                throw Invalid();
+        }
+        var receiptPath = Path.Combine(Committed, "receipt.json");
+        if (File.Exists(receiptPath))
+        {
+            if (new FileInfo(receiptPath).Length is < 1 or > 4096 ||
+                JsonSerializer.Deserialize<ImportWorker.Receipt>(await File.ReadAllTextAsync(receiptPath, ct)) != record.Receipt)
+                throw Invalid();
+        }
+        var payload = Path.Combine(Committed, name);
+        if (File.Exists(payload))
+        {
+            await using var stream = new FileStream(payload, FileMode.Open, FileAccess.Read, FileShare.Read,
+                128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            if (stream.Length != record.Receipt.Bytes ||
+                Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct)) != record.Receipt.Sha256)
+                throw Invalid();
+        }
+        ct.ThrowIfCancellationRequested();
+        // The durable compensation intent records the previously verified bytes.
+        // A partial deletion after a crash is resumed only for these exact files.
+        foreach (var path in entries) File.Delete(path);
+        Directory.Delete(Committed);
+        if (HasCommitted || HasFinal || HasSealed) throw Invalid();
     }
 
     public async Task<Guid?> ReadAssetIdAsync(CancellationToken ct)

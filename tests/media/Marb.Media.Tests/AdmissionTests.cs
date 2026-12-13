@@ -151,6 +151,7 @@ public sealed class AdmissionTests : IDisposable
                 throw new MarbException(409, "test_reservation_unavailable", "Fixture hold unavailable.");
             return Task.FromResult(Stored);
         }
+        public Task RecordDeletionAsync(OwnerScope owner, long bytes, string key, DateTimeOffset observedAt, CancellationToken ct) => throw new NotSupportedException();
         public Task<Reservation> CommitAsync(OwnerScope scope, Guid id, long actualBytes, CancellationToken ct) => throw new NotSupportedException();
         public Task<Reservation> ReleaseAsync(OwnerScope scope, Guid id, CancellationToken ct) => throw new NotSupportedException();
         public Task<StorageUsage> GetUsageAsync(OwnerScope scope, CancellationToken ct) => throw new NotSupportedException();
