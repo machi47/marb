@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>Marb.FixtureBaseline</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../../src/server/Marb.Modules.Quotas/Marb.Modules.Quotas.csproj" />
+    <ProjectReference Include="../../../src/server/Marb.Modules.Identity/Marb.Modules.Identity.csproj" />
+    <ProjectReference Include="../../../src/server/Marb.Contracts/Marb.Contracts.csproj" />
+  </ItemGroup>
+</Project>
