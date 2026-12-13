@@ -1,15 +1,25 @@
 # Core gateway development
-SDK 10.0.405, PostgreSQL 18.7, Npgsql 10.0.4, ASP.NET OpenAPI 10.0.16. Versions verified against official release/NuGet listings 2026-12-12. Core DB separate from upstream engine databases. Use a disposable DB; do not run tests on real household data. No global build files changed (12 owns them).
-From src/server/Marb.Api, run with the pinned SDK and an existing fresh PostgreSQL database:
-  dotnet --version
-  dotnet build Marb.Api.csproj
-  ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://127.0.0.1:5080 ConnectionStrings__Marb='<synthetic DB connection string>' dotnet run --project Marb.Api.csproj --no-launch-profile
-PowerShell: set the same variables via $env:NAME before dotnet run.
-For a disposable local database: docker run --rm --name marb-core-dev -e POSTGRES_DB=marb_dev -e POSTGRES_USER=marb_dev -e POSTGRES_PASSWORD=<generated-test-only-password> -p 127.0.0.1:55432:5432 postgres:18.7. Image tag specified, digest not verified; 03/12 own deployment manifest/digest. No real credentials in tracked config. Do not expose PostgreSQL on the LAN. Configure ConnectionStrings__Marb with Host=127.0.0.1;Port=55432;Database=marb_dev;Username=marb_dev;Password=<test password>;Timeout=5;Command Timeout=15.
-  curl http://127.0.0.1:5080/health/live
-  curl http://127.0.0.1:5080/health/ready
-  curl http://127.0.0.1:5080/openapi/v1.json
-  curl -i http://127.0.0.1:5080/api/v1/server
-Last command must return 401 without a real session. Standalone core readiness covers migrations and DB, not household onboarding or provider qualification. Optional providers missing => unavailable. Identity and quota adapters are mandatory before real user traffic. No credentials, fake principal or fake engine.
-Production: provision real TLS certificate and HTTPS listener; direct plaintext is rejected outside Development loopback. Trusted proxy termination requires explicit reviewed configuration with lane 09/12. Set ConnectionStrings__MarbMigrations to a separate DDL-capable role when runtime role is limited; grant runtime only needed table/sequence permissions (no DDL). Bound timeout via Npgsql connection config. Disable parameter logging; never enable sensitive logs. Deployment role provisioning, secrets and certs are not part of this local setup.
-Module assembly: MarbEnableSecurityModules defaults true when all three lane 08 projects exist in the integrated checkout, otherwise false. Explicit compile-time references and BuiltInModules constructors use the real IdentityModule, AuthorizationModule and QuotaModule. Lane 12 owns assembly review, CI and explicit additional modules; can force -p:MarbEnableSecurityModules=true to detect missing projects. Program.Build accepts an explicit IMarbModule list for test/assembly; explicit empty list is diagnostic only. BuiltInModules registers exact lane 08 migrations; identical duplicated IDs/SQL/dependencies are accepted, divergent definitions fail. No private data or credential fallback. Modules use DatabaseMigration records with namespaced sortable IDs. Core applies known scripts transactionally with a database-wide advisory lock; do not mutate applied scripts. Provider module migration dependencies must be declared and coordinated, not inferred from arbitrary filenames.
+
+SDK 10.0.405, PostgreSQL 18.7, Npgsql 10.0.4, ASP.NET OpenAPI 10.0.16. Core database is separate from upstream engine databases. Use a disposable DB, never household data.
+
+From src/server/Marb.Api, with the pinned SDK and a fresh disposable PostgreSQL database:
+
+```sh
+dotnet --version
+dotnet build Marb.Api.csproj
+ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://127.0.0.1:5080 ConnectionStrings__Marb='<synthetic DB connection string>' dotnet run --project Marb.Api.csproj --no-launch-profile
+curl http://127.0.0.1:5080/health/live
+curl http://127.0.0.1:5080/health/ready
+curl http://127.0.0.1:5080/openapi/v1.json
+curl -i http://127.0.0.1:5080/api/v1/server
+```
+
+PowerShell: set the corresponding environment variables before running. Last request must return 401 without a real session. Development OpenAPI is loopback-only; production plaintext is rejected. The standalone gateway has no fake identity, quota, provider, or host adapter. Core readiness does not prove real household/provider qualification.
+
+For a disposable test PostgreSQL instance, use the CI-pinned postgres:18.7-alpine image digest recorded in lane 12's report; bind only loopback. Never expose PostgreSQL to the LAN or commit credentials. Bound Npgsql connection and command timeouts; do not enable parameter/sensitive logging.
+
+## Actual assembled deployment
+
+See [core host contract](../../../contracts/core-host.md) for the explicit module list, protected file configuration, private TLS ingress, database maintenance commands, runtime-only verification, host API, workload and lock evidence.
+
+The default executable selects compile-time module references, not dynamic loading. Real lane 08 security trio is required by the feature references. Runtime module overrides cannot invent missing modules. Files/media require protected persistent key rings. Modules register their own migrations, and the core migration runner deduplicates identical definitions, rejecting divergent IDs/checksums/dependencies. Do not mutate applied scripts. Use a separate DDL role only in the host-local maintenance process; give the gateway only the restricted runtime connection and expected database UUID. Lane 08 owns bootstrap, lane 02/03 installer/host protection, lane 09 ingress policy, lane 12 final assembly qualification. No full deployment claimed from standalone tests.
