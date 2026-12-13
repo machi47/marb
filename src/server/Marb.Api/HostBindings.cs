@@ -1,0 +1,179 @@
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+#if MARB_NETWORKING_MODULE
+using Marb.Modules.Networking.Gateway;
+#endif
+#if MARB_HOST_MODULE
+using Marb.Host.Shared;
+using Marb.Contracts;
+#endif
+
+/// Host-provisioned configuration only. Never create a plaintext key ring, generate
+/// a surprise certificate, infer a public listener, or grant an unconditional permit.
+/// Explicit Program.Build configure hooks remain available for verified host/test adapters.
+internal sealed class HostBindings : IDisposable
+{
+    private readonly List<X509Certificate2> certificates = [];
+    public static bool HasKeyConfiguration(IConfiguration configuration)
+    {
+        var section=configuration.GetSection("Marb:Security");
+        return !string.IsNullOrWhiteSpace(section["ProviderKeyRingPath"]) &&
+            !string.IsNullOrWhiteSpace(section["LocatorKeyRingPath"]) &&
+            !string.IsNullOrWhiteSpace(section["KeyEncryptionCertificatePath"]);
+    }
+    public static HostBindings Configure(WebApplicationBuilder builder,IReadOnlyList<Marb.Core.IMarbModule> modules)
+    {
+        var binding=new HostBindings();
+        try
+        {
+            binding.ConfigureKeys(builder);
+            if(modules.Any(m=>m.Id=="networking")) binding.ConfigureIngress(builder);
+            else if(builder.Configuration.GetSection("Marb:Ingress").GetChildren().Any())
+                throw new InvalidOperationException("Ingress configuration requires the networking module.");
+            if(modules.Any(m=>m.Id=="host")) binding.ConfigureHost(builder);
+            else if(builder.Configuration.GetValue<bool>("Marb:Host:WindowsPipeEnabled"))
+                throw new InvalidOperationException("Windows pipe configuration requires the host module.");
+            return binding;
+        }
+        catch { binding.Dispose(); throw; }
+    }
+    private void ConfigureKeys(WebApplicationBuilder builder)
+    {
+        var section=builder.Configuration.GetSection("Marb:Security");
+        if(!section.GetChildren().Any()) return;
+        // Unrelated settings may exist; partial key material is always rejected.
+        var names=new[]{"ProviderKeyRingPath","LocatorKeyRingPath","KeyEncryptionCertificatePath","KeyEncryptionPasswordFile"};
+        if(!names.Any(n=>section[n] is not null)) return;
+        if(!HasKeyConfiguration(builder.Configuration))
+            throw new InvalidOperationException("All protected key ring settings are required.");
+#if MARB_SECURITY_MODULES
+        var provider=ProtectedPath(section["ProviderKeyRingPath"],directory:true);
+        var locator=ProtectedPath(section["LocatorKeyRingPath"],directory:true);
+        var comparer=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+        if(string.Equals(Path.TrimEndingDirectorySeparator(provider),Path.TrimEndingDirectorySeparator(locator),comparer))
+            throw new InvalidOperationException("Provider and locator key rings must be separate.");
+        var cert=LoadCertificate(section["KeyEncryptionCertificatePath"],section["KeyEncryptionPasswordFile"]);
+        builder.Services.AddDataProtection().SetApplicationName("Marb.Gateway.Locators.v1")
+            .PersistKeysToFileSystem(new DirectoryInfo(locator)).ProtectKeysWithCertificate(cert);
+        builder.Services.TryAddSingleton<Marb.Modules.Authorization.IProviderCredentialCipher>(_=>
+            Marb.Modules.Authorization.DataProtectionCredentialCipher.WithCertificate(provider,cert));
+#else
+        throw new InvalidOperationException("Protected provider keys require the security modules.");
+#endif
+    }
+    private void ConfigureIngress(WebApplicationBuilder builder)
+    {
+        var section=builder.Configuration.GetSection("Marb:Ingress");
+        if(!section.GetChildren().Any()) return;
+#if MARB_NETWORKING_MODULE
+        var origin=section["Origin"];
+        var addresses=section.GetSection("Addresses").Get<string[]>();
+        if(string.IsNullOrWhiteSpace(origin) || addresses is null || addresses.Length is <1 or >16)
+            throw new InvalidOperationException("Explicit ingress origin and private addresses are required.");
+        var parsed=new List<IPAddress>();
+        foreach(var address in addresses)
+        {
+            if(!IPAddress.TryParse(address,out var ip))
+                throw new InvalidOperationException("Invalid ingress address.");
+            parsed.Add(ip);
+        }
+        Guid? expected=null;
+        if(section["ExpectedServerId"] is string raw)
+        {
+            if(!Guid.TryParseExact(raw,"D",out var id) || id==Guid.Empty)
+                throw new InvalidOperationException("Invalid expected server identity.");
+            expected=id;
+        }
+        var cert=LoadCertificate(section["CertificatePath"],section["PasswordFile"]);
+        builder.ConfigurePrivateMarbIngress(origin,parsed,cert,expected);
+#else
+        throw new InvalidOperationException("Private ingress is not compiled.");
+#endif
+    }
+    private void ConfigureHost(WebApplicationBuilder builder)
+    {
+#if MARB_HOST_MODULE
+        if(!builder.Configuration.GetValue<bool>("Marb:Host:WindowsPipeEnabled")) return;
+        if(!OperatingSystem.IsWindows())
+            throw new InvalidOperationException("The configured Windows host pipe requires Windows.");
+        builder.Services.TryAddSingleton<IHostPlatform,WindowsHostPipeClient>();
+        builder.Services.TryAddSingleton<CoreWorkloadPolicy>(sp=>new(
+            sp.GetRequiredService<IHostPlatform>(),
+            sp.GetService<TimeProvider>()??TimeProvider.System,
+            new Dictionary<string,WorkloadKind>(StringComparer.Ordinal)
+            {
+                ["marb.jobs"]=WorkloadKind.CpuBackground,
+                ["compression"]=WorkloadKind.CpuBackground,
+                ["media.url_import"]=WorkloadKind.DiskBackground,
+                ["media.playback.transcode"]=WorkloadKind.Transcode
+            }));
+        builder.Services.TryAddSingleton<IWorkloadPolicy>(sp=>sp.GetRequiredService<CoreWorkloadPolicy>());
+#if MARB_COMPRESSION_MODULE
+        builder.Services.TryAddSingleton<Marb.Modules.Compression.ICompressionWorkloadSignal,CompressionSignal>();
+#endif
+#else
+        throw new InvalidOperationException("Host adapter is not compiled.");
+#endif
+    }
+#if MARB_HOST_MODULE && MARB_COMPRESSION_MODULE
+    private sealed class CompressionSignal(CoreWorkloadPolicy policy):Marb.Modules.Compression.ICompressionWorkloadSignal
+    {
+        public ValueTask<bool> MayContinueAsync(CancellationToken ct)=>policy.MayContinueAsync("compression",ct);
+    }
+#endif
+    private X509Certificate2 LoadCertificate(string? path,string? passwordPath)
+    {
+        var certificatePath=ProtectedPath(path,directory:false);
+        var password=passwordPath is null?null:ReadPassword(ProtectedPath(passwordPath,directory:false));
+        if(new FileInfo(certificatePath).Length is <1 or >1024*1024)
+            throw new InvalidOperationException("Invalid host certificate file size.");
+        try
+        {
+            var certificate=X509CertificateLoader.LoadPkcs12FromFile(certificatePath,password,
+                X509KeyStorageFlags.EphemeralKeySet);
+            if(!certificate.HasPrivateKey)
+            { certificate.Dispose(); throw new InvalidOperationException("Host certificate has no private key."); }
+            certificates.Add(certificate);
+            return certificate;
+        }
+        catch(System.Security.Cryptography.CryptographicException)
+        { throw new InvalidOperationException("Host certificate could not be loaded."); }
+    }
+    private static string ReadPassword(string path)
+    {
+        using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(stream.Length is <1 or >4096) throw new InvalidOperationException("Invalid host password file.");
+        using var reader=new StreamReader(stream,System.Text.Encoding.UTF8,detectEncodingFromByteOrderMarks:false);
+        var value=reader.ReadToEnd().TrimEnd('\r','\n');
+        if(value.Length==0 || value.Contains('\0')) throw new InvalidOperationException("Invalid host password file.");
+        return value;
+    }
+    private static string ProtectedPath(string? value,bool directory)
+    {
+        if(string.IsNullOrWhiteSpace(value)||!Path.IsPathFullyQualified(value))
+            throw new InvalidOperationException("Host-managed absolute path required.");
+        var full=Path.GetFullPath(value);
+        if(directory?!Directory.Exists(full):!File.Exists(full))
+            throw new InvalidOperationException("Host-managed path is absent.");
+        FileSystemInfo info=directory?new DirectoryInfo(full):new FileInfo(full);
+        if((info.Attributes&FileAttributes.ReparsePoint)!=0)
+            throw new InvalidOperationException("Host-managed path cannot be a symbolic link.");
+        // Ancestors cannot be reparse points. Windows ACL ownership remains an installer gate.
+        for(var current=directory?((DirectoryInfo)info).Parent:((FileInfo)info).Directory;
+            current is not null;current=current.Parent)
+            if((current.Attributes&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidOperationException("Host-managed path has a symbolic-link ancestor.");
+        if(!OperatingSystem.IsWindows() && (File.GetUnixFileMode(full)&
+            (UnixFileMode.GroupRead|UnixFileMode.GroupWrite|UnixFileMode.GroupExecute|
+             UnixFileMode.OtherRead|UnixFileMode.OtherWrite|UnixFileMode.OtherExecute))!=0)
+            throw new InvalidOperationException("Host-managed path must be accessible only to its owner.");
+        return full;
+    }
+    public void Dispose()
+    {
+        foreach(var certificate in certificates) certificate.Dispose();
+        certificates.Clear();
+    }
+}

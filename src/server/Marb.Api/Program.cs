@@ -20,7 +20,9 @@ public partial class Program
     {
         var builder = WebApplication.CreateBuilder(args);
         builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
-        builder.Logging.AddFilter("Microsoft.AspNetCore.HttpLogging", LogLevel.Warning);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.HttpLogging", LogLevel.None);
+        builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.None);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Routing", LogLevel.Warning);
         builder.Logging.AddJsonConsole();
         builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true);
         builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
@@ -76,11 +78,19 @@ public partial class Program
         });
         builder.Services.AddHttpContextAccessor();
 
-        var registered = modules ?? BuiltInModules.Create();
-        if(modules is null) BuiltInModules.RegisterMigrations(builder.Services);
-        builder.Services.RegisterMarbModules(builder.Configuration, registered);
-
-        var app = builder.Build();
+        var registered = modules ?? BuiltInModules.Create(builder.Configuration);
+        HostBindings? hostBindings=null;
+        WebApplication app;
+        try
+        {
+            // The default executable uses the actual host-owned bindings. Explicit module lists
+            // are test or embedding seams; the caller then owns all host configuration.
+            if(modules is null) hostBindings=HostBindings.Configure(builder,registered);
+            builder.Services.RegisterMarbModules(builder.Configuration, registered);
+            app=builder.Build();
+        }
+        catch { hostBindings?.Dispose(); throw; }
+        if(hostBindings is not null) app.Lifetime.ApplicationStopped.Register(hostBindings.Dispose);
         app.UseMiddleware<SafeErrors>();
         // A trusted HTTPS origin is mandatory. Only loopback development HTTP is allowed.
         // No forwarded-header trust is inferred; production deployment must terminate TLS here
