@@ -24,11 +24,7 @@ public sealed class DataProtectionCredentialCipher(IDataProtectionProvider provi
 {
     public static DataProtectionCredentialCipher WithCertificate(string protectedKeyDirectory,X509Certificate2 certificate)
     {
-        if(!Path.IsPathFullyQualified(protectedKeyDirectory)||!Directory.Exists(protectedKeyDirectory)||!certificate.HasPrivateKey)
-            throw new InvalidOperationException("Protected key directory and key-encryption certificate required.");
-        var dp=DataProtectionProvider.Create(new DirectoryInfo(protectedKeyDirectory),b=>
-            b.SetApplicationName("Marb.ProviderCredentials.v1").ProtectKeysWithCertificate(certificate));
-        return new(dp);
+        return new(ProtectedKeyRing.CreateCertificateProvider(protectedKeyDirectory,certificate));
     }
     private IDataProtector Protector(OwnerScope s,string providerName,string accountReference)
     {

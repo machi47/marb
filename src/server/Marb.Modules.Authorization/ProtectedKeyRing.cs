@@ -61,19 +61,8 @@ public sealed class ProtectedKeyRing:IDisposable
             foreach(var previous in options.Previous)loaded.Add(Load(previous));
             if(loaded.Select(c=>c.Thumbprint).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=loaded.Count)
                 throw Invalid();
-            var now=DateTime.UtcNow;
-            var active=loaded[0];
-            if(active.NotBefore.ToUniversalTime()>now||active.NotAfter.ToUniversalTime()<=now)throw Invalid();
             var certs=loaded.ToArray();
-            var provider=DataProtectionProvider.Create(new DirectoryInfo(directory),builder=>
-                builder.SetApplicationName("Marb.ProviderCredentials.v1")
-                    .ProtectKeysWithCertificate(active)
-                    .UnprotectKeysWithAnyCertificate(certs));
-            // Force actual protection and key storage now, not first user operation.
-            var probe=provider.CreateProtector("marb-security-keyring-probe-v1");
-            var value=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            if(probe.Unprotect(probe.Protect(value))!=value)throw Invalid();
-            ValidateKeyDirectory(directory);
+            var provider=CreateCertificateProvider(directory,certs[0],certs.Skip(1).ToArray());
             return new ProtectedKeyRing(provider,certs);
         }
         catch
@@ -83,6 +72,34 @@ public sealed class ProtectedKeyRing:IDisposable
         }
     }
 
+    /// Explicit composition seam for lane 12 or platform-owned certificate stores.
+    /// Caller owns certificate lifetime. Same filesystem and key checks as configured mode.
+    public static IDataProtectionProvider CreateCertificateProvider(string keyDirectory,X509Certificate2 active,
+        IReadOnlyList<X509Certificate2>? previous=null,string applicationName="Marb.ProviderCredentials.v1")
+    {
+        if(applicationName is not ("Marb.ProviderCredentials.v1" or "Marb.Gateway.v1")||
+           previous is {Count:>8})throw Invalid();
+        var directory=RequireDirectory(keyDirectory);
+        ValidateKeyDirectory(directory);
+        var certs=new[]{active}.Concat(previous??Array.Empty<X509Certificate2>()).ToArray();
+        if(certs.Select(x=>x.Thumbprint).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=certs.Length)throw Invalid();
+        foreach(var cert in certs)
+        {
+            using var rsa=cert.GetRSAPrivateKey();
+            if(!cert.HasPrivateKey||rsa is null||rsa.KeySize<2048)throw Invalid();
+        }
+        var now=DateTime.UtcNow;
+        if(active.NotBefore.ToUniversalTime()>now||active.NotAfter.ToUniversalTime()<=now)throw Invalid();
+        var provider=DataProtectionProvider.Create(new DirectoryInfo(directory),builder=>
+            builder.SetApplicationName(applicationName).ProtectKeysWithCertificate(active)
+                .UnprotectKeysWithAnyCertificate(certs));
+        var probe=provider.CreateProtector("marb-security-keyring-probe-v1");
+        var value=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        if(probe.Unprotect(probe.Protect(value))!=value)throw Invalid();
+        ValidateKeyDirectory(directory);
+        return provider;
+    }
+
     private static void ValidateKeyDirectory(string directory)
     {
         var paths=Directory.EnumerateFileSystemEntries(directory).Take(1025).ToArray();
@@ -90,6 +107,9 @@ public sealed class ProtectedKeyRing:IDisposable
         foreach(var path in paths)
         {
             RequireFile(path);
+            // ASP.NET stores keys by atomic rename; secure temporary files are
+            // not loaded as keys and can remain briefly during another process's rotation.
+            if(Path.GetExtension(path)==".tmp")continue;
             if(Path.GetExtension(path)!=".xml")throw Invalid();
             var data=ReadPrivateFile(path,256*1024);
             try
