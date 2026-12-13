@@ -56,6 +56,7 @@ function Get-RegisteredDistro {
 # phase file is diagnostic, never sufficient to mark the engine healthy.
 function Set-Heartbeat([bool]$Healthy,
     [ValidateSet('importing','preparing','starting','health-check','healthy','degraded','stopping','stopped')][string]$Phase='degraded') {
+    $script:lastHealthy=$Healthy
     $observed=[DateTimeOffset]::UtcNow.ToString('o')
     Write-WorkerJson (Join-Path $config.statusPath 'phase.json') @{observedAt=$observed;phase=$Phase}
     Write-WorkerJson (Join-Path $config.statusPath 'heartbeat.json') @{observedAt=$observed;healthy=$Healthy}
@@ -139,6 +140,8 @@ if ($seeded -and ($config.seedManifestSha256 -notmatch '^[a-fA-F0-9]{64}$' -or
     $config.rootfsBytes -le 0 -or $config.rootfsBytes -gt 8GB)) { throw 'Invalid immutable seed binding.' }
 $prefix = '--distribution MarbRuntime --user root --exec '
 $delay=5
+$script:lastHealthy=$false
+$stopConfirmed=$false
 # A task re-registration, retry or manual invocation must never run two
 # reconcilers for the same distribution. This is a non-admin account lock.
 $lockPath=Join-Path $config.statusPath 'worker.lock'
@@ -165,6 +168,7 @@ try {
                     throw 'Unregistered WSL data exists; import quiescence cannot be certified.'
                 }
                 Stop-Keepalive
+                $stopConfirmed=$true
                 Set-Heartbeat $false 'stopped'
                 Write-WorkerJson (Join-Path $config.statusPath 'stopped.json') @{ nonce=$stop.nonce; stopped=$true }
                 exit 0
@@ -206,7 +210,7 @@ try {
                 continue
             }
             # Active oneshot units are not proof that the containers are healthy.
-            Set-Heartbeat $false 'health-check'
+            if (-not $script:lastHealthy) { Set-Heartbeat $false 'health-check' }
             if ($keepalive.HasExited -or (Invoke-Wsl ($prefix + '/usr/bin/python3 /opt/marb-host/host.py health') 100) -ne 0) {
                 throw 'Guest engine health is not confirmed.'
             }
@@ -225,7 +229,7 @@ try {
     Stop-Keepalive
     # Preserve a just-published stop acknowledgement/phase.
     try {
-        if ($null -ne (Get-StopRequest)) { Set-Heartbeat $false 'stopped' }
+        if ($stopConfirmed) { Set-Heartbeat $false 'stopped' }
         else { Set-Heartbeat $false 'degraded' }
     } catch {}
     $workerLock.Dispose()

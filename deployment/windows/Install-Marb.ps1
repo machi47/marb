@@ -74,6 +74,10 @@ try {
         Restore-MarbPending $state
         if ($Action -eq 'Rollback') { return }
     }
+    if (Test-Path -LiteralPath $paths.ConfigPending -PathType Leaf) {
+        if ($Action -ne 'Repair') { throw 'Interrupted host configuration. Run Repair to restore the previous configuration.' }
+        Restore-MarbHostConfigurationPending $state
+    }
     if ($DataRoot -and $DataRoot -ne $state.dataRoot) { throw 'Changing data roots requires an explicit migration, not install/upgrade.' }
     if ($Action -eq 'Uninstall') {
         # Stop/remove the separately owned canonical gateway first, before WSL

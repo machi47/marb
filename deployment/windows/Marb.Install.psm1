@@ -18,6 +18,7 @@ function Get-MarbPaths {
     $program = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Marb'
     [pscustomobject]@{ State=$state; Program=$program; Slots=(Join-Path $program 'slots')
         Journal=(Join-Path $state 'install.json'); Config=(Join-Path $state 'host.json')
+        ConfigPending=(Join-Path $state 'host-config-pending.json')
         WslControl=(Join-Path $state 'wsl-control'); WslStatus=(Join-Path $state 'wsl-status')
         WslBinding=(Join-Path $state 'wsl-binding.json')
         GatewaySlots=(Join-Path $program 'gateway-slots'); GatewayState=(Join-Path $state 'gateway')
@@ -420,6 +421,7 @@ function Invoke-MarbHostSlotActivation($State,$Candidate,
     Assert-MarbPrivateDirectory $paths.State
     Assert-MarbPrivateDirectory $paths.Program
     Assert-MarbPrivateDirectory $paths.Slots
+    if (Test-Path -LiteralPath $paths.ConfigPending -PathType Leaf) { throw 'Recover pending host configuration before changing slots.' }
     [void](Test-MarbSlot $Candidate)
     Assert-MarbServiceOwned (Get-MarbService) @($State.active,$State.previous)
     if ($Action -eq 'Repair' -and $Candidate.manifestSha256 -ne $State.active.manifestSha256) {
@@ -444,6 +446,78 @@ function Invoke-MarbHostSlotActivation($State,$Candidate,
         $persisted=Read-MarbJson $paths.Journal
         try { Restore-MarbPending $persisted }
         catch { Write-Warning 'Automatic rollback failed; journal and all data retained. Repair must resolve it.' }
+        throw $failure
+    }
+}
+
+
+function Test-MarbSameJson($Left,$Right) {
+    ($Left | ConvertTo-Json -Depth 20 -Compress) -ceq ($Right | ConvertTo-Json -Depth 20 -Compress)
+}
+function Assert-MarbHostConfigForSlot($State,$Config) {
+    if ($null -eq $Config -or $Config.schemaVersion -ne 1 -or $Config.dataRoot -ne $State.dataRoot) {
+        throw 'Host configuration and installation identity differ.'
+    }
+    $paths=Get-MarbPaths
+    $candidate=Join-Path $paths.State ('host-validate-'+[Guid]::NewGuid().ToString('N')+'.json')
+    try {
+        Write-MarbJson $candidate $Config
+        $exe=Test-MarbSlot $State.active
+        & $exe validate-config $candidate | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Host rejected configuration.' }
+    } finally {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { Remove-Item -LiteralPath $candidate }
+    }
+}
+function Restore-MarbHostConfigurationPending($State) {
+    $paths=Get-MarbPaths
+    if (-not (Test-Path -LiteralPath $paths.ConfigPending -PathType Leaf)) { return }
+    if (-not $State.installed -or $null -ne $State.pending) { throw 'Restore host slot activation before configuration recovery.' }
+    $pending=Read-MarbJson $paths.ConfigPending 262144
+    if ($pending.schemaVersion -ne 1 -or $pending.slot -ne $State.active.slot -or
+        $pending.manifestSha256 -ne $State.active.manifestSha256 -or $pending.priorReady -isnot [bool]) {
+        throw 'Configuration recovery journal does not match the active host.'
+    }
+    Assert-MarbHostConfigForSlot $State $pending.old
+    Assert-MarbHostConfigForSlot $State $pending.candidate
+    if (Test-Path -LiteralPath $paths.Config -PathType Leaf) {
+        $actual=Read-MarbJson $paths.Config 65536
+        if (-not (Test-MarbSameJson $actual $pending.old) -and -not (Test-MarbSameJson $actual $pending.candidate)) {
+            throw 'Host configuration changed outside pending transaction; retain journal for local inspection.'
+        }
+    }
+    Write-MarbJson $paths.Config $pending.old
+    Set-MarbService $State.active @($State.active)
+    [void](Wait-MarbHost $State.active ([bool]$pending.priorReady))
+    Remove-Item -LiteralPath $paths.ConfigPending -ErrorAction Stop
+}
+function Invoke-MarbHostConfigurationChange($State,$New,[bool]$RequireReady=$false,[switch]$AllowWslChange) {
+    Assert-MarbAdmin
+    $paths=Get-MarbPaths
+    Assert-MarbPrivateDirectory $paths.State
+    Assert-MarbPrivateDirectory $paths.Program
+    if (-not $State.installed -or $null -ne $State.pending) { throw 'Settled installation required.' }
+    if (Test-Path -LiteralPath $paths.ConfigPending -PathType Leaf) { Restore-MarbHostConfigurationPending $State }
+    $old=Read-MarbJson $paths.Config 65536
+    if (-not $AllowWslChange -and $New.wslEnabled -ne $old.wslEnabled) { throw 'Cannot change WSL ownership through config editing.' }
+    Assert-MarbHostConfigForSlot $State $old
+    Assert-MarbHostConfigForSlot $State $New
+    $wasReady=$false
+    try { $wasReady=[bool](Get-MarbStatus (Test-MarbSlot $State.active)).ready } catch {}
+    if (Test-MarbSameJson $old $New) { return (Wait-MarbHost $State.active ($RequireReady -or $wasReady)) }
+    $pending=[pscustomobject]@{schemaVersion=1;slot=$State.active.slot;manifestSha256=$State.active.manifestSha256
+        old=$old;candidate=$New;priorReady=$wasReady}
+    Write-MarbJson $paths.ConfigPending $pending
+    try {
+        Write-MarbJson $paths.Config $New
+        Set-MarbService $State.active @($State.active)
+        $status=Wait-MarbHost $State.active ($RequireReady -or $wasReady)
+        Remove-Item -LiteralPath $paths.ConfigPending -ErrorAction Stop
+        $status
+    } catch {
+        $failure=$_
+        try { Restore-MarbHostConfigurationPending $State }
+        catch { Write-Warning 'Host configuration rollback not confirmed; journal and data retained.' }
         throw $failure
     }
 }

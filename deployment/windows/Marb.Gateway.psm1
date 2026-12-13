@@ -17,7 +17,7 @@ function Read-MarbGatewayJournal {
     $paths=Get-MarbPaths
     if (-not (Test-Path -LiteralPath $paths.GatewayJournal -PathType Leaf)) { return $null }
     $journal=Read-MarbJson $paths.GatewayJournal 65536
-    if ($journal.schemaVersion -ne 1 -or $journal.phase -notin @('register-pending','prepared','removed') -or
+    if ($journal.schemaVersion -ne 1 -or $journal.phase -notin @('register-pending','prepared','start-pending','active','removed') -or
         $journal.gatewaySid -ne (Get-MarbGatewaySid).Value -or $journal.sourceCommit -notmatch '^[a-f0-9]{40}$') {
         throw 'Invalid gateway registration journal.'
     }
@@ -51,6 +51,7 @@ function Prepare-MarbGatewayRegistration([string]$PackageDirectory,[string]$Mani
     $service=Get-MarbGatewayService
     Assert-MarbGatewayServiceOwned $service $journal
     if ($null -ne $journal) {
+        if ($journal.phase -in @('start-pending','active')) { throw 'Stop the existing activation before preparing again.' }
         if ($journal.slot.manifestSha256 -ne $ManifestSha256 -or $journal.sourceCommit -ne $manifest.sourceCommit) {
             throw 'Gateway package differs from the retained approved registration. Separate compatible upgrade is required.'
         }
@@ -137,12 +138,140 @@ function Stop-MarbGatewayRegistration($Journal,[switch]$Remove) {
     } elseif (-not $Remove -and $Journal.phase -ne 'removed') {
         throw 'Owned gateway registration missing; stop cannot be certified.'
     }
-    if ($Remove) {
-        $Journal.phase='removed'
-        Write-MarbJson $paths.GatewayJournal $Journal
-    }
+    if ($Remove) { $Journal.phase='removed' }
+    elseif ($Journal.phase -ne 'removed') { $Journal.phase='prepared' }
+    Write-MarbJson $paths.GatewayJournal $Journal
     [pscustomobject]@{phase=$(if ($Remove) {'removed-registration'} else {'stopped-disabled'});dataRetained=$true}
 }
+
+function Get-MarbGatewayHealth([string]$HostExe) {
+    $result=(& $HostExe probe-gateway-runtime | Out-String)
+    if ($LASTEXITCODE -ne 0 -or $result.Length -gt 4096) { throw 'Gateway runtime probe failed.' }
+    $health=$result | ConvertFrom-Json
+    if ($health.live -isnot [bool] -or $health.ready -isnot [bool] -or
+        $health.anonymousDenied -isnot [bool] -or $health.activationReady -isnot [bool] -or
+        $health.activationReady -ne ($health.live -and $health.ready -and $health.anonymousDenied)) {
+        throw 'Invalid local gateway probe response.'
+    }
+    $health
+}
+function Get-MarbGatewaySupervisorConfig($Config,$Journal,$Ingress,[bool]$Monitor) {
+    # Dedicated fixed service only; preserve all peer components. Never permit
+    # another configured service to use the gateway ID or pin.
+    $copy=($Config | ConvertTo-Json -Depth 20 -Compress | ConvertFrom-Json)
+    if ($copy.gatewaySid -and $copy.gatewaySid -ne $Journal.gatewaySid) { throw 'Existing host gateway SID differs.' }
+    $copy.gatewaySid=$Journal.gatewaySid
+    $existing=@($copy.nativeServices | Where-Object { $_.id -eq 'gateway' -or $_.name -eq 'MarbGateway' })
+    if ($existing.Count -gt 1 -or ($existing.Count -eq 1 -and
+        ($existing[0].id -ne 'gateway' -or $existing[0].name -ne 'MarbGateway'))) { throw 'Gateway service ID collision.' }
+    $origin=[Uri]$Ingress.origin
+    $loopback=if ('127.0.0.1' -in @($Ingress.bindAddresses)) {'127.0.0.1'} elseif ('::1' -in @($Ingress.bindAddresses)) {'[::1]'} else { throw 'Explicit loopback gateway binding required.' }
+    $url='https://'+$loopback+':'+$origin.Port+'/health/ready'
+    $probes=@($copy.healthProbes | Where-Object id -eq 'gateway-ready')
+    if ($probes.Count -gt 1 -or ($probes.Count -eq 1 -and
+        ($probes[0].uri -ne $url -or $probes[0].certificateSha256 -ne $Ingress.fingerprint))) { throw 'Existing gateway readiness pin differs.' }
+    if ($Monitor -or $existing.Count -eq 1) {
+        $copy.nativeServices=@($copy.nativeServices | Where-Object { $_.id -ne 'gateway' -and $_.name -ne 'MarbGateway' })
+        $copy.nativeServices+=@([pscustomobject]@{id='gateway';name='MarbGateway';required=$true;autoStart=$false;healthUri=$null})
+    }
+    if ($Monitor -or $probes.Count -eq 1) {
+        $copy.healthProbes=@($copy.healthProbes | Where-Object id -ne 'gateway-ready')
+        $copy.healthProbes+=@([pscustomobject]@{id='gateway-ready';uri=$url;required=$true;certificateSha256=$Ingress.fingerprint})
+    }
+    $copy
+}
+function Start-MarbGatewayRegistration([string]$ExpectedSourceCommit,[string]$ExpectedManifestSha256,
+    [ValidateRange(10,180)][int]$ReadinessTimeoutSeconds=120) {
+    Assert-MarbAdmin
+    Assert-MarbHash $ExpectedManifestSha256
+    if ($ExpectedSourceCommit -notmatch '^[a-f0-9]{40}$') { throw 'Exact independently reviewed canonical service source commit required.' }
+    $paths=Get-MarbPaths
+    Assert-MarbPrivateDirectory $paths.State
+    Assert-MarbPrivateDirectory $paths.Program
+    $host=Read-MarbJson $paths.Journal 65536
+    if (-not $host.installed -or $null -ne $host.pending) { throw 'Settled supervisor installation required.' }
+    if (Test-Path -LiteralPath $paths.ConfigPending -PathType Leaf) { Restore-MarbHostConfigurationPending $host }
+    $hostExe=Test-MarbSlot $host.active
+    $journal=Read-MarbGatewayJournal
+    $service=Get-MarbGatewayService
+    Assert-MarbGatewayServiceOwned $service $journal
+    if ($null -eq $journal -or $null -eq $service -or $journal.phase -notin @('prepared','start-pending','active') -or
+        $journal.sourceCommit -ne $ExpectedSourceCommit -or $journal.slot.manifestSha256 -ne $ExpectedManifestSha256) {
+        throw 'Gateway registration differs from independently approved source/package.'
+    }
+    [void](Test-MarbSlot $journal.slot Gateway)
+    $ingress=Read-MarbJson (Join-Path $paths.State 'ingress\binding.json') 65536
+    $runtime=Read-MarbJson $paths.GatewayRuntime 65536
+    if ($runtime.expectedServerId -ne $ingress.expectedServerId -or $runtime.gatewaySid -ne $journal.gatewaySid -or
+        $ingress.gatewaySid -ne $journal.gatewaySid) { throw 'Gateway runtime/leaf identity mismatch.' }
+    & $hostExe validate-gateway-runtime $paths.GatewayRuntime | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Protected runtime configuration failed verification.' }
+    if ($journal.phase -eq 'active' -and $service.State -eq 'Running' -and $service.StartMode -eq 'Auto') {
+        $health=Get-MarbGatewayHealth $hostExe
+        if ($health.activationReady) { return [pscustomobject]@{phase='active';coreReady=$true;anonymousDenied=$true;physicalQualified=$false} }
+        throw 'Active gateway is currently degraded; inspect or explicitly Stop before retrying.'
+    }
+    if ($journal.phase -in @('start-pending','active')) {
+        [void](Stop-MarbGatewayRegistration $journal)
+        $journal=Read-MarbGatewayJournal
+        $service=Get-MarbGatewayService
+    }
+    if ($service.State -ne 'Stopped' -or $service.StartMode -ne 'Disabled') { throw 'Gateway must begin stopped and disabled.' }
+    $config=Read-MarbJson $paths.Config 65536
+    $initial=Get-MarbGatewaySupervisorConfig $config $journal $ingress $false
+    # First grant only the designated pipe identity. Keep gateway monitoring
+    # disabled if not already configured. This is a durable host transaction.
+    [void](Invoke-MarbHostConfigurationChange $host $initial $false)
+    $journal.phase='start-pending'
+    Write-MarbJson $paths.GatewayJournal $journal
+    try {
+        $service=Get-MarbGatewayService
+        Assert-MarbGatewayServiceOwned $service $journal
+        $result=Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{StartMode='Manual'} -OperationTimeoutSec 15
+        if ($result.ReturnValue -ne 0) { throw "Gateway SCM manual start configuration failed ($($result.ReturnValue))." }
+        Start-Service -Name MarbGateway -ErrorAction Stop
+        $controller=Get-Service -Name MarbGateway
+        try { $controller.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Running,[TimeSpan]::FromSeconds(30)) }
+        finally { $controller.Dispose() }
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        $ready=$false
+        do {
+            $health=Get-MarbGatewayHealth $hostExe
+            if ($health.activationReady) { $ready=$true; break }
+            $service=Get-MarbGatewayService
+            Assert-MarbGatewayServiceOwned $service $journal
+            if ($null -eq $service -or $service.State -ne 'Running') { throw 'Canonical gateway stopped before readiness.' }
+            Start-Sleep -Seconds 2
+        } while ($timer.Elapsed.TotalSeconds -lt $ReadinessTimeoutSeconds)
+        if (-not $ready) { throw 'Canonical gateway did not reach pinned runtime-only readiness and anonymous denial.' }
+        $monitored=Get-MarbGatewaySupervisorConfig (Read-MarbJson $paths.Config 65536) $journal $ingress $true
+        [void](Invoke-MarbHostConfigurationChange $host $monitored $false)
+        # Revalidate after supervisor restart. SCM automatic startup only after
+        # confirmed core readiness; supervisor never races an explicit Stop.
+        if (-not (Get-MarbGatewayHealth $hostExe).activationReady) { throw 'Gateway readiness lost during host binding.' }
+        $sc=Join-Path $env:SystemRoot 'System32\sc.exe'
+        & $sc failure MarbGateway reset= 86400 actions= restart/5000/restart/15000/restart/60000 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Gateway SCM recovery configuration failed.' }
+        & $sc failureflag MarbGateway 1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Gateway SCM recovery flag failed.' }
+        $service=Get-MarbGatewayService
+        Assert-MarbGatewayServiceOwned $service $journal
+        $result=Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{StartMode='Automatic'} -OperationTimeoutSec 15
+        if ($result.ReturnValue -ne 0) { throw "Gateway automatic startup configuration failed ($($result.ReturnValue))." }
+        $service=Get-MarbGatewayService
+        Assert-MarbGatewayServiceOwned $service $journal
+        if ($service.State -ne 'Running' -or $service.StartMode -ne 'Auto') { throw 'Gateway automatic registration not confirmed.' }
+        $journal.phase='active'
+        Write-MarbJson $paths.GatewayJournal $journal
+        [pscustomobject]@{phase='active';coreReady=$true;anonymousDenied=$true;physicalQualified=$false}
+    } catch {
+        $failure=$_
+        try { [void](Stop-MarbGatewayRegistration (Read-MarbGatewayJournal)) }
+        catch { Write-Warning 'Gateway activation rollback not confirmed; retain journal/data and explicitly stop before retrying.' }
+        throw $failure
+    }
+}
+
 function Copy-MarbGatewaySecret([string]$Source,[string]$Target,[long]$MaximumBytes) {
     Assert-MarbNoReparse $Source
     Assert-MarbNoReparse $Target

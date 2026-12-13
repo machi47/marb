@@ -26,6 +26,7 @@ try {
     $state = Read-MarbJson $paths.Journal
     if (-not $state.installed -or $null -ne $state.pending) { throw 'A settled host installation is required.' }
     Assert-MarbPrivateDirectory $state.dataRoot
+    if (Test-Path -LiteralPath $paths.ConfigPending -PathType Leaf) { Restore-MarbHostConfigurationPending $state }
     [void](Test-MarbSlot $state.active)
     $worker = Join-Path (Get-MarbSlotPath $state.active) 'Marb.Wsl.Worker.ps1'
     $name = $Credential.UserName
@@ -178,9 +179,7 @@ try {
     Start-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\' -ErrorAction Stop
     $hostConfig = Read-MarbJson $paths.Config
     $hostConfig.wslEnabled=$true
-    Write-MarbJson $paths.Config $hostConfig
-    Set-MarbService $state.active @($state.active)
-    [void](Wait-MarbHost $state.active $false)
+    [void](Invoke-MarbHostConfigurationChange $state $hostConfig $false -AllowWslChange)
     Write-Output 'WSL task registered and started. Import, service readiness and cold boot remain to be verified; inspect host status.'
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }

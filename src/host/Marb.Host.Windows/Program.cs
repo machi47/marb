@@ -7,6 +7,16 @@ using Microsoft.Extensions.Hosting;
 if (!OperatingSystem.IsWindows()) return 1;
 try
 {
+    if (args.Length == 1 && args[0] == "probe-gateway-runtime")
+    {
+        var deployment = WindowsGatewayDeployment.Read(WindowsGatewayDeployment.DefaultPath);
+        var ingress = WindowsIngressBinding.Read(WindowsIngressBinding.DefaultPath);
+        if (ingress.ExpectedServerId != deployment.Spec.ExpectedServerId || ingress.GatewaySid != deployment.Spec.GatewaySid)
+            throw new InvalidDataException("Gateway runtime identity mismatch.");
+        var health = await GatewayReadinessProbe.ReadAsync(ingress, TimeProvider.System, CancellationToken.None);
+        Console.WriteLine(JsonSerializer.Serialize(health, HostWire.Json));
+        return 0;
+    }
     if (args.Length == 1 && args[0] == "validate-gateway-runtime-service")
     {
         var deployment = WindowsGatewayDeployment.ReadForService();
