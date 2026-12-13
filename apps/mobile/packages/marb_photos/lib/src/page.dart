@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:marb_api/marb_api.dart';
@@ -7,9 +9,12 @@ import 'backup.dart';
 import 'gateway.dart';
 
 class MarbPhotosPage extends StatefulWidget {
-  const MarbPhotosPage({super.key,required this.context,this.backup,this.mutations,this.thumbnail,this.onOpenAsset});
+  const MarbPhotosPage({super.key,required this.context,this.backup,this.mutations,this.thumbnail,this.onOpenAsset,this.protectedQueueDirectory,this.backgroundReady=false});
   final MarbFeatureContext context;
   final PhotoBackup? backup;
+  final Directory? protectedQueueDirectory;
+  /// True only if the shell registered its authenticated headless worker.
+  final bool backgroundReady;
   final PhotoTransferApi? mutations;
   final AuthenticatedThumbnail? thumbnail;
   /// Shell supplies authorized playback/download implementation; never a provider URL.
@@ -23,20 +28,48 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
   List<PhotoAlbum> albums=[];
   String? cursor,album,error,backupState;
   bool loading=false,backupRunning=false,favorites=false;
-  int epoch=0;
-  @override void initState(){super.initState();api=PhotoReadApi(widget.context);_load(reset:true);_albums();}
-  @override void didUpdateWidget(covariant MarbPhotosPage old){
-    super.didUpdateWidget(old);
-    if(old.context!=widget.context){
-      old.backup?.stop();epoch++;api=PhotoReadApi(widget.context);items.clear();albums=[];album=null;
-      loading=false;backupState=null;_load(reset:true);_albums();
+  int epoch=0,sessionEpoch=0,albumEpoch=0;
+  PhotoBackup? _owned;
+  PhotoBackup? get effectiveBackup=>widget.backup??_owned;
+  @override void initState(){super.initState();api=PhotoReadApi(widget.context);_load(reset:true);_albums();_connectBackup();}
+  Future<void> _closeOwned(PhotoBackup? value)async{
+    if(value!=null){try{await value.close();}catch(_){}}
+  }
+  Future<void> _connectBackup()async{
+    if(widget.backup!=null||widget.mutations==null||!widget.context.api.supportsTransfers||
+        (!Platform.isAndroid&&widget.protectedQueueDirectory==null))return;
+    final n=sessionEpoch;
+    PhotoBackup? opened;
+    try{
+      opened=await PhotoBackup.open(widget.context,widget.mutations!,protectedDirectory:widget.protectedQueueDirectory);
+      if(!mounted||n!=sessionEpoch){await _closeOwned(opened);return;}
+      final counts=await opened.queue.counts();
+      if(!mounted||n!=sessionEpoch){await _closeOwned(opened);return;}
+      setState((){_owned=opened;backupState=_countsText(counts);});
+    }catch(_){
+      await _closeOwned(opened);
+      if(mounted&&n==sessionEpoch)setState(()=>backupState='Cannot open the private backup queue.');
     }
   }
-  @override void dispose(){epoch++;widget.backup?.stop();search.dispose();super.dispose();}
+  String _countsText(Map<String,int> c)=>'Verified revisions: ${c['verified']??0}; pending/retry: ${(c['pending']??0)+(c['retry']??0)}; blocked: ${c['blocked']??0}.';
+  @override void didUpdateWidget(covariant MarbPhotosPage old){
+    super.didUpdateWidget(old);
+    if(old.context!=widget.context||old.backup!=widget.backup||
+        (old.mutations==null)!=(widget.mutations==null)||old.protectedQueueDirectory?.path!=widget.protectedQueueDirectory?.path){
+      old.backup?.stop();final previous=_owned;_owned=null;previous?.stop();unawaited(_closeOwned(previous));
+      epoch++;sessionEpoch++;albumEpoch++;api=PhotoReadApi(widget.context);items.clear();albums=[];album=null;cursor=null;
+      search.clear();favorites=false;loading=false;backupRunning=false;error=null;backupState=null;
+      _load(reset:true);_albums();_connectBackup();
+    }
+  }
+  @override void dispose(){
+    epoch++;sessionEpoch++;albumEpoch++;widget.backup?.stop();_owned?.stop();unawaited(_closeOwned(_owned));
+    search.dispose();super.dispose();
+  }
   Future<void> _albums()async{
-    final n=epoch;
-    try{final result=await api.albums();if(mounted&&n==epoch)setState(()=>albums=result);}
-    catch(_){if(mounted&&n==epoch)setState(()=>error='Albums are unavailable.');}
+    final n=++albumEpoch,s=sessionEpoch;
+    try{final result=await api.albums();if(mounted&&n==albumEpoch&&s==sessionEpoch)setState(()=>albums=result);}
+    catch(_){if(mounted&&n==albumEpoch&&s==sessionEpoch)setState(()=>error='Albums are unavailable.');}
   }
   Future<void> _load({bool reset=false})async{
     if(loading&&!reset)return;
@@ -45,17 +78,17 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     try{
       final page=await api.list(cursor:cursor,query:search.text,albumId:album,favorites:favorites);
       if(!mounted||n!=epoch)return;
-      setState((){items.addAll(page.items);cursor=page.cursor;});
+      setState((){final seen=items.map((a)=>a.id).toSet();items.addAll(page.items.where((a)=>seen.add(a.id)));cursor=page.cursor;});
     }catch(_){if(mounted&&n==epoch)setState(()=>error='Cannot load photos. Check connection or permission.');}
     finally{if(mounted&&n==epoch)setState(()=>loading=false);}
   }
   Future<void> _chooseFolders()async{
-    final backup=widget.backup;if(backup==null)return;
+    final backup=effectiveBackup;if(backup==null)return;
     try{
       final p=await backup.requestAccess();
-      if(!p.hasAccess){if(mounted)setState(()=>backupState='Photo access is required.');return;}
+      if(!p.hasAccess){if(mounted&&identical(backup,effectiveBackup))setState(()=>backupState='Photo access is required.');return;}
       final folders=await backup.folders(),selected=await backup.queue.selected();
-      if(!mounted)return;
+      if(!mounted||!identical(backup,effectiveBackup))return;
       final chosen=await showDialog<Set<String>>(context:context,builder:(context)=>StatefulBuilder(
         builder:(context,update)=>AlertDialog(title:Text(p.isAuth?'Choose backup folders':'Choose accessible folders (limited access)'),
           content:SizedBox(width:400,height:350,child:ListView(children:[
@@ -63,25 +96,26 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
               onChanged:(value)=>update((){if(value==true){selected.add(f.id);}else{selected.remove(f.id);}}))])),
           actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancel')),
             FilledButton(onPressed:()=>Navigator.pop(context,selected),child:const Text('Save'))])));
-      if(chosen!=null&&mounted&&identical(backup,widget.backup)){
+      if(chosen!=null&&mounted&&identical(backup,effectiveBackup)){
         await backup.queue.select(chosen);
-        if(mounted)setState(()=>backupState='Selected ${chosen.length} folders. Originals will be preserved.');
+        if(mounted&&identical(backup,effectiveBackup))setState(()=>backupState='Selected ${chosen.length} folders. Originals will be preserved.');
       }
-    }catch(_){if(mounted)setState(()=>backupState='Cannot access selected folders.');}
+    }catch(_){if(mounted&&identical(backup,effectiveBackup))setState(()=>backupState='Cannot access selected folders. Grant original media and location access.');}
   }
   Future<void> _backup()async{
-    final backup=widget.backup;if(backup==null||backupRunning)return;
+    final backup=effectiveBackup;if(backup==null||backupRunning)return;
     setState((){backupRunning=true;backupState='Scanning selected folders…';});
     try{
+      await backup.queue.retryBlocked();
       final counts=await backup.run(onProgress:(p){
-        if(mounted&&identical(backup,widget.backup))setState(()=>backupState='Uploading ${p.offset} / ${p.size} bytes');
+        if(mounted&&identical(backup,effectiveBackup))setState(()=>backupState='Uploading ${p.offset} / ${p.size} bytes');
       });
-      if(mounted&&identical(backup,widget.backup)){
+      if(mounted&&identical(backup,effectiveBackup)){
         setState(()=>backupState='Verified revisions: ${counts['verified']??0}; pending/retry: ${(counts['pending']??0)+(counts['retry']??0)}; blocked: ${counts['blocked']??0}.');
         await _load(reset:true);
       }
-    }catch(_){if(mounted&&identical(backup,widget.backup))setState(()=>backupState='Backup unavailable. Originals have not been removed.');}
-    finally{if(mounted)setState(()=>backupRunning=false);}
+    }catch(_){if(mounted&&identical(backup,effectiveBackup))setState(()=>backupState='Backup unavailable. Originals have not been removed.');}
+    finally{if(mounted&&identical(backup,effectiveBackup))setState(()=>backupRunning=false);}
   }
   Future<void> _favorite(PhotoAsset asset)async{
     final mutations=widget.mutations;if(mutations==null)return;
@@ -106,6 +140,13 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     }catch(_){if(mounted)setState(()=>error='Album could not be created.');}
     finally{name.dispose();}
   }
+  Future<void> _background(bool enabled)async{
+    final n=sessionEpoch,c=widget.context;
+    try{
+      if(enabled)await PhotoBackgroundSchedule.enableAndroid(c);else await PhotoBackgroundSchedule.disable(c);
+      if(mounted&&n==sessionEpoch)setState(()=>backupState=enabled?'Wi-Fi periodic backup requested; Android controls execution.':'Periodic backup disabled.');
+    }catch(_){if(mounted&&n==sessionEpoch)setState(()=>backupState='Could not change background scheduling.');}
+  }
   @override Widget build(BuildContext context)=>Column(children:[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:search,onSubmitted:(_)=>_load(reset:true),
       decoration:const InputDecoration(labelText:'Search filenames',prefixIcon:Icon(Icons.search)))),
@@ -116,12 +157,17 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
       if(widget.mutations!=null)TextButton(onPressed:_newAlbum,child:const Text('New album')),
       TextButton(onPressed:()=>_load(reset:true),child:const Text('Refresh')),
     ]),
-    if(widget.backup==null)const Padding(padding:EdgeInsets.all(8),child:Text('Camera backup is unavailable until the authenticated upload transport is connected.')),
-    if(widget.backup!=null)Wrap(spacing:8,children:[
+    if(effectiveBackup==null)const Padding(padding:EdgeInsets.all(8),child:Text('Camera backup is unavailable until the authenticated upload transport is connected.')),
+    if(effectiveBackup!=null)Wrap(spacing:8,children:[
       TextButton(onPressed:backupRunning?null:_chooseFolders,child:const Text('Backup folders')),
       FilledButton(onPressed:backupRunning?null:_backup,child:const Text('Back up originals')),
-      if(backupRunning)TextButton(onPressed:widget.backup!.stop,child:const Text('Pause')),
+      if(backupRunning)TextButton(onPressed:effectiveBackup!.stop,child:const Text('Pause')),
+      if(widget.backgroundReady&&Platform.isAndroid)...[
+        TextButton(onPressed:()=>_background(true),child:const Text('Enable Wi-Fi backup')),
+        TextButton(onPressed:()=>_background(false),child:const Text('Disable periodic backup')),
+      ],
     ]),
+    if(effectiveBackup!=null&&!widget.backgroundReady)const Text('Foreground backup available. Automatic scheduling requires a connected worker.'),
     if(backupState!=null)Text(backupState!),
     if(error!=null)Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
     if(loading)const LinearProgressIndicator(),

@@ -15,7 +15,7 @@ const _permission = PermissionRequestOption(
   androidPermission:AndroidPermission(type:RequestType.common,mediaLocation:true));
 const _uuid=Uuid();
 String _scope(MarbFeatureContext c)=>sha256.convert(utf8.encode('${c.serverId}\u0000${c.userId}')).toString();
-String _revision(AssetEntity a)=>'${a.modifiedDateSecond ?? 0}:${a.createDateSecond ?? 0}:${a.width}:${a.height}:${a.duration}:${a.subtype}';
+String _revision(AssetEntity a)=>'original-v3:${a.modifiedDateSecond ?? 0}:${a.createDateSecond ?? 0}:${a.width}:${a.height}:${a.duration}:${a.subtype}';
 int _now()=>DateTime.now().millisecondsSinceEpoch;
 class BackupBlocked implements Exception {
   const BackupBlocked(this.reason);
@@ -49,6 +49,7 @@ class PhotoQueue {
           await d.execute('ALTER TABLE selected ADD COLUMN completed_generation INTEGER NOT NULL DEFAULT 0');
           await d.execute('ALTER TABLE membership ADD COLUMN seen_generation INTEGER NOT NULL DEFAULT 0');
           await d.rawUpdate('UPDATE selected SET page=0');
+          await d.rawUpdate("UPDATE queue SET state='legacy_review',lease=NULL,lease_until=NULL");
         }
       },
       onConfigure:(d)=>d.execute('PRAGMA foreign_keys=ON'),
@@ -83,6 +84,7 @@ class PhotoQueue {
         await tx.insert('queue',{'local':a.id,'revision':r,'key':_uuid.v4(),'state':'pending',if(a.isLivePhoto)'motion_key':_uuid.v4()},conflictAlgorithm:ConflictAlgorithm.ignore);
         await tx.insert('membership',{'local':a.id,'revision':r,'album':album,'seen_generation':generation},conflictAlgorithm:ConflictAlgorithm.ignore);
         await tx.update('membership',{'seen_generation':generation},where:'local=? AND revision=? AND album=?',whereArgs:[a.id,r,album]);
+        await tx.rawUpdate("UPDATE queue SET state='pending',next=0,error=NULL WHERE local=? AND revision=? AND state='superseded'",[a.id,r]);
         await tx.rawUpdate("UPDATE queue SET state='superseded',lease=NULL,lease_until=NULL WHERE local=? AND revision<>? AND state IN ('pending','retry','blocked')",[a.id,r]);
       }
       if(end){
@@ -130,7 +132,17 @@ class PhotoQueue {
   Future<void> close()=>db.close();
 }
 class PhotoBackup {
-  PhotoBackup(this.context,this.queue,this.api);
+  PhotoBackup(this.context,this.queue,this.api){
+    if(queue.scopeKey!=_scope(context)||!identical(context.api,api.context.api)||
+        context.serverId!=api.context.serverId||context.userId!=api.context.userId){
+      throw ArgumentError('Photo backup session and queue scope differ');
+    }
+  }
+  static Future<PhotoBackup> open(MarbFeatureContext context,PhotoTransferApi api,{Directory? protectedDirectory})async{
+    final directory=protectedDirectory??await PhotoPlatform.androidQueueDirectory();
+    final queue=await PhotoQueue.open(context,directory);
+    try{return PhotoBackup(context,queue,api);}catch(_){await queue.close();rethrow;}
+  }
   final MarbFeatureContext context;
   final PhotoQueue queue;
   final PhotoTransferApi api;
@@ -141,13 +153,14 @@ class PhotoBackup {
   Future<void> close()async{
     if(_closed)return;
     _closed=true;stop();
-    await _idle?.future;
+    final idle=_idle;
+    if(idle!=null)await idle.future;
     await queue.close();
   }
   Future<PermissionState> requestAccess()=>PhotoManager.requestPermissionExtend(requestOption:_permission);
   Future<List<AssetPathEntity>> folders()async {
     final state=await PhotoManager.getPermissionState(requestOption:_permission);
-    if(!state.hasAccess)throw const BackupBlocked('Permission or source unavailable.');
+    if(!state.hasAccess||!await PhotoPlatform.hasOriginalAccess())throw const BackupBlocked('Permission or source unavailable.');
     return PhotoManager.getAssetPathList(type:RequestType.common);
   }
   Future<void> _requirePermission()async {
@@ -338,8 +351,10 @@ class PhotoBackup {
   Future<Map<String,int>> run({Duration budget=const Duration(minutes:8),int maxAssets=30,
       void Function(BackupProgress)? onProgress,bool scan=true})async {
     if(_running||_closed)throw StateError('Backup is running or closed');
+    if(budget<=Duration.zero||maxAssets<1||maxAssets>1000)throw ArgumentError('Invalid backup budget');
     _running=true;_stop=false;_idle=Completer<void>();
     final end=DateTime.now().add(budget);
+    final timer=Timer(budget,stop);
     try{
       if(scan)await discover(pagesPerAlbum:4,deadline:end);
       for(var i=0;i<maxAssets&&!_stop&&DateTime.now().isBefore(end);i++){
@@ -360,7 +375,7 @@ class PhotoBackup {
         catch(_){await _retry(row);break;}
       }
       return await queue.counts();
-    }finally{_running=false;_idle?.complete();_idle=null;}
+    }finally{timer.cancel();_running=false;_idle?.complete();_idle=null;}
   }
   Future<void> _retry(Map<String,Object?> row)async{
     final tries=(row['tries'] as int)+1;
