@@ -27,9 +27,9 @@ internal static class PhotoRuntimeFixture
     private const string Password="synthetic photo fixture password 2026";
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private const string Base="/api/v1/photos";
-    // A deterministic, valid 1x1 PNG. Both accounts deliberately upload identical bytes.
+    // A deterministic, valid 16x16 RGB PNG. Both accounts deliberately upload identical bytes.
     private static readonly byte[] Bytes=Convert.FromBase64String(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1sAAAAASUVORK5CYII=");
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAABlklEQVR4nBXRURVEIQhFUSMYgQhGMAIRiGCEE8EIRiACEYhABCLMG7/ZrMt1jMEcyGAN9kAHNjgDBnfwBj6IQQ5q0IMxJnMikzXZE53Y5EyY3Mmb+CQmOalJzw8IUxBhCVtQwYQjIFzhCS6EkEIJLR9YzIUs1mIvdGGLs2BxF2/hi1jkoha9PrCZG9mszd7oxjZnw+Zu3sY3sclNbXp/QJmKKEvZiiqmHAXlKk9xJZRUSmn9gDENMZaxDTXMOAbGNZ7hRhhplNH2gcM8yGEd9kEPdjgHDvfwDn6IQx7q0OcD/wK/Sr4jv9hfkG/1N/x/Fx44BCQU9Pc94zIvclmXfdGLXc79j9/Lu/glLnmpS98PPOZDHuuxH/qwx3n/5ffxHv6IRz7q0e8DznTEWc521DHn+D/KdZ7jTjjplNP+gWAGEqxgBxpYcOIf/AYv8CCCDCro+EAyE0lWshNNLDn5P/MmL/Ekkkwq6fxAMQspVrELLaw49S/lFq/wIoosquj6QDMbaVazG22sOf2v8Dav8SaabKrp5geIAnAQEbP2+wAAAABJRU5ErkJggg==");
 
     private static async Task<SessionTokens> LoginAsync(HttpClient client,string user,CancellationToken ct)
     {
@@ -150,7 +150,11 @@ internal static class PhotoRuntimeFixture
 
             // Actual integrated quota module, disk probe and protected provider bindings;
             // coverage is attested only in this closed fixture with fresh empty accounts.
-            var quotaOptions=new QuotaOptions{Enabled=true,VolumeRoot=Path.GetPathRoot(stage)!,MinimumFreeBytes=0,MaxOutstandingPerScope=64};
+            var measuredVolume=Environment.GetEnvironmentVariable("MARB_PHOTOS_LIVE_VOLUME_ROOT")??Path.GetPathRoot(stage)!;
+            if(Environment.GetEnvironmentVariable("MARB_PHOTOS_LIVE_DISPOSABLE")=="1"&&
+                Environment.GetEnvironmentVariable("MARB_PHOTOS_LIVE_VOLUME_ROOT") is null)
+                throw new InvalidOperationException("Live fixture requires verified volume root.");
+            var quotaOptions=new QuotaOptions{Enabled=true,VolumeRoot=measuredVolume,MinimumFreeBytes=0,MaxOutstandingPerScope=64};
             var quota=new QuotaLedger(new IdentityDb(runtime),identity,
                 new HostPhysicalSpaceProbe(Microsoft.Extensions.Options.Options.Create(quotaOptions)),
                 Microsoft.Extensions.Options.Options.Create(quotaOptions),TimeProvider.System);
@@ -169,7 +173,7 @@ internal static class PhotoRuntimeFixture
             Guid uploaded;
             SessionTokens tlsOwner,tlsMember;
             // Real canonical gateway twice, not a direct service substitute.
-            await using(var gateway=await StartGatewayAsync(runtimeConnection,serverId,stage,upstream.Origin,cipher,cert,ct))
+            await using(var gateway=await StartGatewayAsync(runtimeConnection,serverId,stage,measuredVolume,upstream.Origin,cipher,cert,ct))
             {
                 var client=gateway.Client;
                 await StatusAsync(client,HttpMethod.Get,Base+"/assets",null,HttpStatusCode.Unauthorized,ct);
@@ -185,7 +189,7 @@ internal static class PhotoRuntimeFixture
                 // Stop the actual gateway while a real quota hold and partial stage exist.
             }
             var reopenedCipher=DataProtectionCredentialCipher.WithCertificate(ring,cert);
-            await using(var gateway=await StartGatewayAsync(runtimeConnection,serverId,stage,upstream.Origin,reopenedCipher,cert,ct))
+            await using(var gateway=await StartGatewayAsync(runtimeConnection,serverId,stage,measuredVolume,upstream.Origin,reopenedCipher,cert,ct))
             {
                 var client=gateway.Client;
                 var state=await SendAsync<UploadState>(client,HttpMethod.Get,$"{Base}/uploads/{uploaded:D}",tlsOwner.AccessToken,ct);
@@ -243,7 +247,7 @@ internal static class PhotoRuntimeFixture
             try{await app.StopAsync();}finally{await app.DisposeAsync();}
         }
     }
-    private static async Task<Gateway> StartGatewayAsync(string connection,Guid serverId,string stage,Uri provider,
+    private static async Task<Gateway> StartGatewayAsync(string connection,Guid serverId,string stage,string volumeRoot,Uri provider,
         IProviderCredentialCipher cipher,X509Certificate2 cert,CancellationToken ct)
     {
         var app=global::Program.Build(["--environment","Production"],[new IdentityModule(),new AuthorizationModule(),new QuotaModule(),new PhotosModule()],builder=>
@@ -251,7 +255,7 @@ internal static class PhotoRuntimeFixture
             builder.Configuration.AddInMemoryCollection(new Dictionary<string,string?>{
                 ["ConnectionStrings:Marb"]=connection,["ConnectionStrings:MarbMigrations"]=null,
                 ["Marb:Database:RuntimeOnly"]="true",["Marb:Database:ExpectedServerId"]=serverId.ToString("D"),
-                ["Marb:Quotas:Enabled"]="true",["Marb:Quotas:VolumeRoot"]=Path.GetPathRoot(stage),
+                ["Marb:Quotas:Enabled"]="true",["Marb:Quotas:VolumeRoot"]=volumeRoot,
                 ["Marb:Quotas:MinimumFreeBytes"]="0",["Marb:Quotas:MaxOutstandingPerScope"]="64",
                 ["Photos:StagingRoot"]=stage,["Photos:ImmichOrigin"]=provider.AbsoluteUri});
             builder.Services.AddSingleton<IProviderCredentialCipher>(cipher);
