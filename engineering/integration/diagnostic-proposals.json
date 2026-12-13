@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "proposals": [],
+  "ownerFixes": [
+    {
+      "pr": 8,
+      "path": "src/server/Marb.Modules.Authorization/Migrations/003_canonical_accounts.sql",
+      "sha": "b500ded8027482f86a247e46f6ed23a6662d0417"
+    },
+    {
+      "pr": 18,
+      "path": "tests/networking/Marb.Networking.Ingress.Tests/Marb.Networking.Ingress.Tests.csproj",
+      "sha": "dfb9ae4575ecd35e08c3732234adc583d07fcad3"
+    },
+    {
+      "pr": 24,
+      "path": "src/server/Marb.Api/HostGatewayModule.cs",
+      "sha": "3d3151d041d0a7f042c5b8b875f0a76d2dd049fe"
+    },
+    {
+      "pr": 11,
+      "path": "apps/mobile/packages/marb_media/pubspec.yaml",
+      "sha": "ceb7d805c6c4a4f9116f5a71be91d84071c6e10b"
+    }
+  ]
+}

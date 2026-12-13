@@ -165,8 +165,18 @@ try {
     $compiler=Join-Path $framework 'csc.exe'
     Check (Test-Path -LiteralPath $compiler -PathType Leaf) 'Windows Framework fixture compiler unavailable.'
     $fixtureExe=Join-Path $gatewayBundle 'Marb.Api.exe'
-    & $compiler /nologo /target:exe ("/out:"+$fixtureExe) ("/reference:"+(Join-Path $framework 'System.ServiceProcess.dll')) $source | Out-Null
-    Check ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $fixtureExe -PathType Leaf)) 'Synthetic SCM service build failed.'
+    # Resolve the Framework reference from the running native 5.1 runtime;
+    # the service-process assembly is not guaranteed to be beside csc.exe.
+    Add-Type -AssemblyName System.ServiceProcess
+    $serviceReference=[ServiceProcess.ServiceBase].Assembly.Location
+    Check (Test-Path -LiteralPath $serviceReference -PathType Leaf) 'Framework service assembly missing.'
+    $compilerOutput=@(& $compiler /nologo /target:exe /langversion:5 ("/out:"+$fixtureExe) ("/reference:"+$serviceReference) $source 2>&1)
+    $compilerExit=$LASTEXITCODE
+    if ($compilerExit -ne 0 -or -not (Test-Path -LiteralPath $fixtureExe -PathType Leaf)) {
+        # Only synthetic source and compiler diagnostics, never secrets.
+        $compilerOutput | ForEach-Object { Write-Output ([string]$_) }
+        throw "Synthetic SCM service build failed (exit $compilerExit)."
+    }
     # Synthetic marker entries satisfy the package inventory shape only; the
     # fixture executes its real compiled Framework service, not these files.
     [IO.File]::WriteAllText((Join-Path $gatewayBundle 'Marb.Api.dll'),'synthetic fixture, not core')

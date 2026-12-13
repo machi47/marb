@@ -21,7 +21,7 @@ public sealed class JobDispatcher(IServiceScopeFactory scopeFactory, IJobQueue q
                 if(handlers.Length>64 || handlers.Select(h=>h.JobType).Distinct(StringComparer.Ordinal).Count()!=handlers.Length)
                     throw new InvalidOperationException("Duplicate or excessive job handler registration.");
                 var policy=scope.ServiceProvider.GetService<IWorkloadPolicy>();
-                if(handlers.Length>0 && policy is not null)
+                if(handlers.Length>0 && policy is not null && await runtime.ProbeAsync(stoppingToken))
                 {
                     await using var permit=await policy.TryAcquireAsync("marb.jobs",0,stoppingToken);
                     if(permit is not null)

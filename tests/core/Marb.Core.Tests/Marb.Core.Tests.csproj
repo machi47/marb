@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <DefineConstants Condition="Exists('../../../src/host/Marb.Host.Shared/Marb.Host.Shared.csproj') and Exists('../../../src/server/Marb.Modules.Identity/Marb.Modules.Identity.csproj') and Exists('../../../src/server/Marb.Modules.Authorization/Marb.Modules.Authorization.csproj') and Exists('../../../src/server/Marb.Modules.Quotas/Marb.Modules.Quotas.csproj')">$(DefineConstants);MARB_TEST_HOST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
