@@ -53,6 +53,12 @@ public sealed class ImportModule : IMarbModule
     public void MapEndpoints(RouteGroupBuilder routes)
     {
         var group = routes.MapGroup("/imports");
+        group.AddEndpointFilter(async (ctx, next) =>
+        {
+            ctx.HttpContext.Response.Headers.CacheControl = "private, no-store";
+            ctx.HttpContext.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            return await next(ctx);
+        });
         group.MapGet("", ListAsync);
         group.MapPost("", SubmitAsync);
         group.MapGet("/{id:guid}", GetAsync);
@@ -80,7 +86,8 @@ public sealed class ImportModule : IMarbModule
         var protection = http.RequestServices.GetRequiredService<IImportSourceProtector>();
         if (!config.Ready || !guard.IsConfigured || !protection.IsConfigured ||
             http.RequestServices.GetService<IWorkloadPolicy>() is null ||
-            http.RequestServices.GetService<IQuotaReservations>() is not { } quota)
+            http.RequestServices.GetService<IQuotaReservations>() is not { } quota ||
+            http.RequestServices.GetService<IJobRequestLookup>() is not { } lookup)
             throw new MarbException(503, "imports_unavailable", "Import storage, quota or workload policy is not configured.");
         if (!input.AuthorizedSource || input.Format != "original" || input.Destination != "personal-media")
             throw new MarbException(400, "import_unsupported_request",
@@ -94,7 +101,7 @@ public sealed class ImportModule : IMarbModule
             throw new MarbException(400, "invalid_idempotency_key", "A valid Idempotency-Key is required.");
         var digest = ImportAdmission.Digest(key);
         var job = await ImportAdmission.SubmitAsync(config.Root, scope, p, digest, uri, input.MaxBytes,
-            input.ExpectedSha256?.ToLowerInvariant(), protection, quota, guard, jobs, ct);
+            input.ExpectedSha256?.ToLowerInvariant(), protection, quota, guard, jobs, lookup, ct);
         return Results.Accepted("/api/v1/imports/" + job.Id, job);
     }
     private static async Task<IResult> ListAsync(HttpContext http, IJobQueue jobs, string? cursor, int? limit)
@@ -152,8 +159,8 @@ internal sealed class ImportHealth(IOptions<ImportOptions> options, IImportReser
     public string CapabilityId => "imports";
     public ValueTask<Capability> CheckAsync(CancellationToken ct) =>
         ValueTask.FromResult(new Capability(CapabilityId,
-            options.Value.Ready && guard.IsConfigured && protection.IsConfigured && services.GetService<IWorkloadPolicy>() is not null
+            options.Value.Ready && guard.IsConfigured && protection.IsConfigured && services.GetService<IJobRequestLookup>() is not null && services.GetService<IWorkloadPolicy>() is not null
                 ? CapabilityState.Degraded : CapabilityState.Unavailable,
-            options.Value.Ready && guard.IsConfigured && protection.IsConfigured && services.GetService<IWorkloadPolicy>() is not null
+            options.Value.Ready && guard.IsConfigured && protection.IsConfigured && services.GetService<IJobRequestLookup>() is not null && services.GetService<IWorkloadPolicy>() is not null
                 ? "original_media_only_pending_integrated_qualification" : "import_storage_quota_protection_or_policy_unavailable", "0.1"));
 }

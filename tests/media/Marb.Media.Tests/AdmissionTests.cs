@@ -25,7 +25,7 @@ public sealed class AdmissionTests : IDisposable
     }
     private Task<Job> Submit(Principal? actor = null, Uri? url = null, long bytes = 1024) =>
         ImportAdmission.SubmitAsync(root, scope, actor ?? principal, Digest, url ?? Source, bytes,
-            null, protector, quota, quota, queue, Ct);
+            null, protector, quota, quota, queue, queue, Ct);
 
     [Fact]
     public async Task LostEnqueueResponseReplaysIdenticalEncryptedPayloadAndOriginalActor()
@@ -43,7 +43,7 @@ public sealed class AdmissionTests : IDisposable
         var recovered = await Submit(replacement);
         Assert.Equal(queue.Stored!.Id, recovered.Id);
         Assert.Equal(1, quota.ReservationsCreated);
-        Assert.Equal(2, queue.EnqueueCalls);
+        Assert.Equal(1, queue.EnqueueCalls);
         Assert.Equal(1, queue.JobsCreated);
         var payload = JsonSerializer.Deserialize<ImportPayload>(queue.Payload)!;
         Assert.Equal(principal.SessionId, payload.SessionId);
@@ -52,7 +52,23 @@ public sealed class AdmissionTests : IDisposable
         Assert.Equal(recovered.Id, (await ImportAdmission.ReadAsync(file, Ct)).Job);
         Assert.Single(ImportState.EnumerateIntents(root));
         Assert.Equal(recovered.Id, (await Submit()).Id);
-        Assert.Equal(2, queue.EnqueueCalls);
+        Assert.Equal(1, queue.EnqueueCalls);
+    }
+
+    [Fact]
+    public async Task BackgroundLookupRelinksLostEnqueueWithoutCreatingOrDecrypting()
+    {
+        queue.LoseResponse = true;
+        await Assert.ThrowsAsync<IOException>(() => Submit());
+        var path = Assert.Single(ImportAdmission.Enumerate(root));
+        var record = await ImportAdmission.ReadAsync(path, Ct);
+        Assert.Null(record.Job);
+        var found = await ImportAdmission.RecoverJobAsync(root, record, queue, Ct);
+        Assert.NotNull(found);
+        Assert.Equal(found.Id, (await ImportAdmission.ReadAsync(path, Ct)).Job);
+        Assert.Single(ImportState.EnumerateIntents(root));
+        Assert.Equal(1, queue.EnqueueCalls);
+        Assert.Equal(1, quota.ReserveCalls);
     }
 
     [Fact]
@@ -156,7 +172,7 @@ public sealed class AdmissionTests : IDisposable
         public Task<Reservation> ReleaseAsync(OwnerScope scope, Guid id, CancellationToken ct) => throw new NotSupportedException();
         public Task<StorageUsage> GetUsageAsync(OwnerScope scope, CancellationToken ct) => throw new NotSupportedException();
     }
-    private sealed class Queue : IJobQueue
+    private sealed class Queue : IJobQueue, IJobRequestLookup
     {
         public bool LoseResponse;
         public int EnqueueCalls, JobsCreated;
@@ -174,6 +190,11 @@ public sealed class AdmissionTests : IDisposable
             }
             else Assert.Equal(Payload, request.Payload.GetRawText());
             if (LoseResponse) { LoseResponse = false; throw new IOException("synthetic lost reply"); }
+            return Task.FromResult(Stored);
+        }
+        public Task<Job?> FindAsync(JobRequest request, CancellationToken ct)
+        {
+            if (Stored is not null) Assert.Equal(Payload, request.Payload.GetRawText());
             return Task.FromResult(Stored);
         }
         public Task<Job?> GetAsync(OwnerScope scope, Guid id, CancellationToken ct) =>

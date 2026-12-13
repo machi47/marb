@@ -2,6 +2,7 @@ using System.Net;
 using Marb.Contracts;
 using Marb.Core;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
@@ -16,7 +17,7 @@ public sealed class MediaModule : IMarbModule
     public void RegisterServices(IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<MediaOptions>(configuration.GetSection("Marb:Media"));
-        services.AddDataProtection();
+        // The core host must supply its protected, persistent locator provider.
         services.AddHttpClient(JellyfinClient.ClientName, c => c.Timeout = TimeSpan.FromSeconds(45))
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
             {
@@ -27,12 +28,23 @@ public sealed class MediaModule : IMarbModule
             }).RemoveAllLoggers();
         services.AddSingleton<JellyfinClient>();
         services.AddScoped<IMediaCredentialResolver, MediaCredentialResolver>();
-        services.AddScoped<MediaGateway>();
+        services.AddScoped<MediaGateway>(sp => new(
+            sp.GetRequiredService<JellyfinClient>(), sp.GetRequiredService<ICurrentPrincipal>(),
+            sp.GetRequiredService<IResourceAuthorizer>(), sp.GetService<IDataProtectionProvider>() ??
+                throw new MarbException(503, "media_locator_protection_unavailable", "Protected media locators are unavailable."),
+            sp.GetRequiredService<IOptionsMonitor<MediaOptions>>(), sp,
+            sp.GetRequiredService<IMediaCredentialResolver>()));
         services.AddScoped<IProviderHealth, MediaHealth>();
     }
     public void MapEndpoints(RouteGroupBuilder routes)
     {
         var g = routes.MapGroup("/media");
+        g.AddEndpointFilter(async (ctx, next) =>
+        {
+            ctx.HttpContext.Response.Headers.CacheControl = "private, no-store";
+            ctx.HttpContext.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            return await next(ctx);
+        });
         g.MapGet("/libraries", (MediaGateway m, CancellationToken ct) => m.LibrariesAsync(ct));
         g.MapGet("/libraries/{library}/items", (string library, string? cursor, int? limit,
             MediaGateway m, CancellationToken ct) => m.ItemsAsync(library, cursor, limit ?? 50, ct));
@@ -49,13 +61,15 @@ public sealed class MediaModule : IMarbModule
 }
 
 internal sealed class MediaHealth(JellyfinClient client, IOptionsMonitor<MediaOptions> options,
-    IMediaCredentialResolver credentials) : IProviderHealth
+    IMediaCredentialResolver credentials, IServiceProvider services) : IProviderHealth
 {
     public string CapabilityId => "media";
     public async ValueTask<Capability> CheckAsync(CancellationToken ct)
     {
         if (!options.CurrentValue.Enabled || options.CurrentValue.Origin is null)
             return new(CapabilityId, CapabilityState.Unavailable, "media_unconfigured", JellyfinClient.Version);
+        if (services.GetService<IDataProtectionProvider>() is null)
+            return new(CapabilityId, CapabilityState.Unavailable, "media_locator_protection_unavailable", JellyfinClient.Version);
         if (!credentials.IsConfigured)
             return new(CapabilityId, CapabilityState.Unavailable, "media_identity_unavailable", JellyfinClient.Version);
         try

@@ -1,9 +1,7 @@
 using System.Security.Cryptography;
 using Marb.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-#if MARB_IMPORT_PROTECTED_SOURCE
 using Marb.Modules.Authorization;
-#endif
 
 namespace Marb.Modules.Imports;
 
@@ -18,7 +16,6 @@ internal interface IImportSourceProtector
 }
 internal sealed class ImportSourceProtector(IServiceProvider services) : IImportSourceProtector
 {
-#if MARB_IMPORT_PROTECTED_SOURCE
     private IProviderCredentialCipher Cipher() =>
         services.GetService<IProviderCredentialCipher>() ?? throw Missing();
     public bool IsConfigured => services.GetService<IProviderCredentialCipher>() is not null;
@@ -29,11 +26,6 @@ internal sealed class ImportSourceProtector(IServiceProvider services) : IImport
         try { return Cipher().Unprotect(scope, "marb-import-source-v1", admissionDigest, ciphertext); }
         catch (CryptographicException) { throw Missing(); }
     }
-#else
-    public bool IsConfigured => false;
-    public string Protect(OwnerScope scope, string admissionDigest, string url) => throw Missing();
-    public string Unprotect(OwnerScope scope, string admissionDigest, string ciphertext) => throw Missing();
-#endif
     private static MarbException Missing() =>
         new(503, "import_source_protection_unavailable", "Protected import source storage is unavailable.");
 }

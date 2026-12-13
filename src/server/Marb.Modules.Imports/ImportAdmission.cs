@@ -80,7 +80,7 @@ internal sealed class ImportAdmission : IAsyncDisposable
     internal static async Task<Job> SubmitAsync(string root, OwnerScope scope, Principal principal,
         string digest, Uri uri, long maxBytes, string? expected, IImportSourceProtector protector,
         IQuotaReservations quota, IImportReservationGuard reservationGuard, IJobQueue jobs,
-        CancellationToken ct)
+        IJobRequestLookup lookup, CancellationToken ct)
     {
         await using var state = await OpenAsync(root, scope, principal, digest, uri, maxBytes,
             expected, protector, ct);
@@ -112,10 +112,16 @@ internal sealed class ImportAdmission : IAsyncDisposable
                 await state.UpdateAsync(record with { EnqueueStarted = true }, ct);
                 record = state.Record;
             }
-            var payload = new ImportPayload(record.ProtectedUrl, digest, record.MaxBytes,
-                record.ExpectedSha256, record.Reservation!.Value, record.User, record.Device, record.Session);
-            job = await jobs.EnqueueAsync(new JobRequest(ImportModule.JobType, scope,
-                JsonSerializer.SerializeToElement(payload), digest, 3), ct);
+            var request = BuildJobRequest(record);
+            var existing = await lookup.FindAsync(request, ct);
+            if (existing is null)
+            {
+                // An ambiguous prior enqueue may have failed before reaching the
+                // database. Do not create a new job on an expired/invalid hold.
+                await reservationGuard.EnsurePendingAsync(scope, record.Reservation!.Value, ct);
+                job = await jobs.EnqueueAsync(request, ct);
+            }
+            else job = existing;
             if (job.Id == Guid.Empty || job.OwnerScope != scope || job.Type != ImportModule.JobType)
                 throw Conflict();
             await state.UpdateAsync(record with { Job = job.Id }, ct);
@@ -127,8 +133,56 @@ internal sealed class ImportAdmission : IAsyncDisposable
         return job;
     }
 
-    /// Only known job IDs can be linked by a background recovery pass; it does
-    /// not allocate reservations, decrypt URLs, or enqueue new jobs.
+    internal static JobRequest BuildJobRequest(AdmissionRecord record)
+    {
+        if (!record.IsValid || !record.EnqueueStarted || record.Reservation is not Guid reservation)
+            throw Conflict();
+        return new(ImportModule.JobType, record.Scope, JsonSerializer.SerializeToElement(
+            new ImportPayload(record.ProtectedUrl, record.Digest, record.MaxBytes,
+                record.ExpectedSha256, reservation, record.User, record.Device, record.Session)), record.Digest, 3);
+    }
+
+    /// Recover an ambiguous enqueue with the core's exact request-hash lookup.
+    /// The same admission lock fences explicit retry. No decryption, allocation,
+    /// remote I/O or enqueue is performed by this recovery path.
+    internal static async Task<Job?> RecoverJobAsync(string root, AdmissionRecord observed,
+        IJobRequestLookup lookup, CancellationToken ct)
+    {
+        if (!observed.IsValid || !observed.EnqueueStarted) return null;
+        var path = ImportState.DirectoryPath(root, StateRoot, observed.Household.ToString("N"),
+            observed.User.ToString("N"), observed.Digest);
+        var lockFile = Path.Combine(path, "guard.lock");
+        CheckIfExists(lockFile);
+        var handle = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+            FileShare.None, 1, FileOptions.Asynchronous);
+        ImportAdmission? admission = null;
+        try
+        {
+            var record = await ReadAsync(Path.Combine(path, "admission.json"), ct);
+            if (record.Scope != observed.Scope || record.Digest != observed.Digest ||
+                (record with { Job = observed.Job }) != observed) throw Conflict();
+            admission = new(path, handle, record);
+            var found = await lookup.FindAsync(BuildJobRequest(record), ct);
+            if (found is null)
+            {
+                if (record.Job.HasValue) throw Conflict();
+                return null;
+            }
+            if (found.Id == Guid.Empty || found.OwnerScope != record.Scope || found.Type != ImportModule.JobType ||
+                record.Job is Guid prior && prior != found.Id) throw Conflict();
+            if (!record.Job.HasValue)
+                await admission.UpdateAsync(record with { Job = found.Id }, ct);
+            await LinkJobAsync(root, admission.Record, ct);
+            return found;
+        }
+        finally
+        {
+            if (admission is null) await handle.DisposeAsync();
+            else await admission.DisposeAsync();
+        }
+    }
+
+    /// The caller has an exact scoped job identity; no new job is created.
     internal static async Task LinkJobAsync(string root, AdmissionRecord record, CancellationToken ct)
     {
         if (!record.IsValid || record.Job is not Guid job || record.Reservation is not Guid reservation)

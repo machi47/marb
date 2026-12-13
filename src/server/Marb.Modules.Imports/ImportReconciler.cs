@@ -30,13 +30,11 @@ internal sealed class ImportReconciler(IServiceScopeFactory scopes, IOptions<Imp
                             try
                             {
                                 var admission = await ImportAdmission.ReadAsync(admissions.Current, stoppingToken);
-                                if (admission.Job is Guid jobId)
+                                if (admission.EnqueueStarted)
                                 {
                                     await using var scope = scopes.CreateAsyncScope();
-                                    var queue = scope.ServiceProvider.GetRequiredService<IJobQueue>();
-                                    var job = await queue.GetAsync(admission.Scope, jobId, stoppingToken);
-                                    if (job?.Type == ImportModule.JobType)
-                                        await ImportAdmission.LinkJobAsync(options.Value.Root, admission, stoppingToken);
+                                    var lookup = scope.ServiceProvider.GetRequiredService<IJobRequestLookup>();
+                                    await ImportAdmission.RecoverJobAsync(options.Value.Root, admission, lookup, stoppingToken);
                                 }
                             }
                             catch (IOException) { }
