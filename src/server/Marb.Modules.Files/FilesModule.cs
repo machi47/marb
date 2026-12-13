@@ -273,7 +273,12 @@ public sealed class DriveMutations(FilesAccess access,NextcloudDav dav,FileJourn
             await access.EnsureFreeNameAsync(c,parent.Path,request.name,ct);
             await access.RevalidateAsync(c,"files.update",ct);
             await access.RequireAsync(c,"files.create",parent,ct);
-            await dav.MoveAsync(c.Account,source.Path,target,expected,ct);
+            var fresh=await dav.StatAsync(c.Account,source.Path,ct);
+            if(fresh.ProviderId!=source.ProviderId||fresh.ETag!=source.ETag||!NextcloudDav.IsPersonal(c.Account,fresh))
+                throw new MarbException(409,"files_version_conflict","Source changed before move.");
+            // SabreDAV's HTTP If-Match checks IFile, not a directory. Directory
+            // moves are serialized under our exclusive per-scope writer lease.
+            await dav.MoveAsync(c.Account,source.Path,target,source.Directory?null:expected,ct);
             var item=await dav.StatAsync(c.Account,target,ct);
             if(item.ProviderId!=source.ProviderId)throw new MarbException(503,"files_move_uncertain","Move needs reconciliation.");
             return await access.CatalogEntryAsync(c,item,ct);

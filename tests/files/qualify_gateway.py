@@ -159,6 +159,67 @@ def run():
     found = a.get(q(root + "/search", folder=loc, q="renamed"))
     require(any(x["id"] == moved["id"] for x in found["items"]), "Search did not return renamed object")
     passed("copy-rename-no-overwrite-search")
+    require(f.get("assetId"), "Canonical asset ID missing from completed upload")
+    shared = root + "/shared/" + uid_a + "/" + f["assetId"]
+    b.call("GET", shared, expect=(403,404))
+    b.call("GET", shared+"/content", expect=(403,404))
+    grants = []
+    try:
+        for operation in ("files.read", "files.download"):
+            grant = a.post("/api/v1/shares", {"resourceId":f["assetId"], "granteeId":uid_b, "operation":operation,"lifetimeMinutes":10})
+            grants.append(grant["id"])
+        info = b.get(shared)
+        require(info["assetId"] == f["assetId"] and info["sizeBytes"] == len(content), "Shared metadata mismatch")
+        require(hashlib.sha256(b.call("GET",shared+"/content",binary=True)[2]).hexdigest()==checksum, "Shared content mismatch")
+        b.call("GET", path, expect=(403,404))
+        a.call("DELETE","/api/v1/shares/"+grants[1],expect=(204,))
+        b.call("GET",shared+"/content",expect=(403,404))
+        b.get(shared)
+        a.call("DELETE","/api/v1/shares/"+grants[0],expect=(204,))
+        b.call("GET",shared,expect=(403,404))
+        grants.clear()
+        passed("gateway-share-revocation")
+    finally:
+        for grant_id in grants:
+            a.call("DELETE","/api/v1/shares/"+grant_id,expect=(204,404))
+    a.call("POST",root+"/trash",{"locator":f["locator"],"etag":'"stale"'},
+           headers={"Idempotency-Key":str(uuid.uuid4())},expect=(409,))
+    trash_key=str(uuid.uuid4())
+    trash=a.post(root+"/trash",{"locator":f["locator"],"etag":f["etag"]},trash_key)
+    require(trash["state"]=="trashed" and trash["sizeBytes"]==len(content),"Recycle receipt mismatch")
+    require(a.post(root+"/trash",{"locator":f["locator"],"etag":f["etag"]},trash_key)["id"]==trash["id"],"Recycle replay mismatch")
+    a.call("GET",path,expect=(404,409))
+    require(not any(x["id"]==f["id"] for x in a.get(q(root,folder=loc))["items"]),"Recycled file still visible")
+    require(any(x["id"]==trash["id"] for x in a.get(root+"/trash")["items"]),"Recycle listing missing")
+    b.call("POST",root+"/trash/"+trash["id"]+"/restore",expect=(403,404))
+    restored=a.post(root+"/trash/"+trash["id"]+"/restore")
+    require(restored["id"]==f["id"] and restored["assetId"]==f["assetId"],"Restore identity mismatch")
+    require(hashlib.sha256(a.call("GET",q(root+"/content",locator=restored["locator"]),binary=True)[2]).hexdigest()==checksum,"Restore bytes mismatch")
+    require(a.post(root+"/trash/"+trash["id"]+"/restore")["id"]==f["id"],"Restore replay mismatch")
+    f=restored
+    passed("gateway-trash-restore")
+    child=a.post(root+"/folders",{"folder":loc,"name":"move-folder"})
+    child_copy=a.post(root+"/copy",{"locator":f["locator"],"folder":child["locator"],"name":"inside.bin","etag":f["etag"]},timeout=3600)
+    require(child_copy["state"]=="complete","Folder fixture copy failed")
+    child=next(x for x in a.get(q(root,folder=loc))["items"] if x["id"]==child["id"])
+    renamed=a.post(root+"/move",{"locator":child["locator"],"folder":loc,"name":"moved-folder","etag":child["etag"]})
+    require(renamed["id"]==child["id"] and renamed["directory"],"Folder move identity mismatch")
+    nested=a.get(q(root,folder=renamed["locator"]))["items"]
+    require(any(x["id"]==child_copy["file"]["id"] for x in nested),"Folder move lost descendant")
+    passed("folder-move-with-descendant")
+    versions=a.get(q(root+"/versions",locator=f["locator"]))
+    require(isinstance(versions,list),"Invalid historical version list")
+    version_locator=os.environ.get("MARB_TEST_VERSIONED_FILE_LOCATOR")
+    expected_version_hash=os.environ.get("MARB_TEST_VERSION_SHA256")
+    if version_locator and expected_version_hash:
+        entries=a.get(q(root+"/versions",locator=version_locator))
+        require(len(entries)>0,"Seeded historical version missing")
+        recovered=a.post(root+"/versions/recover",{"locator":entries[0]["locator"],"folder":loc,"name":"historical.bin"},timeout=3600)
+        require(recovered["state"]=="complete","Historical recovery incomplete")
+        require(hashlib.sha256(a.call("GET",q(root+"/content",locator=recovered["file"]["locator"]),binary=True)[2]).hexdigest()==expected_version_hash,"Historical bytes mismatch")
+        passed("gateway-version-restore-as-copy")
+    else:
+        results["gateway-version-restore-as-copy"]="BLOCKED: seeded historical version fixture required"
     bad = a.post(upload_root, {"folder":loc,"name":"bad.bin","sizeBytes":3,"sha256":"0"*64})
     a.chunk(bad["id"], 0, b"bad")
     a.call("POST", upload_root + "/" + bad["id"] + "/complete", expect=(409,), timeout=3600)
@@ -189,10 +250,7 @@ def run():
                 a.call("DELETE", upload_root+"/"+v["id"])
     else:
         results["quota-race"] = "BLOCKED: fixture limit not supplied"
-    # Deliberately not fabricated as passing; these routes are not yet exposed.
-    results["gateway-trash-restore"] = "BLOCKED: gateway trash not implemented"
-    results["gateway-version-restore"] = "BLOCKED: gateway versions not implemented"
-    results["gateway-share-revocation"] = "BLOCKED: canonical grant mapping not integrated"
+    # Client integration still requires actual browser/device qualification.
     results["authenticated-web-mobile"] = "BLOCKED: requires integrated client runtime"
     print(json.dumps({"fixture":label,"results":results},indent=2))
     return 0 if all(v == "PASS" for v in results.values()) else 2

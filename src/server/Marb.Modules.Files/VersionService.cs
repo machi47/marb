@@ -19,12 +19,12 @@ public sealed class VersionService(FilesAccess access,NextcloudDav dav,UploadSer
 
     private static bool ValidRevision(DavItem item)=>
         !item.Directory&&long.TryParse(item.Path,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var n)&&
-        n>=0&&n.ToString(System.Globalization.CultureInfo.InvariantCulture)==item.Path&&item.Size is >=0;
+        n>=0&&n.ToString(System.Globalization.CultureInfo.InvariantCulture)==item.Path&&item.Size is >=0&&item.ETag==item.Path;
     private async Task<DavItem> VersionAsync(DriveContext c,DavItem file,VersionReference reference,CancellationToken ct)
     {
         var entries=await dav.ListVersionsAsync(c.Account,file.ProviderId,ct);
         var match=entries.Where(x=>x.Path==reference.Revision&&ValidRevision(x)).ToArray();
-        if(match.Length!=1||match[0].Size!=reference.Size||FilesAccess.StrongTag(match[0].ETag).Tag!=reference.ETag)
+        if(match.Length!=1||match[0].Size!=reference.Size||match[0].ETag!=reference.ETag)
             throw new MarbException(409,"files_version_changed","Historical version is missing or changed.");
         return match[0];
     }
@@ -34,12 +34,12 @@ public sealed class VersionService(FilesAccess access,NextcloudDav dav,UploadSer
         var item=await access.ResolveAsync(c,locator,"files.read",false,ct);
         if(item.Directory)throw new MarbException(409,"files_not_file","Expected a file.");
         var entries=await dav.ListVersionsAsync(c.Account,item.ProviderId,ct);
+        if(entries.Count>101)throw new MarbException(413,"files_version_listing_limit","Historical version listing exceeds the supported limit.");
         var result=new List<FileVersion>();
         foreach(var version in entries.Where(v=>v.Path.Length!=0))
         {
             if(!ValidRevision(version))throw new MarbException(503,"files_invalid_provider_response","Invalid historical version.");
-            var tag=FilesAccess.StrongTag(version.ETag);
-            var reference=new VersionReference(c.Scope,c.Binding,item.ProviderId,version.Path,tag.Tag,version.Size!.Value);
+            var reference=new VersionReference(c.Scope,c.Binding,item.ProviderId,version.Path,version.Path,version.Size!.Value);
             result.Add(new FileVersion(protector.Protect(JsonSerializer.Serialize(reference)),version.Modified,version.Size.Value));
         }
         return result.OrderByDescending(v=>v.modifiedAt).ToArray();
@@ -53,6 +53,27 @@ public sealed class VersionService(FilesAccess access,NextcloudDav dav,UploadSer
         }
         catch(Exception e)when(e is CryptographicException or JsonException or FormatException)
         {throw new MarbException(404,"files_version_not_found","Historical version not found.");}
+    }
+    public static void ValidateVersionDownload(HttpResponseMessage response,RangeHeaderValue? range,string revision,long size)
+    {
+        static MarbException Invalid()=>new(503,"files_invalid_provider_response","Historical download metadata is inconsistent.");
+        if(!long.TryParse(revision,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var rev)||
+           rev<0||rev.ToString(System.Globalization.CultureInfo.InvariantCulture)!=revision||
+           !response.Headers.TryGetValues("ETag",out var tags)||!tags.SequenceEqual(new[]{revision},StringComparer.Ordinal)||
+           response.Content.Headers.ContentEncoding.Count!=0||size<0)throw Invalid();
+        if(range is null)
+        {
+            if(response.StatusCode!=System.Net.HttpStatusCode.OK||
+                response.Content.Headers.ContentLength is long length&&length!=size)throw Invalid();
+            return;
+        }
+        // Recovery only requests an open-ended range from a durable offset.
+        var part=range.Ranges.Single();
+        if(part.From is not long from||from<0||from>=size||part.To is not null||
+           response.StatusCode!=System.Net.HttpStatusCode.PartialContent||
+           response.Content.Headers.ContentRange is not {Unit:"bytes"} contentRange||
+           contentRange.From!=from||contentRange.To!=size-1||contentRange.Length!=size||
+           response.Content.Headers.ContentLength is long count&&count!=size-from)throw Invalid();
     }
     private static async Task<string> HashAsync(Stream stream,long size,CancellationToken ct)
     {
@@ -84,10 +105,11 @@ public sealed class VersionService(FilesAccess access,NextcloudDav dav,UploadSer
             await access.RequireAsync(c,"files.restore",file,ct);
             await access.RequireAsync(c,"files.read",file,ct);
             await VersionAsync(c,file,reference,ct);
-            var tag=FilesAccess.StrongTag(reference.ETag);string digest;
-            using(var response=await dav.ReadVersionAsync(c.Account,reference.ProviderId,reference.Revision,null,tag,ct))
+            if(reference.ETag!=reference.Revision)throw new MarbException(409,"files_version_changed","Historical revision changed.");
+            string digest;
+            using(var response=await dav.ReadVersionAsync(c.Account,reference.ProviderId,reference.Revision,null,ct))
             {
-                FilesModule.ValidateDownload(response,null,tag,reference.Size);
+                ValidateVersionDownload(response,null,reference.Revision,reference.Size);
                 await using var input=await response.Content.ReadAsStreamAsync(ct);
                 digest=await HashAsync(input,reference.Size,ct);
             }
@@ -99,8 +121,8 @@ public sealed class VersionService(FilesAccess access,NextcloudDav dav,UploadSer
             {
                 var offset=status.receivedBytes;
                 var range=offset==0?null:new RangeHeaderValue(offset,null);
-                using var response=await dav.ReadVersionAsync(c.Account,reference.ProviderId,reference.Revision,range,tag,ct);
-                FilesModule.ValidateDownload(response,range,tag,reference.Size);
+                using var response=await dav.ReadVersionAsync(c.Account,reference.ProviderId,reference.Revision,range,ct);
+                ValidateVersionDownload(response,range,reference.Revision,reference.Size);
                 await using var input=await response.Content.ReadAsStreamAsync(ct);
                 var bytes=new byte[FilesConfiguration.ChunkBytes];
                 try

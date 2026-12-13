@@ -283,7 +283,7 @@ public sealed class NextcloudDav(HttpClient http)
     }
     public Task MkdirAsync(NextcloudAccount a,string path,CancellationToken ct) =>
         SimpleAsync(a,"MKCOL",FileUri(a,path),null,null,ct,201);
-    public Task MoveAsync(NextcloudAccount a,string source,string destination,EntityTagHeaderValue expected,CancellationToken ct) =>
+    public Task MoveAsync(NextcloudAccount a,string source,string destination,EntityTagHeaderValue? expected,CancellationToken ct) =>
         SimpleAsync(a,"MOVE",FileUri(a,source),FileUri(a,destination),expected,ct,201);
     internal Task CopyAsync(NextcloudAccount a,string source,string destination,EntityTagHeaderValue expected,CancellationToken ct) =>
         SimpleAsync(a,"COPY",FileUri(a,source),FileUri(a,destination),expected,ct,201);
@@ -350,12 +350,14 @@ public sealed class NextcloudDav(HttpClient http)
         SimpleAsync(a,"MOVE",Endpoint(a,DavRoot(a,"trashbin")+"/trash/"+Uri.EscapeDataString(DrivePath.Name(trashName))),
             Endpoint(a,DavRoot(a,"trashbin")+"/restore"),null,ct,201,204);
     internal async Task<HttpResponseMessage> ReadVersionAsync(NextcloudAccount a,string providerId,string revision,
-        RangeHeaderValue? range,EntityTagHeaderValue tag,CancellationToken ct)
+        RangeHeaderValue? range,CancellationToken ct)
     {
         var root=VersionUri(a,providerId,revision);
         using var request=Request(a,"GET",root);
         request.Headers.Range=range;
-        request.Headers.IfMatch.Add(tag);
+        // VersionFile::getETag returns raw revision digits; Sabre compares
+        // the If-Match header literally. VersionUri has validated digits only.
+        request.Headers.TryAddWithoutValidation("If-Match",revision);
         var result=await SendAsync(request,ct);
         try{Ensure(result,range is null?[200]:[206,416]);return result;}
         catch{result.Dispose();throw;}
