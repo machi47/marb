@@ -118,12 +118,12 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     finally{if(mounted&&identical(backup,effectiveBackup))setState(()=>backupRunning=false);}
   }
   Future<void> _favorite(PhotoAsset asset)async{
-    final mutations=widget.mutations;if(mutations==null)return;
-    try{await mutations.favorite(asset.id,!asset.favorite);if(mounted)await _load(reset:true);}
-    catch(_){if(mounted)setState(()=>error='Favorite could not be saved.');}
+    final mutations=widget.mutations,n=sessionEpoch;if(mutations==null)return;
+    try{await mutations.favorite(asset.id,!asset.favorite);if(mounted&&n==sessionEpoch)await _load(reset:true);}
+    catch(_){if(mounted&&n==sessionEpoch)setState(()=>error='Favorite could not be saved.');}
   }
   Future<void> _newAlbum()async{
-    final mutations=widget.mutations;if(mutations==null)return;
+    final mutations=widget.mutations,n=sessionEpoch;if(mutations==null)return;
     final name=TextEditingController();
     final chosen=<String>{};
     try{
@@ -134,10 +134,10 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
             value:chosen.contains(a.id),onChanged:(value)=>update((){if(value==true){chosen.add(a.id);}else{chosen.remove(a.id);}}))]))
         ])),actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancel')),
           FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Create'))])));
-      if(ok==true&&name.text.trim().isNotEmpty&&mounted&&identical(mutations,widget.mutations)){
-        await mutations.createAlbum(const Uuid().v4(),name.text.trim(),chosen.toList());await _albums();
+      if(ok==true&&name.text.trim().isNotEmpty&&mounted&&n==sessionEpoch&&identical(mutations,widget.mutations)){
+        await mutations.createAlbum(const Uuid().v4(),name.text.trim(),chosen.toList());if(mounted&&n==sessionEpoch)await _albums();
       }
-    }catch(_){if(mounted)setState(()=>error='Album could not be created.');}
+    }catch(_){if(mounted&&n==sessionEpoch)setState(()=>error='Album could not be created.');}
     finally{name.dispose();}
   }
   Future<void> _background(bool enabled)async{
