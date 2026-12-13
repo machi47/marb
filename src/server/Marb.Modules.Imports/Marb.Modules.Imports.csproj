@@ -4,9 +4,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <PropertyGroup Condition="Exists('../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj')">
+    <DefineConstants>$(DefineConstants);MARB_IMPORT_QUOTAS</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../Marb.Contracts/Marb.Contracts.csproj" />
     <ProjectReference Include="../Marb.Core/Marb.Core.csproj" />
+    <ProjectReference Include="../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj" Condition="Exists('../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj')" />
   </ItemGroup>
 </Project>

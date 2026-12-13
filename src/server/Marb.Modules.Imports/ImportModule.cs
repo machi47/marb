@@ -40,7 +40,9 @@ public sealed class ImportModule : IMarbModule
         services.Configure<ImportOptions>(configuration.GetSection("Marb:Imports"));
         services.AddSingleton<BoundedDownload>();
         services.AddSingleton<ImportProbe>();
-        services.AddSingleton<IProviderHealth, ImportHealth>();
+        services.AddScoped<IImportReservationGuard, ImportReservationGuard>();
+        services.AddHostedService<ImportReconciler>();
+        services.AddScoped<IProviderHealth, ImportHealth>();
         services.AddHostedService<ImportWorker>();
     }
 
@@ -69,7 +71,9 @@ public sealed class ImportModule : IMarbModule
         var scope = await ScopeAsync(http, "imports.write");
         var p = (await http.RequestServices.GetRequiredService<ICurrentPrincipal>().GetAsync(ct))!;
         var config = options.Value;
-        if (!config.Ready) throw new MarbException(503, "imports_unavailable", "Import storage is not configured.");
+        if (!config.Ready || !http.RequestServices.GetRequiredService<IImportReservationGuard>().IsConfigured ||
+            http.RequestServices.GetService<IWorkloadPolicy>() is null)
+            throw new MarbException(503, "imports_unavailable", "Import storage, quota or workload policy is not configured.");
         if (!input.AuthorizedSource || input.Format != "original" || input.Destination != "personal-media")
             throw new MarbException(400, "import_unsupported_request",
                 "An authorized source, original format and personal-media destination are required.");
@@ -89,6 +93,22 @@ public sealed class ImportModule : IMarbModule
             reservation.Id, p.UserId, p.DeviceId, p.SessionId);
         var job = await jobs.EnqueueAsync(new JobRequest(JobType, scope, JsonSerializer.SerializeToElement(payload),
             digest, 3), ct);
+        // Record the reservation-to-job association before acknowledging admission.
+        // A worker can also establish this journal from its durable job payload.
+        var intent = new ImportIntent(scope.HouseholdId, scope.ScopeId, job.Id, reservation.Id,
+            input.MaxBytes, payload.ExpectedSha256);
+        if (job.State == JobState.Queued)
+        {
+            // If a worker won the race and holds the lock, its durable journal is
+            // already established. An ambiguous I/O failure is not acknowledged.
+            try { await using var journal = await ImportState.OpenAsync(config.Root, intent, ct); }
+            catch (IOException)
+            {
+                var path = Path.Combine(config.Root, ".marb-import-state", intent.Household.ToString("N"),
+                    intent.User.ToString("N"), intent.Job.ToString("N"), "intent.json");
+                if (await ImportState.ReadAsync(path, ct) != intent) throw;
+            }
+        }
         return Results.Accepted("/api/v1/imports/" + job.Id, job);
     }
     private static async Task<IResult> GetAsync(HttpContext http, Guid id, IJobQueue jobs)
@@ -128,11 +148,14 @@ public sealed class ImportModule : IMarbModule
         return Results.Ok(await jobs.CancelAsync(scope, id, http.RequestAborted));
     }
 }
-public sealed class ImportHealth(IOptions<ImportOptions> options) : IProviderHealth
+internal sealed class ImportHealth(IOptions<ImportOptions> options, IImportReservationGuard guard,
+    IServiceProvider services) : IProviderHealth
 {
     public string CapabilityId => "imports";
     public ValueTask<Capability> CheckAsync(CancellationToken ct) =>
-        ValueTask.FromResult(new Capability(CapabilityId, options.Value.Ready ? CapabilityState.Degraded :
-            CapabilityState.Unavailable, options.Value.Ready ? "original_media_only_pending_integrated_qualification" :
-            "import_storage_or_probe_not_configured", "0.1"));
+        ValueTask.FromResult(new Capability(CapabilityId,
+            options.Value.Ready && guard.IsConfigured && services.GetService<IWorkloadPolicy>() is not null
+                ? CapabilityState.Degraded : CapabilityState.Unavailable,
+            options.Value.Ready && guard.IsConfigured && services.GetService<IWorkloadPolicy>() is not null
+                ? "original_media_only_pending_integrated_qualification" : "import_storage_quota_or_policy_unavailable", "0.1"));
 }
