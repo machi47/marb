@@ -64,6 +64,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(MarbEnableHostModule)' == 'true'">
     <ProjectReference Include="../../host/Marb.Host.Shared/Marb.Host.Shared.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
   </ItemGroup>
   <Target Name="RequireMarbSecurityForFeatures" BeforeTargets="PrepareForBuild" Condition="'$(MarbEnableSecurityModules)' != 'true'">
     <Error Condition="'$(MarbEnablePhotosModule)' == 'true' or '$(MarbEnableFilesModule)' == 'true' or '$(MarbEnableMediaModule)' == 'true' or '$(MarbEnableImportsModule)' == 'true' or '$(MarbEnableCompressionModule)' == 'true' or '$(MarbEnableNetworkingModule)' == 'true' or '$(MarbEnableProtectionModule)' == 'true' or '$(MarbEnableHostModule)' == 'true'" Text="Feature modules require the real Marb security module trio." />

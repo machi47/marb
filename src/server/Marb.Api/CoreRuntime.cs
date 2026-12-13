@@ -4,7 +4,7 @@ using Npgsql;
 public sealed record HealthResponse(string Status);
 
 public sealed class CoreRuntime(NpgsqlDataSource db, IConfiguration config, DatabaseRuntimeMode mode,
-    IEnumerable<DatabaseMigration> migrations, PostgresJobQueue jobs,
+    IEnumerable<DatabaseMigration> migrations,IEnumerable<RuntimePrivilegeParticipant> privileges, PostgresJobQueue jobs,
     ILogger<CoreRuntime> logger) : BackgroundService
 {
     private int ready;
@@ -25,7 +25,8 @@ public sealed class CoreRuntime(NpgsqlDataSource db, IConfiguration config, Data
                     if(mode.RuntimeOnly)
                     {
                         serverId=await new MigrationRunner(db).VerifyRuntimeAsync(migrations,mode.ExpectedServerId!.Value,timeout.Token);
-                        await CoreDatabasePrivileges.VerifyRuntimeAsync(db,serverId,timeout.Token);
+                        foreach(var participant in RuntimePrivilegeParticipant.Order(privileges))
+                            await participant.VerifyAsync(db,serverId,timeout.Token);
                     }
                     else
                     {

@@ -30,26 +30,27 @@ internal static class CoreDatabaseOperator
             var connection=DatabaseConfiguration.ReadMigration(configuration);
             if(string.IsNullOrWhiteSpace(connection))
                 throw new InvalidOperationException("Migration connection must be explicitly configured.");
+            WindowsGatewayService.RejectAmbient(configuration);
             await using var db=NpgsqlDataSource.Create(connection);
+            var services=new ServiceCollection();
+            services.AddSingleton(MigrationRunner.CoreMigration());
+            services.AddSingleton(MigrationRunner.IdempotencyMigration());
+            var modules=BuiltInModules.Create(configuration);
+            services.RegisterMarbModules(configuration,modules);
+            RuntimePrivilegeComposition.Register(services,modules);
+            // Construct only explicit migration/grant metadata; no hosted worker or HTTP starts.
+            await using var provider=services.BuildServiceProvider();
             if(migrate)
             {
-                var services=new ServiceCollection();
-                services.AddSingleton(MigrationRunner.CoreMigration());
-                services.AddSingleton(MigrationRunner.IdempotencyMigration());
-                services.RegisterMarbModules(configuration,BuiltInModules.Create(configuration));
-                // Construct only migration metadata; no module host/HTTP or worker starts.
-                await using var provider=services.BuildServiceProvider();
                 var server=await new MigrationRunner(db).ApplyVerifiedAsync(provider.GetServices<DatabaseMigration>(),
                     fresh,expected,timeout.Token);
                 Console.WriteLine("Marb database migrated. Server ID: "+server.ToString("D"));
             }
             else
             {
-                await CoreDatabasePrivileges.GrantAsync(db,expected!.Value,role!,timeout.Token);
-#if MARB_SECURITY_MODULES
-                // Lane 08 owns exact security privileges; no duplicate grant implementation.
-                await Marb.Modules.Identity.SecurityDatabasePrivileges.GrantAsync(db,expected.Value,role!,timeout.Token);
-#endif
+                foreach(var participant in RuntimePrivilegeParticipant.Order(
+                    provider.GetServices<RuntimePrivilegeParticipant>()))
+                    await participant.GrantAsync(db,expected!.Value,role!,timeout.Token);
                 Console.WriteLine("Marb runtime database grants provisioned.");
             }
             return 0;
