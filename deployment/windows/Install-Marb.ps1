@@ -58,7 +58,8 @@ try {
         if (Test-Path -LiteralPath $paths.Config) { throw 'Unexpected host configuration without install journal.' }
         Write-MarbJson $paths.Journal $state
     }
-    if (-not (Test-Path -LiteralPath $paths.Config -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $paths.Config -PathType Leaf) -and
+        -not (Test-Path -LiteralPath $paths.ConfigPending -PathType Leaf)) {
         if ($Action -ne 'Install' -or $state.installed -or $null -ne $state.pending) { throw 'Host configuration missing; restore from a trusted backup.' }
         Write-MarbJson $paths.Config @{
             schemaVersion=1; dataRoot=$state.dataRoot; minimumFreeBytes=10GB; gameProcessNames=@()

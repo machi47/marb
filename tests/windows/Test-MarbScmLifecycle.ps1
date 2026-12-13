@@ -164,6 +164,17 @@ try {
     Restore-MarbHostConfigurationPending (Read-State)
     Check (-not (Test-Path -LiteralPath $paths.ConfigPending) -and (Read-MarbJson $paths.Config).balancedConcurrency -eq $oldConfig.balancedConcurrency) 'Host configuration transaction was not restored.'
     Assert-Active $repaired
+    # Exercise the public Repair route with the config missing after an
+    # interrupted transaction. Only the validated, journaled old config may
+    # be recovered; never synthesize defaults for an existing installation.
+    Write-Output 'SCM_STEP missing configuration repair'
+    Write-MarbJson $paths.ConfigPending @{schemaVersion=1;slot=$repaired.slot;manifestSha256=$repaired.manifestSha256
+        old=$oldConfig;candidate=$newConfig;priorReady=$false}
+    Stop-MarbService
+    Remove-Item -LiteralPath $paths.Config -ErrorAction Stop
+    & (Join-Path $deployment 'Install-Marb.ps1') -Action Repair | Out-Null
+    Check (-not (Test-Path -LiteralPath $paths.ConfigPending) -and (Read-MarbJson $paths.Config).balancedConcurrency -eq $oldConfig.balancedConcurrency) 'Missing configuration transaction was not repaired.'
+    Assert-Active $repaired
 
     # Synthetic canonical-package-shaped test double. Actual SCM and virtual
     # account are real; this fixture is deliberately NOT the core gateway.
@@ -199,12 +210,10 @@ try {
         $compiler=Join-Path $framework 'csc.exe'
         Check (Test-Path -LiteralPath $compiler -PathType Leaf) 'Windows Framework fixture compiler unavailable.'
         $fixtureExe=Join-Path $gatewayBundle 'Marb.Api.exe'
-        # Resolve the Framework reference from the running native 5.1 runtime;
-        # the service-process assembly is not guaranteed to be beside csc.exe.
-        Add-Type -AssemblyName System.ServiceProcess
-        $serviceReference=[ServiceProcess.ServiceBase].Assembly.Location
-        Check (Test-Path -LiteralPath $serviceReference -PathType Leaf) 'Framework service assembly missing.'
-        $compilerOutput=@(& $compiler /nologo /target:exe /langversion:5 ("/out:"+$fixtureExe) ("/reference:"+$serviceReference) $source 2>&1)
+        # Native Framework csc.rsp already includes System.ServiceProcess.dll.
+        # The actual 49155782999 compiler log reports CS1703 when a second
+        # explicit GAC reference is supplied. Keep default references only.
+        $compilerOutput=@(& $compiler /nologo /target:exe /langversion:5 ("/out:"+$fixtureExe) $source 2>&1)
         $compilerExit=$LASTEXITCODE
         if ($compilerExit -ne 0 -or -not (Test-Path -LiteralPath $fixtureExe -PathType Leaf)) {
             # Only synthetic source and compiler diagnostics, never secrets.
@@ -283,6 +292,7 @@ try {
                 Start-Sleep -Milliseconds 500
             } while ($timer.Elapsed.TotalSeconds -lt 60)
             Check ($null -ne $health -and $health.live -and -not $health.ready) 'Actual canonical gateway pinned liveness/outage not confirmed.'
+            Assert-MarbGatewayListeners (Read-MarbGatewayJournal) (Read-MarbJson (Join-Path $paths.State 'ingress\binding.json') 65536)
             & (Join-Path $deployment 'Prepare-MarbGateway.ps1') -Action Stop | Out-Null
             $failed=$false
             try {
@@ -297,8 +307,8 @@ try {
             Write-Output 'ACTUAL_MARB_CANONICAL_GATEWAY_OUTAGE_PASS: real SCM and pinned TLS liveness; unavailable DB rejected, disabled rollback confirmed.'
         }
     } else {
-        # Explicit fixture-only activation on disposable CI. Production has no
-        # start action until the canonical gateway implements its agreed hook.
+        # Explicit fixture-only activation on disposable CI. This branch
+        # does not qualify the actual canonical gateway activation action.
         Set-Service -Name MarbGateway -StartupType Manual
         Start-Service -Name MarbGateway
         $resultPath=Join-Path $paths.GatewayState 'provider-keys\gateway-ci-result.txt'

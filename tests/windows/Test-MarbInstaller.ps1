@@ -210,7 +210,34 @@ try {
     $rejected=$false
     try { [void](Get-MarbManifest $fixture (Get-MarbSha $path) Gateway) } catch { $rejected=$true }
     if (-not $rejected) { throw 'Unconfirmed gateway service contract accepted.' }
-    Write-Output 'PowerShell syntax and isolated manifest/copy/ZIP fixtures passed.'
+    Import-Module (Join-Path $deployment 'Marb.Gateway.psm1') -Force
+    $listener=[pscustomobject]@{OwningProcess=100;LocalPort=8443;LocalAddress='127.0.0.1'}
+    $second=[pscustomobject]@{OwningProcess=100;LocalPort=8443;LocalAddress='::1'}
+    Assert-MarbGatewayListenerSet 100 8443 @('127.0.0.1','::1') @($listener,$second)
+    foreach ($bad in @(
+        [pscustomobject]@{OwningProcess=101;LocalPort=8443;LocalAddress='127.0.0.1'},
+        [pscustomobject]@{OwningProcess=100;LocalPort=8443;LocalAddress='0.0.0.0'},
+        [pscustomobject]@{OwningProcess=100;LocalPort=8444;LocalAddress='127.0.0.1'},
+        [pscustomobject]@{OwningProcess=100;LocalPort=8443;LocalAddress='::'})) {
+        $rejected=$false
+        try { Assert-MarbGatewayListenerSet 100 8443 @('127.0.0.1') @($bad) } catch { $rejected=$true }
+        if (-not $rejected) { throw 'Unexpected listener accepted.' }
+    }
+    $rejected=$false
+    try { Assert-MarbGatewayListenerSet 100 8443 @('127.0.0.1','::1') @($listener) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Incomplete listener set accepted.' }
+    # Verify the actual provider against a held synthetic localhost socket on
+    # an ephemeral port, not another process or external network endpoint.
+    $socket=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    try {
+        $socket.Start()
+        $localPort=[uint16]$socket.LocalEndpoint.Port
+        $seen=@(Get-MarbGatewayListenerSnapshot ([uint32]$PID) $localPort | Where-Object {
+            $_.LocalPort -eq $localPort -and $_.OwningProcess -eq $PID
+        })
+        Assert-MarbGatewayListenerSet ([uint32]$PID) $localPort @('127.0.0.1') $seen
+    } finally { $socket.Stop() }
+    Write-Output 'PowerShell syntax, manifest/copy/ZIP, and actual local listener observation passed.'
 } finally {
     # Only the freshly generated test fixture, not an installation or user data.
     Remove-Item -LiteralPath $fixture -Recurse -Force

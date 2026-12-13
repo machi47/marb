@@ -144,6 +144,55 @@ function Stop-MarbGatewayRegistration($Journal,[switch]$Remove) {
     [pscustomobject]@{phase=$(if ($Remove) {'removed-registration'} else {'stopped-disabled'});dataRetained=$true}
 }
 
+# Read only local Windows listener metadata; no port scanning, firewall
+# mutation, forwarding, or test requests to unrelated network endpoints.
+function Get-MarbGatewayListenerSnapshot([uint32]$ProcessId,[uint16]$Port) {
+    if ($ProcessId -eq 0 -or $Port -eq 0) { throw 'Invalid listener observation identity.' }
+    Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName MSFT_NetTCPConnection -Filter "State=2 AND (OwningProcess=$ProcessId OR LocalPort=$Port)" -OperationTimeoutSec 15 -ErrorAction Stop
+}
+function Assert-MarbGatewayListenerSet([uint32]$ProcessId,[uint16]$Port,[string[]]$Addresses,[object[]]$Listeners) {
+    if ($ProcessId -eq 0 -or $Port -eq 0 -or $Addresses.Count -lt 1 -or $Addresses.Count -gt 16) {
+        throw 'Invalid expected listener set.'
+    }
+    $expected=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($address in $Addresses) {
+        $ip=$null
+        if (-not [Net.IPAddress]::TryParse($address,[ref]$ip) -or
+            $ip.Equals([Net.IPAddress]::Any) -or $ip.Equals([Net.IPAddress]::IPv6Any) -or
+            $ip.IsIPv4MappedToIPv6 -or $address.Contains('%') -or -not $expected.Add($ip.ToString())) {
+            throw 'Invalid explicit listener address.'
+        }
+    }
+    $observed=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($listener in $Listeners) {
+        if ([uint32]$listener.OwningProcess -ne $ProcessId -or [uint16]$listener.LocalPort -ne $Port) {
+            throw 'Gateway PID has an extra listener or its approved port is shared by another process.'
+        }
+        $ip=$null
+        if (-not [Net.IPAddress]::TryParse([string]$listener.LocalAddress,[ref]$ip) -or
+            -not $expected.Contains($ip.ToString()) -or -not $observed.Add($ip.ToString())) {
+            throw 'Unexpected or duplicate gateway listener address.'
+        }
+    }
+    if (-not $observed.SetEquals($expected)) { throw 'Gateway listener set is incomplete.' }
+}
+function Assert-MarbGatewayListeners($Journal,$Ingress) {
+    $service=Get-MarbGatewayService
+    Assert-MarbGatewayServiceOwned $service $Journal
+    if ($null -eq $service -or $service.State -ne 'Running' -or $service.ProcessId -eq 0) {
+        throw 'Gateway listener ownership cannot be confirmed.'
+    }
+    $owner=[uint32]$service.ProcessId
+    $origin=[Uri]$Ingress.origin
+    $snapshot=@(Get-MarbGatewayListenerSnapshot $owner ([uint16]$origin.Port))
+    Assert-MarbGatewayListenerSet $owner ([uint16]$origin.Port) @($Ingress.bindAddresses) $snapshot
+    $service=Get-MarbGatewayService
+    Assert-MarbGatewayServiceOwned $service $Journal
+    if ($null -eq $service -or $service.State -ne 'Running' -or $service.ProcessId -ne $owner) {
+        throw 'Gateway process changed during listener observation.'
+    }
+}
+
 function Get-MarbGatewayHealth([string]$HostExe) {
     $result=(& $HostExe probe-gateway-runtime | Out-String)
     if ($LASTEXITCODE -ne 0 -or $result.Length -gt 4096) { throw 'Gateway runtime probe failed.' }
@@ -208,7 +257,10 @@ function Start-MarbGatewayRegistration([string]$ExpectedSourceCommit,[string]$Ex
     if ($LASTEXITCODE -ne 0) { throw 'Protected runtime configuration failed verification.' }
     if ($journal.phase -eq 'active' -and $service.State -eq 'Running' -and $service.StartMode -eq 'Auto') {
         $health=Get-MarbGatewayHealth $hostExe
-        if ($health.activationReady) { return [pscustomobject]@{phase='active';coreReady=$true;anonymousDenied=$true;physicalQualified=$false} }
+        if ($health.activationReady) {
+            Assert-MarbGatewayListeners $journal $ingress
+            return [pscustomobject]@{phase='active';coreReady=$true;anonymousDenied=$true;physicalQualified=$false}
+        }
         throw 'Active gateway is currently degraded; inspect or explicitly Stop before retrying.'
     }
     if ($journal.phase -in @('start-pending','active')) {
@@ -237,7 +289,10 @@ function Start-MarbGatewayRegistration([string]$ExpectedSourceCommit,[string]$Ex
         $ready=$false
         do {
             $health=Get-MarbGatewayHealth $hostExe
-            if ($health.activationReady) { $ready=$true; break }
+            if ($health.activationReady) {
+                Assert-MarbGatewayListeners $journal $ingress
+                $ready=$true; break
+            }
             $service=Get-MarbGatewayService
             Assert-MarbGatewayServiceOwned $service $journal
             if ($null -eq $service -or $service.State -ne 'Running') { throw 'Canonical gateway stopped before readiness.' }
@@ -249,6 +304,7 @@ function Start-MarbGatewayRegistration([string]$ExpectedSourceCommit,[string]$Ex
         # Revalidate after supervisor restart. SCM automatic startup only after
         # confirmed core readiness; supervisor never races an explicit Stop.
         if (-not (Get-MarbGatewayHealth $hostExe).activationReady) { throw 'Gateway readiness lost during host binding.' }
+        Assert-MarbGatewayListeners $journal $ingress
         $sc=Join-Path $env:SystemRoot 'System32\sc.exe'
         & $sc failure MarbGateway reset= 86400 actions= restart/5000/restart/15000/restart/60000 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Gateway SCM recovery configuration failed.' }
