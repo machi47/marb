@@ -8,7 +8,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  crypto: 3.0.8
+  crypto: 3.0.7
   flutter_secure_storage: 11.2.0
   multicast_dns: 0.3.3+1
   qr_flutter: 4.1.0

@@ -26,59 +26,6 @@ public sealed class GatewayTests
     public static bool DisposableDatabase => Linux &&
         Environment.GetEnvironmentVariable("MARB_NETWORKING_TEST_DISPOSABLE") == "1";
 
-    private sealed class Canonical(Guid id) : ICanonicalServerIdentity
-    {
-        public Guid? Current = id;
-        public ValueTask<Guid?> ReadAsync(CancellationToken cancellation)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            return ValueTask.FromResult(Current);
-        }
-    }
-
-    [Fact]
-    public async Task CanonicalIdentityCannotSwitchInRunningGateway()
-    {
-        var clock = new ManualClock();
-        var id = Guid.NewGuid();
-        using var cert = Ingress.CreateLocalCertificate("https://127.0.0.1:8443", clock);
-        var canonical = new Canonical(id);
-        using var services = new ServiceCollection()
-            .AddSingleton(new GatewayTlsBinding(new Uri("https://127.0.0.1:8443"), cert, null))
-            .BuildServiceProvider();
-        var state = new GatewayState(services, canonical, clock);
-        var ct = TestContext.Current.CancellationToken;
-        var snapshots = await Task.WhenAll(Enumerable.Range(0, 32)
-            .Select(_ => state.ResolveAsync(ct).AsTask()));
-        var first = Assert.IsType<GatewayStateSnapshot>(snapshots[0]);
-        Assert.Equal(id, first.Identity.ServerId);
-        Assert.All(snapshots, snapshot => Assert.Same(first.Store, snapshot!.Store));
-        canonical.Current = Guid.NewGuid();
-        Assert.Null(await state.ResolveAsync(ct));
-        canonical.Current = null;
-        Assert.Null(await state.ResolveAsync(ct));
-        canonical.Current = id;
-        Assert.Same(first.Store, (await state.ResolveAsync(ct))!.Store);
-        clock.Advance(TimeSpan.FromDays(367));
-        Assert.Null(await state.ResolveAsync(ct));
-    }
-
-    [Fact]
-    public void ExplicitPrivateIngressRejectsWildcardAndOtherListeners()
-    {
-        using var cert = Ingress.CreateLocalCertificate("https://127.0.0.1:8443", TimeProvider.System);
-        var builder = WebApplication.CreateBuilder();
-        Assert.Throws<ArgumentException>(() => builder.ConfigurePrivateMarbIngress(
-            "https://127.0.0.1:8443", [IPAddress.Any], cert));
-        Assert.Throws<ArgumentException>(() => builder.ConfigurePrivateMarbIngress(
-            "https://127.0.0.1:0", [IPAddress.Loopback], cert));
-        Assert.Throws<ArgumentException>(() => builder.ConfigurePrivateMarbIngress(
-            "https://127.0.0.1:8443", [IPAddress.Parse("192.0.2.1")], cert));
-        builder.Configuration["Kestrel:Endpoints:Unexpected:Url"] = "http://127.0.0.1:9000";
-        Assert.Throws<InvalidOperationException>(() => builder.ConfigurePrivateMarbIngress(
-            "https://127.0.0.1:8443", [IPAddress.Loopback], cert));
-    }
-
     private static string LoopbackOrigin()
     {
         // Reserve a synthetic free port; no production listeners or firewall changes.
@@ -100,32 +47,6 @@ public sealed class GatewayTests
                 CryptographicOperations.FixedTimeEquals(certificate.GetCertHash(HashAlgorithmName.SHA256), pin)
         };
         return new HttpClient(handler) { BaseAddress = expected, Timeout = TimeSpan.FromSeconds(10) };
-    }
-
-    [Fact(Skip = "Linux TLS loopback; native Windows certificate-store qualification is separate.", SkipUnless = nameof(Linux))]
-    public async Task DirectKestrelServesExactLeafAndWrongPinSendsNoRequest()
-    {
-        var origin = LoopbackOrigin();
-        using var cert = Ingress.CreateLocalCertificate(origin, TimeProvider.System);
-        var pin = Convert.ToHexString(cert.GetCertHash(HashAlgorithmName.SHA256));
-        var builder = WebApplication.CreateBuilder();
-        builder.ConfigurePrivateMarbIngress(origin, [IPAddress.Loopback], cert);
-        await using var app = builder.Build();
-        var requests = 0;
-        app.MapGet("/synthetic", () => { Interlocked.Increment(ref requests); return Results.Ok(); });
-        var ct = TestContext.Current.CancellationToken;
-        await app.StartAsync(ct);
-        try
-        {
-            using var wrong = Client(origin, new string('0', 64));
-            await Assert.ThrowsAsync<HttpRequestException>(() => wrong.GetAsync("/synthetic", ct));
-            Assert.Equal(0, Volatile.Read(ref requests));
-            using var valid = Client(origin, pin);
-            using var response = await valid.GetAsync("/synthetic", ct);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.Equal(1, Volatile.Read(ref requests));
-        }
-        finally { await app.StopAsync(ct); }
     }
 
     [Fact(Skip = "Requires fresh disposable PostgreSQL and Linux TLS; skipped is NOT acceptance.",

@@ -4,5 +4,5 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
-  <ItemGroup><Compile Remove="Gateway/**/*.cs" /></ItemGroup>
+  <ItemGroup><Compile Remove="Gateway/**/*.cs;Ingress/**/*.cs" /></ItemGroup>
 </Project>

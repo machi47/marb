@@ -1,12 +1,10 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
-using Marb.Contracts;
 using Marb.Networking;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Npgsql;
 
 namespace Marb.Modules.Networking.Gateway;
 
@@ -60,26 +58,6 @@ public interface ICanonicalServerIdentity
     ValueTask<Guid?> ReadAsync(CancellationToken cancellation);
 }
 
-public sealed class CoreDatabaseServerIdentity(IServiceProvider services) : ICanonicalServerIdentity
-{
-    public async ValueTask<Guid?> ReadAsync(CancellationToken cancellation)
-    {
-        var source = services.GetService<NpgsqlDataSource>();
-        if (source is null) return null;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        deadline.CancelAfter(TimeSpan.FromSeconds(2));
-        try
-        {
-            await using var cmd = source.CreateCommand("SELECT id FROM marb_core.server_identity WHERE singleton=true");
-            cmd.CommandTimeout = 2;
-            return await cmd.ExecuteScalarAsync(deadline.Token) is Guid id && id != Guid.Empty ? id : null;
-        }
-        catch (Exception e) when (!cancellation.IsCancellationRequested &&
-            e is NpgsqlException or TimeoutException or OperationCanceledException)
-        { return null; }
-    }
-}
-
 public sealed record GatewayStateSnapshot(GatewayIdentity Identity, PairingStore Store);
 
 /// <summary>One ephemeral pairing store per running gateway. Validate against
@@ -90,6 +68,7 @@ public sealed class GatewayState(IServiceProvider services, ICanonicalServerIden
 {
     private readonly object gate = new();
     private GatewayStateSnapshot? snapshot;
+    private bool identityMismatch;
     public async ValueTask<GatewayStateSnapshot?> ResolveAsync(CancellationToken cancellation)
     {
         var configured = services.GetService<GatewayIdentity>();
@@ -98,13 +77,22 @@ public sealed class GatewayState(IServiceProvider services, ICanonicalServerIden
         if (configured is not null && binding is not null) return null; // ambiguous authority
         var id = await canonical.ReadAsync(cancellation);
         if (id is null || id == Guid.Empty) return null;
-        if (configured is not null && configured.ServerId != id ||
-            binding?.ExpectedServerId is Guid expected && expected != id) return null;
         lock (gate)
         {
+            // A definite canonical UUID mismatch indicates a different or restored
+            // database. Never resurrect old pending offers even if the original
+            // database subsequently reappears. Require controlled host restart.
+            if (identityMismatch) return null;
+            if (configured is not null && configured.ServerId != id ||
+                binding?.ExpectedServerId is Guid expected && expected != id ||
+                snapshot is not null && snapshot.Identity.ServerId != id)
+            {
+                identityMismatch = true;
+                snapshot = null;
+                return null;
+            }
             if (snapshot is not null)
-                return snapshot.Identity.ServerId == id && snapshot.Identity.ValidUntil > clock.GetUtcNow()
-                    ? snapshot : null;
+                return snapshot.Identity.ValidUntil > clock.GetUtcNow() ? snapshot : null;
             try
             {
                 var identity = configured ?? new GatewayIdentity(id.Value, binding!.Origin.AbsoluteUri,
