@@ -23,7 +23,10 @@ public sealed class BoundedDownload
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             request.Headers.AcceptEncoding.ParseAdd("identity");
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var headersDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            headersDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headersDeadline.Token);
+            headersDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
             if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or
                 HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
             {
@@ -51,9 +54,12 @@ public sealed class BoundedDownload
             byte[] prefix = new byte[64]; int prefixLength = 0; long total = 0;
             try
             {
-                int n;
-                while ((n = await source.ReadAsync(buffer.AsMemory(0, 128 * 1024), ct)) != 0)
+                while (true)
                 {
+                    using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    idle.CancelAfter(TimeSpan.FromSeconds(30));
+                    var n = await source.ReadAsync(buffer.AsMemory(0, 128 * 1024), idle.Token);
+                    if (n == 0) break;
                     if (n > maxBytes - total) throw TooLarge();
                     var copy = Math.Min(n, prefix.Length - prefixLength);
                     if (copy > 0) { Array.Copy(buffer, 0, prefix, prefixLength, copy); prefixLength += copy; }

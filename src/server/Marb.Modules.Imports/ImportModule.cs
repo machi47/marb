@@ -20,12 +20,15 @@ public sealed class ImportOptions
     // Operator supplies the pinned host-managed ffprobe binary; no PATH lookup.
     public string FfprobePath { get; set; } = "";
     public string FfprobeSha256 { get; set; } = "";
+    public string BubblewrapPath { get; set; } = "";
+    public string BubblewrapSha256 { get; set; } = "";
+    public string PrlimitPath { get; set; } = "";
+    public string PrlimitSha256 { get; set; } = "";
     public long MaxBytes { get; set; } = 8L * 1024 * 1024 * 1024;
     public int TimeoutMinutes { get; set; } = 30;
     public bool Ready => Enabled && Path.IsPathFullyQualified(Root) &&
         Directory.Exists(Root) && MaxBytes >= 16 && TimeoutMinutes is >= 1 and <= 60 &&
-        Path.IsPathFullyQualified(FfprobePath) && File.Exists(FfprobePath) &&
-        FfprobeSha256.Length == 64 && FfprobeSha256.All(Uri.IsHexDigit);
+        ImportProbeSandbox.IsConfigured(this);
 }
 public sealed record ImportRequest(string Url, long MaxBytes, string Format, string Destination,
     string? ExpectedSha256, bool AuthorizedSource);

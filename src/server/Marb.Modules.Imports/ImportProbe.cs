@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Marb.Contracts;
 
@@ -14,13 +13,7 @@ public sealed class ImportProbe
     {
         if (!options.Ready || !Path.IsPathFullyQualified(path))
             throw new MarbException(503, "import_probe_unavailable", "Import media validation is unavailable.");
-        await using (var binary = new FileStream(options.FfprobePath, FileMode.Open, FileAccess.Read,
-            FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
-        {
-            var digest = Convert.ToHexStringLower(await SHA256.HashDataAsync(binary, ct));
-            if (!digest.Equals(options.FfprobeSha256, StringComparison.OrdinalIgnoreCase))
-                throw new MarbException(503, "import_probe_unverified", "Import validator binary is not the configured version.");
-        }
+        await ImportProbeSandbox.VerifyBinariesAsync(options, ct);
         // Restrict container demuxers and external protocols; no shell/URL/commands
         // from the user. Run in a host sandbox with read access only to staging.
         var expected = extension switch {
@@ -28,22 +21,11 @@ public sealed class ImportProbe
             ".flac" => "flac", ".wav" => "wav", ".ogg" => "ogg",
             _ => throw Invalid()
         };
-        var psi = new ProcessStartInfo(options.FfprobePath)
-        {
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            WorkingDirectory = Path.GetDirectoryName(path)!
-        };
-        foreach (var arg in new[] { "-v", "error", "-protocol_whitelist", "file,pipe",
-            "-format_whitelist", "mov,matroska,webm,mp3,flac,wav,ogg",
-            "-probesize", "8388608", "-analyzeduration", "10000000",
-            "-show_entries", "format=format_name,size:stream=codec_type,codec_name",
-            "-of", "json", "-i", path })
-            psi.ArgumentList.Add(arg);
+        var psi = ImportProbeSandbox.Build(options, path);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
-        using var process = Process.Start(psi) ??
-            throw new MarbException(503, "import_probe_unavailable", "Import validator could not start.");
+        using var process = Start(psi);
+        process.StandardInput.Close();
         using var registration = deadline.Token.Register(() =>
         {
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
@@ -60,7 +42,11 @@ public sealed class ImportProbe
             _ = stderr.ContinueWith(_ => deadline.Cancel(), CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(deadline.Token));
-            if (process.ExitCode != 0 || !string.IsNullOrWhiteSpace(await stderr)) throw Invalid();
+            var diagnostic = await stderr;
+            if (diagnostic.StartsWith("bwrap:", StringComparison.OrdinalIgnoreCase) ||
+                diagnostic.StartsWith("prlimit:", StringComparison.OrdinalIgnoreCase))
+                throw ImportProbeSandbox.Unavailable();
+            if (process.ExitCode != 0 || !string.IsNullOrWhiteSpace(diagnostic)) throw Invalid();
             using var doc = JsonDocument.Parse(await stdout);
             var root = doc.RootElement;
             var format = root.GetProperty("format");
@@ -87,6 +73,11 @@ public sealed class ImportProbe
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             catch (System.ComponentModel.Win32Exception) { }
         }
+    }
+    private static Process Start(ProcessStartInfo psi)
+    {
+        try { return Process.Start(psi) ?? throw ImportProbeSandbox.Unavailable(); }
+        catch (System.ComponentModel.Win32Exception) { throw ImportProbeSandbox.Unavailable(); }
     }
     private static async Task<string> ReadBoundedAsync(StreamReader reader, int limit, CancellationToken ct)
     {
