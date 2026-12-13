@@ -1,0 +1,42 @@
+name: Marb development package evidence
+on:
+  push:
+    branches: ['lane/12-integration']
+    paths:
+      - 'build/dev_package.py'
+      - 'build/release_inventory.py'
+      - 'build/artifact_bundle.py'
+      - 'engineering/integration/gateway-candidate.json'
+      - '.github/workflows/marb-development-package.yml'
+permissions:
+  contents: read
+concurrency:
+  group: marb-development-package-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.405'
+      - name: Test inventory and deterministic archiver
+        run: python -m unittest discover -s tests/integration -p test_release_inventory.py -v
+      - name: Build repeatable unsigned development packages
+        run: python build/dev_package.py --output "${{ runner.temp }}/marb-development-package"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: development-package-evidence-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-development-package
+          if-no-files-found: warn
+          retention-days: 14
