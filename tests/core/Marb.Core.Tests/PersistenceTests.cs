@@ -25,6 +25,15 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
         Assert.Equal(1,await cmd.ExecuteNonQueryAsync(ct));
     }
 
+#if MARB_TEST_SECURITY
+    [Fact]
+    public async Task Real_security_runtime_privileges_gate_gateway_and_worker_admission()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await RealRuntimeCompositionTests.RunAsync(fixture,timeout.Token);
+    }
+#endif
+
     [Fact]
     public async Task Publication_transaction_serializes_cancellation_and_rolls_back_catalog_on_lease_loss()
     {

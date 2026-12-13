@@ -36,8 +36,8 @@ public sealed class WindowsServiceCompositionTests
     {
         RuntimePrivilegeParticipant Entry(string id)=>new(id,(_,_,_,_)=>Task.CompletedTask,
             (_,_,_)=>Task.CompletedTask);
-        Assert.Equal(new[]{"core","identity","module"},RuntimePrivilegeParticipant.Order(
-            [Entry("module"),Entry("identity"),Entry("core")]).Select(e=>e.Id));
+        Assert.Equal(new[]{"core","identity","compression"},RuntimePrivilegeParticipant.Order(
+            [Entry("compression"),Entry("identity"),Entry("core")]).Select(e=>e.Id));
         Assert.Throws<InvalidOperationException>(()=>RuntimePrivilegeParticipant.Order([Entry("same"),Entry("same")]));
     }
 }

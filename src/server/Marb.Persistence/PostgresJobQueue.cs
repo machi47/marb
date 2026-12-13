@@ -7,8 +7,15 @@ using NpgsqlTypes;
 
 namespace Marb.Persistence;
 
-public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobRequestLookup
+public sealed class PostgresJobQueue(NpgsqlDataSource db,IJobExecutionGate? gate=null) : IJobQueue, IJobRequestLookup
 {
+    private Task<bool> ReadyAsync(CancellationToken ct)=>gate?.IsReadyAsync(ct)??Task.FromResult(true);
+    private async Task RequireReadyAsync(CancellationToken ct)
+    {
+        if(!await ReadyAsync(ct))
+            throw new MarbException(503,"core_not_ready","Core persistence is not ready.");
+    }
+
     private static Job Read(NpgsqlDataReader r) => new(r.Uuid("id"),r.Text("type"),r.ReadScope(),
         Enum.Parse<JobState>(r.Text("state")),r.Int("attempt"),
         r.IsDBNull(r.GetOrdinal("progress")) ? null : r.GetDouble(r.GetOrdinal("progress")),
@@ -30,6 +37,7 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobReque
 
     public async Task<Job> EnqueueAsync(JobRequest request, CancellationToken ct)
     {
+        await RequireReadyAsync(ct);
         var (payload,hash)=Describe(request);
         await using var conn = await db.OpenConnectionAsync(ct);
         await using (var insert = new NpgsqlCommand("""
@@ -55,6 +63,7 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobReque
     }
     public async Task<Job?> FindAsync(JobRequest request,CancellationToken ct)
     {
+        await RequireReadyAsync(ct);
         var (_,hash)=Describe(request);
         await using var conn=await db.OpenConnectionAsync(ct);
         return await FindCoreAsync(conn,request,hash,ct);
@@ -74,12 +83,14 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobReque
     }
     public async Task<Job?> GetAsync(OwnerScope scope, Guid id, CancellationToken ct)
     {
+        await RequireReadyAsync(ct);
         await using var cmd = db.CreateCommand("SELECT * FROM marb_core.jobs WHERE "+Sql.Scope+" AND id=@id");
         cmd.AddScope(scope); cmd.Parameters.AddWithValue("id",id);
         return (await cmd.ReadAsync(Read,ct)).SingleOrDefault();
     }
     public async Task<Page<Job>> ListAsync(OwnerScope scope,string? cursor,int limit,CancellationToken ct)
     {
+        await RequireReadyAsync(ct);
         await using var cmd = db.CreateCommand("SELECT * FROM marb_core.jobs WHERE "+Sql.Scope+
             " AND (@cursor IS NULL OR id>@cursor) ORDER BY id LIMIT @limit");
         cmd.AddScope(scope); cmd.PageParams(cursor,limit);
@@ -99,13 +110,15 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobReque
     }
     public async Task<Job?> CancelAsync(OwnerScope scope,Guid id,CancellationToken ct)
     {
+        await RequireReadyAsync(ct);
         await using var cmd=db.CreateCommand(CancelSql);
         return await CancelCommandAsync(cmd,scope,id,ct);
     }
-    public Task<Job> CancelIdempotentlyAsync(OwnerScope scope,Guid id,Guid actorId,string key,CancellationToken ct)
+    public async Task<Job> CancelIdempotentlyAsync(OwnerScope scope,Guid id,Guid actorId,string key,CancellationToken ct)
     {
+        await RequireReadyAsync(ct);
         var fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id.ToString("D"))));
-        return new PostgresIdempotencyStore(db).ExecuteAtomicAsync(
+        return await new PostgresIdempotencyStore(db).ExecuteAtomicAsync(
             new IdempotencyRequest(scope,actorId,"jobs.cancel",key,fingerprint),async (conn,tx,token)=>
             {
                 await using var cmd=new NpgsqlCommand(CancelSql,conn,tx);
@@ -118,6 +131,7 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobReque
     /// while cancellation wins over retry. No in-memory state is authoritative.
     public async Task<int> RecoverExpiredAsync(CancellationToken ct)
     {
+        if(!await ReadyAsync(ct)) return 0;
         await using var cmd = db.CreateCommand("""
             WITH expired AS (
               SELECT id FROM marb_core.jobs WHERE state='Running' AND lease_expires_at<=clock_timestamp()
@@ -135,6 +149,7 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobReque
     }
     public async Task<JobLease?> TryLeaseAsync(Guid workerId,IReadOnlyCollection<string> types,TimeSpan duration,CancellationToken ct)
     {
+        if(!await ReadyAsync(ct)) return null;
         if (workerId==Guid.Empty || types.Count is < 1 or > 64)
             throw new MarbException(400,"invalid_worker","Invalid worker or supported job types.");
         foreach(var type in types) Sql.Token(type);
@@ -207,6 +222,7 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobReque
     }
     public async Task<bool> RenewAsync(JobLease lease,TimeSpan duration,double? progress,CancellationToken ct)
     {
+        if(!await ReadyAsync(ct)) return false;
         Sql.LeaseDuration(duration);
         if (progress is double p && (!double.IsFinite(p) || p<0 || p>1))
             throw new MarbException(400,"invalid_progress","Progress must be in [0,1].");
@@ -221,6 +237,7 @@ public sealed class PostgresJobQueue(NpgsqlDataSource db) : IJobQueue, IJobReque
     }
     public async Task<bool> CompleteAsync(JobLease lease,JobCompletion completion,CancellationToken ct)
     {
+        if(!await ReadyAsync(ct)) return false;
         if (!Enum.IsDefined(completion.Outcome)) throw new MarbException(400,"invalid_outcome","Invalid lease outcome.");
         if(completion.SafeErrorCode is not null) Sql.Token(completion.SafeErrorCode);
         var delay=completion.RetryDelay??TimeSpan.FromSeconds(30);

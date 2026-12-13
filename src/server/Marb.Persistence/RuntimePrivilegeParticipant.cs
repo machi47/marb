@@ -13,7 +13,8 @@ public sealed record RuntimePrivilegeParticipant(
 {
     public static IReadOnlyList<RuntimePrivilegeParticipant> Order(IEnumerable<RuntimePrivilegeParticipant> entries)
     {
-        var ordered=entries.OrderBy(x=>x.Id,StringComparer.Ordinal).ToArray();
+        var ordered=entries.OrderBy(x=>x.Id switch {"core"=>0,"identity"=>1,_=>2})
+            .ThenBy(x=>x.Id,StringComparer.Ordinal).ToArray();
         if(ordered.Length>64 || ordered.Any(x=>string.IsNullOrWhiteSpace(x.Id) || x.Id.Length>80 ||
             x.GrantAsync is null || x.VerifyAsync is null) ||
             ordered.Select(x=>x.Id).Distinct(StringComparer.Ordinal).Count()!=ordered.Length)

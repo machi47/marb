@@ -52,6 +52,7 @@ public partial class Program
         builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connection));
         builder.Services.AddSingleton<CoreRuntime>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<CoreRuntime>());
+        builder.Services.AddSingleton<IJobExecutionGate,GatewayJobExecutionGate>();
         builder.Services.AddSingleton<PostgresJobQueue>();
         builder.Services.AddSingleton<IJobQueue>(sp => sp.GetRequiredService<PostgresJobQueue>());
         builder.Services.AddSingleton<IJobRequestLookup>(sp => sp.GetRequiredService<PostgresJobQueue>());
