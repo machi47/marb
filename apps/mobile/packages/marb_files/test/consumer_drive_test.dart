@@ -37,6 +37,11 @@ void main(){
     expect(find.text('Save to device'),findsNothing);
     await tester.tap(find.text('Back to files'));await tester.pumpAndSettle();
     expect(file,findsOneWidget);
+    await tester.longPress(file);await tester.pumpAndSettle();
+    expect(find.text('1 selected'),findsOneWidget);
+    expect(find.text('1.5 KB in selected files'),findsOneWidget);
+    await tester.tap(find.byTooltip('Clear selection'));await tester.pumpAndSettle();
+    expect(find.text('1 selected'),findsNothing);
     expect(tester.takeException(),isNull);
   });
 }

@@ -9,6 +9,8 @@ dependencies:
     sdk: flutter
   marb_api:
     path: ../marb_api
+  marb_ui:
+    path: ../marb_ui
 dev_dependencies:
   flutter_test:
     sdk: flutter

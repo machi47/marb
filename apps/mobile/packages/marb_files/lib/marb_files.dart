@@ -1,6 +1,8 @@
 library;
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:marb_api/marb_api.dart';
+import 'package:marb_ui/marb_ui.dart';
 
 class MarbFileEntry {
   const MarbFileEntry(this.id,this.locator,this.name,this.directory,this.sizeBytes,this.etag,this.modifiedAt,{this.assetId});
@@ -68,23 +70,36 @@ class _MarbFilesPageState extends State<MarbFilesPage>{
   int _revision=0;
   bool _loading=false,_mutating=false,_grid=false;
   MarbFileEntry? _selected;
+  final _selection=MarbRangeSelection();
+  final _scroll=ScrollController();
+  bool _pageQueued=false;
   String? get _folder=>_folders.isEmpty?null:_folders.last.locator;
-  @override void initState(){super.initState();_refresh();}
+  @override void initState(){super.initState();_scroll.addListener(_nearEnd);_refresh();}
   @override void didUpdateWidget(covariant MarbFilesPage old){
     super.didUpdateWidget(old);
-    if(old.context!=widget.context){_revision++;_folders=[];_items=[];_selected=null;_cursor=null;_query='';_search.clear();_status='';_mutating=false;_refresh();}
+    if(old.context!=widget.context){_revision++;_selection.clear();_selection.replaceItems(const []);_folders=[];_items=[];_selected=null;_cursor=null;_query='';_search.clear();_status='';_mutating=false;_refresh();}
   }
-  @override void dispose(){_revision++;_search.dispose();super.dispose();}
-  Future<void> _refresh({bool append=false})async{
-    if(append&&(_cursor==null||_loading))return;
+  @override void dispose(){_revision++;_scroll.removeListener(_nearEnd);_scroll.dispose();_selection.dispose();_search.dispose();super.dispose();}
+  void _nearEnd(){
+    if(_pageQueued||_loading||_mutating||_selection.dragging||_cursor==null||!_scroll.hasClients||
+        _scroll.position.extentAfter>440)return;
+    _pageQueued=true;
+    scheduleMicrotask((){
+      _pageQueued=false;
+      if(mounted&&!_loading&&!_mutating&&!_selection.dragging&&_cursor!=null)unawaited(_refresh(append:true));
+    });
+  }
+  Future<void> _refresh({bool append=false,bool retain=false})async{
+    if(append&&(_cursor==null||_loading||_selection.dragging))return;
+    if(!append){_selection.clear();if(!retain)_selection.replaceItems(const []);}
     final version=++_revision,ctx=widget.context,cursor=append?_cursor:null;
-    setState((){_loading=true;_error=null;if(!append){_items=[];_selected=null;_cursor=null;}});
+    setState((){_loading=true;_error=null;if(!append){if(!retain)_items=[];_selected=null;_cursor=null;}});
     try{
       final page=await MarbFilesClient(ctx).list(folder:_folder,query:_query,cursor:cursor);
       if(!mounted||version!=_revision)return;
-      if(append&&page.items.any((x)=>_items.any((y)=>x.id==y.id)))throw const FormatException('Listing changed');
-      setState((){_items=append?[..._items,...page.items]:page.items;_cursor=page.nextCursor;});
-    }catch(_){if(mounted&&version==_revision)setState((){_error='Files request failed. Refresh or check your session.';_cursor=null;});}
+      if(append&&(page.nextCursor==cursor||page.items.any((x)=>_items.any((y)=>x.id==y.id))))throw const FormatException('Listing changed');
+      setState((){_items=append?[..._items,...page.items]:page.items;_cursor=page.nextCursor;_selection.replaceItems(_items.map((x)=>x.id));});
+    }catch(_){if(mounted&&version==_revision)setState((){_error='Files request failed. Refresh or check your session.';_cursor=null;if(!append){_items=[];_selection.replaceItems(const []);}});}
     finally{if(mounted&&version==_revision)setState(()=>_loading=false);}
   }
   void _enter(MarbFileEntry e){if(_mutating)return;_folders=[..._folders,e];_query='';_search.clear();_refresh();}
@@ -179,24 +194,43 @@ class _MarbFilesPageState extends State<MarbFilesPage>{
           leading:Icon(Icons.edit_outlined),title:Text('Rename'))),
       ]);
   }
-  Widget _listItem(MarbFileEntry item)=>ListTile(
-    key:ValueKey('file:${item.id}'),contentPadding:const EdgeInsets.symmetric(horizontal:18,vertical:5),
-    leading:_icon(item),title:Text(item.name,maxLines:2,overflow:TextOverflow.ellipsis),
-    subtitle:Text(_description(item)),onTap:_mutating?null:()=>_open(item),
-    trailing:item.directory?const Icon(Icons.chevron_right):_actions(item));
-  Widget _gridItem(MarbFileEntry item){
-    final theme=Theme.of(context);
-    return Material(key:ValueKey('file:${item.id}'),color:theme.colorScheme.surfaceContainerLow,
-      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16),
-        side:BorderSide(color:theme.colorScheme.outlineVariant)),
-      clipBehavior:Clip.antiAlias,child:InkWell(onTap:_mutating?null:()=>_open(item),child:Padding(
-        padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Row(children:[_icon(item,size:24),const Spacer(),if(!item.directory&&widget.operations!=null)_actions(item)]),
-          const Spacer(),
-          Text(item.name,maxLines:2,overflow:TextOverflow.ellipsis,style:theme.textTheme.titleSmall),
-          const SizedBox(height:4),Text(_description(item),maxLines:1,overflow:TextOverflow.ellipsis,style:theme.textTheme.bodySmall),
-        ]))));
-  }
+  Widget _listItem(MarbFileEntry item)=>MarbSelectableTile(
+    id:item.id,selection:_selection,builder:(context,chosen,selecting)=>ListTile(
+      key:ValueKey('file:${item.id}'),contentPadding:const EdgeInsets.symmetric(horizontal:18,vertical:5),
+      selected:chosen,selectedTileColor:Theme.of(context).colorScheme.primaryContainer,
+      leading:selecting?Icon(chosen?Icons.check_circle:Icons.radio_button_unchecked):_icon(item),
+      title:Text(item.name,maxLines:2,overflow:TextOverflow.ellipsis),
+      subtitle:Text(_description(item)),onTap:_mutating?null:selecting?()=>_selection.toggle(item.id):()=>_open(item),
+      trailing:selecting?null:item.directory?const Icon(Icons.chevron_right):_actions(item)));
+  Widget _gridItem(MarbFileEntry item)=>MarbSelectableTile(
+    id:item.id,selection:_selection,builder:(context,chosen,selecting){
+      final theme=Theme.of(context);
+      return Material(key:ValueKey('file:${item.id}'),color:chosen?theme.colorScheme.primaryContainer:theme.colorScheme.surfaceContainerLow,
+        shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16),
+          side:BorderSide(color:chosen?theme.colorScheme.primary:theme.colorScheme.outlineVariant,width:chosen?2:1)),
+        clipBehavior:Clip.antiAlias,child:InkWell(onTap:_mutating?null:selecting?()=>_selection.toggle(item.id):()=>_open(item),
+          child:Padding(padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Row(children:[_icon(item,size:24),const Spacer(),
+              if(selecting)Icon(chosen?Icons.check_circle:Icons.radio_button_unchecked)
+              else if(!item.directory&&widget.operations!=null)_actions(item),
+            ]),
+            const Spacer(),
+            Text(item.name,maxLines:2,overflow:TextOverflow.ellipsis,style:theme.textTheme.titleSmall),
+            const SizedBox(height:4),Text(_description(item),maxLines:1,overflow:TextOverflow.ellipsis,style:theme.textTheme.bodySmall),
+          ]))));
+    });
+  Widget _selectionActions()=>ListenableBuilder(listenable:_selection,builder:(context,_){
+    final chosen=_items.where((item)=>_selection.contains(item.id)).toList(growable:false);
+    final bytes=chosen.where((item)=>!item.directory).fold<int>(0,(total,item)=>total+(item.sizeBytes??0));
+    final single=chosen.length==1&&!chosen.single.directory?chosen.single:null;
+    return Wrap(spacing:6,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,children:[
+      if(chosen.isNotEmpty)Text('${_fileSize(bytes)} in selected files',style:Theme.of(context).textTheme.bodySmall),
+      if(single!=null&&widget.operations!=null)...[
+        IconButton(tooltip:'Save selected file',onPressed:_mutating?null:()=>_act((ops)=>ops.download(single)),icon:const Icon(Icons.download_outlined)),
+        if(_query.isEmpty)IconButton(tooltip:'Rename selected file',onPressed:_mutating?null:()=>_name(single),icon:const Icon(Icons.edit_outlined)),
+      ],
+    ]);
+  });
   Widget _detail(MarbFileEntry item){
     final theme=Theme.of(context);
     return ListView(padding:const EdgeInsets.fromLTRB(20,8,20,24),children:[
@@ -223,8 +257,10 @@ class _MarbFilesPageState extends State<MarbFilesPage>{
     if(selected!=null)return _detail(selected);
     final theme=Theme.of(context),ops=widget.operations,enabled=!_mutating;
     final grid=_grid&&MediaQuery.textScalerOf(context).scale(1)<1.35;
-    return RefreshIndicator(onRefresh:()=>_refresh(),child:CustomScrollView(
-      physics:const AlwaysScrollableScrollPhysics(),slivers:[
+    return MarbSelectionViewport(selection:_selection,scroll:_scroll,enabled:!_mutating,
+      toolbar:MarbSelectionToolbar(selection:_selection,actions:[_selectionActions()]),
+      child:RefreshIndicator(onRefresh:()=>_refresh(retain:true),child:CustomScrollView(
+      controller:_scroll,cacheExtent:460,physics:const AlwaysScrollableScrollPhysics(),slivers:[
         SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.fromLTRB(16,8,16,12),child:TextField(
           controller:_search,maxLength:256,enabled:enabled,textInputAction:TextInputAction.search,
           decoration:InputDecoration(hintText:'Search your files',counterText:'',prefixIcon:const Icon(Icons.search),
@@ -237,14 +273,15 @@ class _MarbFilesPageState extends State<MarbFilesPage>{
               FilledButton.icon(onPressed:enabled?_upload:null,icon:const Icon(Icons.upload_outlined),label:const Text('Upload')),
               OutlinedButton.icon(onPressed:enabled?()=>_name():null,icon:const Icon(Icons.create_new_folder_outlined),label:const Text('New folder')),
             ],
-            IconButton(tooltip:'Refresh files',onPressed:enabled?()=>_refresh():null,icon:const Icon(Icons.refresh)),
+            IconButton(tooltip:'Refresh files',onPressed:enabled?()=>_refresh(retain:true):null,icon:const Icon(Icons.refresh)),
             if(MediaQuery.textScalerOf(context).scale(1)<1.35)IconButton(
               tooltip:grid?'List view':'Grid view',onPressed:()=>setState(()=>_grid=!_grid),
               icon:Icon(grid?Icons.view_list_outlined:Icons.grid_view_outlined)),
           ]))),
         if(ops==null)const SliverToBoxAdapter(child:Padding(padding:EdgeInsets.symmetric(horizontal:18,vertical:8),
           child:Text('Browsing only. File changes need an active transfer connection.'))),
-        if(_loading||_mutating)const SliverToBoxAdapter(child:LinearProgressIndicator()),
+        if(_loading&&_items.isEmpty)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),child:MarbSkeleton(grid:grid,label:'Loading files')))
+        else if(_loading||_mutating)const SliverToBoxAdapter(child:LinearProgressIndicator()),
         if(_status.isNotEmpty)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),child:Text(_status))),
         if(_error!=null)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(18),
           child:Text(_error!,style:TextStyle(color:theme.colorScheme.error)))),
@@ -264,8 +301,8 @@ class _MarbFilesPageState extends State<MarbFilesPage>{
         else SliverList(delegate:SliverChildBuilderDelegate((_,i)=>_listItem(_items[i]),childCount:_items.length)),
         if(_cursor!=null)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),
           child:OutlinedButton(onPressed:_loading||!enabled?null:()=>_refresh(append:true),child:const Text('Load more files')))),
-        const SliverToBoxAdapter(child:SizedBox(height:24)),
+        SliverToBoxAdapter(child:ListenableBuilder(listenable:_selection,builder:(context,_)=>SizedBox(height:_selection.active?128:24))),
       ],
-    ));
+    )));
   }
 }
