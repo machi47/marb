@@ -123,7 +123,7 @@ class _SpaceArt extends CustomPainter {
       case MarbSpace.drive:
         folder(93,58,131,95,muted);rect(205,27,89,109,10,paper);
         line(const Offset(220,52),const Offset(277,52),accent);
-        for(var i=0;i<3;i++){line(Offset(220,69+i*13),Offset(269-i*4,69+i*13),muted);}
+        for(var i=0;i<3;i++){line(Offset(220,69.0+i*13),Offset(269.0-i*4,69.0+i*13),muted);}
         folder(147,83,153,87,accent);break;
       case MarbSpace.media:
         rect(73,48,92,117,11,muted);rect(237,36,90,125,11,muted);
@@ -148,7 +148,7 @@ class MarbBrand extends StatelessWidget {
   const MarbBrand({super.key});
   @override Widget build(BuildContext context)=>Row(mainAxisSize:MainAxisSize.min,children:[
     const MarbMark(size:34),const SizedBox(width:10),
-    Text('Marb',style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800,letterSpacing:-.5)),
+    Text('Marb',style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800,letterSpacing:-.7)),
   ]);
 }
 class MarbSectionTitle extends StatelessWidget {

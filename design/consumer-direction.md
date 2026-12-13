@@ -1,6 +1,6 @@
 # Marb consumer presentation direction
 
-Preserve the original cat mark. Replace the old evergreen Material seed with neutral ink/paper surfaces and an indigo action color. Green is reserved for the original mark and semantic success, not a global background. Content comes first. Use system light/dark, quiet borders, generous type, and platform accessibility scaling. No new font or network graphics dependency.
+Preserve the original cat mark. Replace the old evergreen Material seed with pure white and true OLED-black surfaces, ink/white actions and limited semantic accents. Green is reserved for the original mark and semantic success, not a global background. Content comes first. Use system light/dark, quiet borders, generous type, and platform accessibility scaling. Bundle the pinned, OFL-licensed Manrope variable font and use native fallback glyphs. No network font or graphics dependency.
 
 First run must be useful without a server. Show what Marb does, how to set up the computer, and how to connect using a trusted invitation. Do not render a collection of disabled administrative cards. Illustrations must be explicitly decorative, not fake personal content. Distinguish disconnected, missing build modules, unsupported server capabilities, empty real libraries, and errors. Never imply an operation completed without evidence.
 

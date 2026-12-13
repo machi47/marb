@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show LicenseRegistry, LicenseEntryWithLineBreaks;
 import 'package:flutter/services.dart';
 import 'package:marb_api/marb_api.dart';
 import 'package:marb_ui/marb_ui.dart';
@@ -71,7 +72,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
   void _connect(){
     if(controller.busy||_initializing)return;
     if(controller.selected!=null){unawaited(controller.refresh());return;}
-    if(controller.accounts.isNotEmpty){_navigate(5);return;}
+    if(controller.accounts.isNotEmpty){_navigate(0);return;}
     unawaited(_openPairing());
   }
   Future<void> _setupGuide()async{
