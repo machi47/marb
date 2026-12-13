@@ -30,7 +30,8 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
     private async Task<Transfer> AssetAsync(OwnerScope scope,string dir,Guid id,CancellationToken ct)
     {
         var canonical = await catalog.GetAsync(scope,id,ct);
-        if (canonical is null || canonical.OwnerScope != scope || canonical.Provider != "immich")
+        if (canonical is null || canonical.OwnerScope != scope || canonical.Provider != "immich" ||
+            canonical.State is not ("ready" or "available"))
             throw PhotoErrors.Missing();
         var provider = await resolver.ResolveAsync(scope,id,"immich",ct);
         var t=await Metadata.ByAssetAsync(scope,id,ct)??throw PhotoErrors.Missing();
@@ -338,13 +339,32 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         using var guard = await journal.EnterAsync(scope,ct);
         return (await AssetAsync(scope,journal.Scope(scope),id,ct)).Item;
     }
-    public async Task<HttpResponseMessage> ReadAsync(OwnerScope scope,Guid id,string variant,RangeHeaderValue? range,CancellationToken ct)
+    public async Task<HttpResponseMessage> ReadAsync(OwnerScope scope,Guid id,string variant,RangeHeaderValue? range,CancellationToken ct,string? ifMatch=null)
     {
         Transfer t;
         using (await journal.EnterAsync(scope,ct)) t = await AssetAsync(scope,journal.Scope(scope),id,ct);
+        PhotoByteRange? selected=null;
+        if(variant=="original")
+        {
+            if(ifMatch is not null&&ifMatch!=PhotoMediaRules.OriginalTag(t.Input.Sha256))
+                throw new MarbException(412,"photo_version_changed","Original version does not match the selected asset.");
+            if(range is not null)
+            {
+                selected=PhotoMediaRules.Normalize(range,t.Input.Size);
+                if(selected is null)return PhotoMediaRules.Unsatisfiable(t.Input.Size);
+                range=selected.Value.Header;
+            }
+        }
+        else if(ifMatch is not null)throw PhotoErrors.Invalid("Conditional version checks are supported for originals only.");
         var mapping = await immich.OpenAsync(scope,t.ProviderUserId,
             variant=="original"?"photos.download":"photos.read",id,ct);
-        return await immich.ReadAsync(mapping,t.ProviderId!.Value,variant,range,ct);
+        var response=await immich.ReadAsync(mapping,t.ProviderId!.Value,variant,range,ct);
+        try
+        {
+            if(variant=="original")PhotoMediaRules.ConfirmOriginal(response,t.Input,selected);
+            return response;
+        }
+        catch{response.Dispose();throw;}
     }
     public async Task<PhotoAlbum[]> AlbumsAsync(OwnerScope scope,CancellationToken ct)
     {

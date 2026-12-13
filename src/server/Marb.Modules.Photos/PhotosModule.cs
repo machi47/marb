@@ -93,7 +93,14 @@ public sealed class PhotosModule : IMarbModule
                 if (!RangeHeaderValue.TryParse(raw.ToString(),out range) || range.Unit!="bytes" || range.Ranges.Count!=1)
                     throw PhotoErrors.Invalid("Only a single byte range is supported.");
             }
-            using var response = await svc.ReadAsync(scope,id,variant,range,h.RequestAborted);
+            string? ifMatch=null;
+            if(h.Request.Headers.TryGetValue("If-Match",out var conditions))
+            {
+                if(conditions.Count!=1||conditions[0] is not string value||value.Length>100)
+                    throw PhotoErrors.Invalid("A single original version tag is required.");
+                ifMatch=value;
+            }
+            using var response = await svc.ReadAsync(scope,id,variant,range,h.RequestAborted,ifMatch);
             if (response.StatusCode == System.Net.HttpStatusCode.RequestedRangeNotSatisfiable)
             {
                 h.Response.StatusCode = 416;
@@ -113,9 +120,16 @@ public sealed class PhotosModule : IMarbModule
             if (variant=="original") h.Response.Headers["Content-Disposition"]="attachment";
             if (response.Content.Headers.ContentRange is not null)
                 h.Response.Headers["Content-Range"]=response.Content.Headers.ContentRange.ToString();
+            var limit=variant=="thumbnail"?2L*1024*1024:
+                variant=="original"?response.Content.Headers.ContentLength!.Value:
+                h.RequestServices.GetRequiredService<PhotoOptions>().MaxAssetBytes;
+            if(limit<=0||response.Content.Headers.ContentLength is long declared&&declared>limit)
+                throw PhotoErrors.Unavailable("Provider media exceeds the response limit.");
             if (response.Content.Headers.ContentLength is long length) h.Response.ContentLength=length;
             if (response.Headers.AcceptRanges.Contains("bytes")) h.Response.Headers["Accept-Ranges"]="bytes";
-            await response.Content.CopyToAsync(h.Response.Body,h.RequestAborted);
+            if(variant=="original"&&response.Headers.ETag is not null)
+                h.Response.Headers["ETag"]=response.Headers.ETag.ToString();
+            await PhotoMediaRules.CopyAsync(response.Content,h.Response.Body,limit,h.RequestAborted);
         });
     }
 }
