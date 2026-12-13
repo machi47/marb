@@ -6,6 +6,8 @@ export interface ImportJob { id: string; state: 'queued' | 'running' | 'succeede
 export interface MediaActions {
   json(method: 'POST' | 'PUT', path: string, body: unknown, signal: AbortSignal, headers?: Record<string, string>): Promise<unknown>;
   fetch(path: string, signal: AbortSignal): Promise<Response>;
+  // The shell's route allowlist must explicitly include item download.
+  supportsOriginalDownloads?: boolean;
   // Injected by the authenticated shell: a pinned HLS.js driver, auth on every request.
   mountHls?(element: HTMLMediaElement, path: string, signal: AbortSignal, onFatal: () => void): () => void;
 }
@@ -53,22 +55,44 @@ export function decodePlayback(v: unknown, id: string): PlaybackPlan {
     return { index, type: string(t.type, 64), codec: optional(t.codec), language: optional(t.language), name: optional(t.name), isDefault: t.isDefault, subtitleUrl: t.subtitleUrl == null ? null : mediaPath(t.subtitleUrl) };
   }) };
 }
-export function decodeJob(v: unknown): ImportJob {
+export function decodeJob(v: unknown, userId?: string, expectedId?: string): ImportJob {
   const x = object(v), id = string(x.id, 36), state = string(x.state, 16).toLowerCase();
-  if (!uuid.test(id) || x.type !== 'media.url_import' || !['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(state)) return fail();
+  if (!uuid.test(id) || x.type !== 'media.url_import' || !['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(state) ||
+      (expectedId !== undefined && id !== expectedId)) return fail();
+  if (userId !== undefined) {
+    const owner = object(x.ownerScope);
+    if (owner.kind !== 'PrivateUser' || owner.scopeId !== userId) return fail();
+  }
   if (x.progress != null && (typeof x.progress !== 'number' || !Number.isFinite(x.progress) || x.progress < 0 || x.progress > 1)) return fail();
   return { id, state: state as ImportJob['state'], progress: x.progress == null ? null : x.progress as number, safeErrorCode: optional(x.safeErrorCode) };
 }
-export function decodeImportResult(v: unknown, id: string): { bytes: number; sha256: string; fileName: string; downloadUrl: string } {
-  const x = object(v), sha256 = string(x.sha256, 64), fileName = string(x.fileName, 32), url = importPath(id) + '/content';
-  if (!/^[0-9a-f]{64}$/i.test(sha256) || !/^media\.(mp4|mkv|mp3|flac|wav|ogg)$/.test(fileName) || x.downloadUrl !== url) return fail();
-  return { bytes: integer(x.bytes), sha256, fileName, downloadUrl: url };
+export function importsPath(cursor?: string | null): string {
+  if (cursor != null && (cursor.length === 0 || cursor.length > 2048)) return fail();
+  return '/api/v1/imports?limit=50' + (cursor == null ? '' : '&cursor=' + encodeURIComponent(cursor));
+}
+export function decodeImportPage(v: unknown, userId: string): { items: ImportJob[]; nextCursor: string | null } {
+  const x = object(v), items = array(x.items, 50).map(raw => decodeJob(raw, userId));
+  const next = x.nextCursor == null ? null : string(x.nextCursor, 2048);
+  if (new Set(items.map(j => j.id)).size !== items.length) return fail();
+  return {items, nextCursor: next};
+}
+export function decodeImportResult(v: unknown, id: string): { bytes: number; sha256: string; fileName: string; downloadUrl: string; etag: string } {
+  const x = object(v), sha256 = string(x.sha256, 64).toLowerCase(), fileName = string(x.fileName, 32), url = importPath(id) + '/content';
+  const bytes = integer(x.bytes), etag = '"' + sha256 + '"';
+  if (bytes === 0 || !/^[0-9a-f]{64}$/.test(sha256) || !/^media\.(mp4|mkv|mp3|flac|wav|ogg)$/.test(fileName) ||
+      x.downloadUrl !== url || x.etag !== etag) return fail();
+  return { bytes, sha256, fileName, downloadUrl: url, etag };
 }
 export async function boundedBlob(response: Response, maxBytes: number, signal: AbortSignal): Promise<Blob> {
-  if (response.status !== 200 || response.redirected || !response.body || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('Media response is unavailable');
-  const length = response.headers.get('Content-Length'), mime = response.headers.get('Content-Type')?.split(';')[0].trim() ?? 'application/octet-stream';
-  if (!/^(?:audio\/[-\w.+]+|video\/[-\w.+]+|text\/vtt|application\/octet-stream)$/.test(mime)) throw new Error('Unexpected media content type');
-  if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxBytes)) throw new Error('Media exceeds browser memory limit');
+  const reject = async (message: string): Promise<never> => {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(message);
+  };
+  if (response.status !== 200 || response.redirected || !response.body || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || signal.aborted)
+    return reject('Media response is unavailable');
+  const length = response.headers.get('Content-Length'), mime = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() ?? 'application/octet-stream';
+  if (!/^(?:audio\/[-\w.+]+|video\/[-\w.+]+|text\/vtt|application\/octet-stream|application\/mp4|application\/ogg)$/.test(mime)) return reject('Unexpected media content type');
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) <= 0 || Number(length) > maxBytes)) return reject('Media exceeds browser memory limit');
   const reader = response.body.getReader(), chunks: ArrayBuffer[] = [];
   let total = 0;
   const abort = () => { void reader.cancel().catch(() => {}); };
@@ -83,7 +107,7 @@ export async function boundedBlob(response: Response, maxBytes: number, signal: 
       chunks.push(value.slice().buffer as ArrayBuffer);
     }
     signal.throwIfAborted();
-    if (length !== null && total !== Number(length)) throw new Error('Incomplete media response');
+    if (total === 0 || length !== null && total !== Number(length)) throw new Error('Incomplete media response');
     return new Blob(chunks, { type: mime });
   } finally {
     signal.removeEventListener('abort', abort);
