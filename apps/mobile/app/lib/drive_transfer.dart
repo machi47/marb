@@ -106,7 +106,8 @@ class NativeDriveTransfer {
     while(current.received<stage.size){
       _active(check);
       if(current.state!='receiving')throw const MarbApiException(409,'The upload is not accepting bytes.');
-      final start=current.received,end=min(stage.size,start+min(nativeDriveChunk,current.chunk));
+      final start=current.received;
+      final end=min(stage.size,start+min(nativeDriveChunk,current.chunk)).toInt();
       bool advanced=false;
       for(var attempt=0;attempt<2;attempt++){
         _active(check);

@@ -172,7 +172,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
         const Divider(),Text(account.label,style:Theme.of(context).textTheme.titleMedium),Text(account.origin.toString()),
         if(controller.selected?.key==account.key)const Text('Selected'),
         Wrap(spacing:8,runSpacing:8,children:[
-          FilledButton.tonal(onPressed:controller.busy?null:(){drive.clear();return controller.select(account);},child:const Text('Select')),
+          FilledButton.tonal(onPressed:controller.busy?null:(){drive.clear();unawaited(controller.select(account));},child:const Text('Select')),
           if(widget.port is! NativePairingView||(widget.port as NativePairingView).supportsRemoteSignOut)
             OutlinedButton(onPressed:controller.busy?null:()=>_confirmRemove(account,false),child:const Text('Sign out')),
           TextButton(onPressed:controller.busy?null:()=>_confirmRemove(account,true),child:const Text('Remove locally')),
