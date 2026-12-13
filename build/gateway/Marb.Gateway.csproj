@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Marb.Gateway</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/server/Marb.Api/Marb.Api.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Core/Marb.Core.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Persistence/Marb.Persistence.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Identity/Marb.Modules.Identity.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Authorization/Marb.Modules.Authorization.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Quotas/Marb.Modules.Quotas.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Photos/Marb.Modules.Photos.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Files/Marb.Modules.Files.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Media/Marb.Modules.Media.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Imports/Marb.Modules.Imports.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Compression/Marb.Modules.Compression.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Backup/Marb.Modules.Backup.csproj" />
+    <ProjectReference Include="../../src/server/Marb.Modules.Networking/Gateway/Marb.Modules.Networking.Gateway.csproj" />
+    <ProjectReference Include="../../src/host/Marb.Networking/Marb.Networking.csproj" />
+  </ItemGroup>
+</Project>
