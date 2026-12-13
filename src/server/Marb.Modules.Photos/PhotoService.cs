@@ -40,6 +40,17 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             throw PhotoErrors.Unavailable("Photo catalog and journal require reconciliation.");
         return t;
     }
+    private async Task ConfirmCatalogAsync(OwnerScope scope,Transfer t,CancellationToken ct)
+    {
+        if(!t.Charged||!t.CatalogId.HasValue||!t.ProviderId.HasValue)
+            throw PhotoErrors.Conflict("Original charge and catalog identity are not confirmed.");
+        var asset=await catalog.GetAsync(scope,t.CatalogId.Value,ct);
+        var reference=await resolver.ResolveAsync(scope,t.CatalogId.Value,"immich",ct);
+        if(asset is null||asset.OwnerScope!=scope||asset.Provider!="immich"||
+           asset.State is not ("ready" or "available")||asset.LogicalSizeBytes!=t.Input.Size||
+           asset.ContentHash!=t.Input.Sha256||!Guid.TryParse(reference,out var provider)||provider!=t.ProviderId)
+            throw PhotoErrors.Conflict("Original catalog and provider identity require reconciliation.");
+    }
     private async Task<Transfer> ReserveAsync(OwnerScope scope,string dir,Transfer t,CancellationToken ct)
     {
         if (t.OriginalReservation.HasValue && t.TemporaryReservation.HasValue) return t;
@@ -124,6 +135,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         {
             var mapping = await immich.OpenAsync(scope,t.ProviderUserId,"photos.upload",null,ct);
             await immich.VerifyAsync(mapping,t.ProviderId!.Value,t.Input,ct);
+            await ConfirmCatalogAsync(scope,t,ct);
             return (await Cleanup.VerifiedAsync(scope,t,ct)).Public;
         }
         if(t.ProviderAttempted&&t.Offset==t.Input.Size&&t.OriginalReservation.HasValue&&t.TemporaryReservation.HasValue)
@@ -180,6 +192,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         {
             var existing = await immich.OpenAsync(scope,t.ProviderUserId,"photos.upload",null,ct);
             await immich.VerifyAsync(existing,t.ProviderId!.Value,t.Input,ct);
+            await ConfirmCatalogAsync(scope,t,ct);
             return (await Cleanup.VerifiedAsync(scope,t,ct)).Public;
         }
         if(t.Cancelled)throw PhotoErrors.Conflict("Upload was cancelled.");
@@ -252,6 +265,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             t = t with { CatalogId = asset.Id };
             await Metadata.SaveAsync(scope,t,ct);
         }
+        await ConfirmCatalogAsync(scope,t,ct);
         t = t with { Verified = true };
         await Metadata.SaveAsync(scope,t,ct);
         return (await Cleanup.VerifiedAsync(scope,t,ct)).Public;

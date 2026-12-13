@@ -138,12 +138,19 @@ internal sealed class PhotoHealth(ImmichClient immich,PhotoOptions options) : IP
     public string CapabilityId => "photos";
     public async ValueTask<Capability> CheckAsync(CancellationToken ct)
     {
+        if(string.IsNullOrWhiteSpace(options.StagingRoot)||!Path.IsPathFullyQualified(options.StagingRoot)||
+           options.MaxAssetBytes<=0||options.MaxChunkBytes is <=0 or >16*1024*1024)
+            return new(CapabilityId,CapabilityState.Unavailable,"photo_stage_configuration_invalid",ImmichClient.Version);
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            await immich.CheckVersionAsync(ct);
+            await immich.CheckVersionAsync(deadline.Token);
             return new(CapabilityId,CapabilityState.Degraded,
                 "photo_qualification_pending",ImmichClient.Version);
         }
+        catch (OperationCanceledException) when(!ct.IsCancellationRequested)
+        { return new(CapabilityId,CapabilityState.Unavailable,"immich_health_timeout",ImmichClient.Version); }
         catch (MarbException) { return new(CapabilityId,CapabilityState.Unavailable,"immich_unavailable_or_incompatible",ImmichClient.Version); }
     }
 }
