@@ -33,6 +33,10 @@ void main(){
     expect(find.text('View original'),findsNothing);
     await tester.tap(find.byTooltip('Back to photos'));await tester.pumpAndSettle();
     expect(tile,findsOneWidget);
+    await tester.longPress(tile);await tester.pumpAndSettle();
+    expect(find.text('1 selected'),findsOneWidget);
+    await tester.tap(find.byTooltip('Clear selection'));await tester.pumpAndSettle();
+    expect(find.text('1 selected'),findsNothing);
     expect(tester.takeException(),isNull);
   });
 }

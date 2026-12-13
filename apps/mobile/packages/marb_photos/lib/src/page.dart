@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:marb_api/marb_api.dart';
+import 'package:marb_ui/marb_ui.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:uuid/uuid.dart';
 import 'backup.dart';
@@ -39,8 +40,12 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
   PhotoAsset? _viewing;
   bool _originalView=false;
   _PhotoRequests _requests=_PhotoRequests();
+  final _selection=MarbRangeSelection();
+  final _scroll=ScrollController();
+  bool _pageQueued=false,_bulkBusy=false;
+  String? _bulkMessage;
   PhotoBackup? get effectiveBackup=>widget.backup??_owned;
-  @override void initState(){super.initState();api=PhotoReadApi(widget.context);_load(reset:true);_albums();_connectBackup();_checkRestore();}
+  @override void initState(){super.initState();_scroll.addListener(_nearEnd);api=PhotoReadApi(widget.context);_load(reset:true);_albums();_connectBackup();_checkRestore();}
   Future<void> _checkRestore()async{
     final n=sessionEpoch;
     try{
@@ -75,6 +80,7 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
       old.backup?.stop();final previous=_owned;_owned=null;previous?.stop();unawaited(_closeOwned(previous));
       final restoring=_restoring;_restoring=null;if(restoring!=null)unawaited(restoring.cancel());
       _requests.close();_requests=_PhotoRequests();_viewing=null;_originalView=false;
+      _selection.clear();_selection.replaceItems(const []);_bulkBusy=false;_bulkMessage=null;
       canRestore=false;restoreState=null;
       epoch++;sessionEpoch++;albumEpoch++;api=PhotoReadApi(widget.context);items.clear();albums=[];album=null;cursor=null;
       search.clear();favorites=false;loading=false;backupRunning=false;error=null;backupState=null;
@@ -82,7 +88,7 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     }
   }
   @override void dispose(){
-    _requests.close();
+    _requests.close();_scroll.removeListener(_nearEnd);_scroll.dispose();_selection.dispose();
     final restoring=_restoring;if(restoring!=null)unawaited(restoring.cancel());
     epoch++;sessionEpoch++;albumEpoch++;widget.backup?.stop();_owned?.stop();unawaited(_closeOwned(_owned));
     search.dispose();super.dispose();
@@ -92,16 +98,63 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     try{final result=await api.albums();if(mounted&&n==albumEpoch&&s==sessionEpoch)setState(()=>albums=result);}
     catch(_){if(mounted&&n==albumEpoch&&s==sessionEpoch)setState(()=>error='Albums are unavailable.');}
   }
-  Future<void> _load({bool reset=false})async{
-    if(loading&&!reset)return;
-    final n=++epoch;
-    setState((){loading=true;error=null;if(reset){items.clear();cursor=null;}});
+  Map<DateTime,List<PhotoAsset>> _groups(){
+    final groups=<DateTime,List<PhotoAsset>>{};
+    for(final a in items){(groups[DateUtils.dateOnly(a.capturedAt.toLocal())]??=[]).add(a);}
+    return groups;
+  }
+  void _syncSelection()=>_selection.replaceItems(_groups().values.expand((group)=>group.map((a)=>a.id)));
+  void _nearEnd(){
+    if(_pageQueued||loading||_bulkBusy||_selection.dragging||cursor==null||!_scroll.hasClients||
+      _scroll.position.extentAfter>450)return;
+    _pageQueued=true;
+    scheduleMicrotask((){
+      _pageQueued=false;
+      if(mounted&&!loading&&!_bulkBusy&&!_selection.dragging&&cursor!=null)unawaited(_load());
+    });
+  }
+  Future<void> _load({bool reset=false,bool retain=false})async{
+    if(!reset&&(loading||cursor==null||_selection.dragging))return;
+    final n=++epoch,next=reset?null:cursor;
+    if(reset){_selection.clear();if(!retain){items.clear();_syncSelection();}}
+    setState((){loading=true;error=null;if(reset)cursor=null;});
     try{
-      final page=await api.list(cursor:cursor,query:search.text,albumId:album,favorites:favorites);
+      final page=await api.list(cursor:next,query:search.text,albumId:album,favorites:favorites);
       if(!mounted||n!=epoch)return;
-      setState((){final seen=items.map((a)=>a.id).toSet();items.addAll(page.items.where((a)=>seen.add(a.id)));cursor=page.cursor;});
-    }catch(_){if(mounted&&n==epoch)setState(()=>error='Cannot load photos. Check connection or permission.');}
-    finally{if(mounted&&n==epoch)setState(()=>loading=false);}
+      if(next!=null&&page.cursor==next)throw const FormatException('Repeated photo cursor');
+      setState((){
+        if(reset)items.clear();
+        final seen=items.map((a)=>a.id).toSet();items.addAll(page.items.where((a)=>seen.add(a.id)));
+        cursor=page.cursor;_syncSelection();
+      });
+    }catch(_){
+      if(mounted&&n==epoch)setState((){
+        if(reset){items.clear();_syncSelection();}
+        cursor=null;error='Cannot load photos. Check connection or permission.';
+      });
+    }finally{if(mounted&&n==epoch)setState(()=>loading=false);}
+  }
+  Future<void> _bulkFavorite(bool favorite)async{
+    final mutations=widget.mutations,n=sessionEpoch;
+    final ids=_selection.selected;
+    if(mutations==null||ids.isEmpty||_bulkBusy)return;
+    _selection.end();setState((){_bulkBusy=true;_bulkMessage='Updating favorites…';});
+    var done=0;
+    try{
+      for(final id in ids){
+        if(!mounted||n!=sessionEpoch||!identical(mutations,widget.mutations))return;
+        final result=await mutations.favorite(id,favorite);
+        if(result.id!=id||result.favorite!=favorite)throw const FormatException('Favorite not confirmed');
+        done++;
+        if(mounted&&n==sessionEpoch)setState(()=>_bulkMessage='Updated $done of ${ids.length}');
+      }
+      if(mounted&&n==sessionEpoch){_selection.clear();await _load(reset:true,retain:true);}
+    }catch(_){
+      if(mounted&&n==sessionEpoch){
+        await _load(reset:true,retain:true);
+        if(mounted&&n==sessionEpoch)setState(()=>_bulkMessage='Confirmed $done of ${ids.length}. Check the library before retrying.');
+      }
+    }finally{if(mounted&&n==sessionEpoch)setState(()=>_bulkBusy=false);}
   }
   Future<void> _chooseFolders()async{
     final backup=effectiveBackup;if(backup==null)return;
@@ -170,21 +223,24 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     catch(_){if(mounted&&n==sessionEpoch)setState(()=>error='Favorite could not be saved.');}
   }
   Future<void> _newAlbum()async{
-    final mutations=widget.mutations,n=sessionEpoch;if(mutations==null)return;
+    final mutations=widget.mutations,n=sessionEpoch,chosen=_selection.selected;
+    if(mutations==null||_bulkBusy)return;
     final name=TextEditingController();
-    final chosen=<String>{};
     try{
-      final ok=await showDialog<bool>(context:context,builder:(context)=>StatefulBuilder(builder:(context,update)=>
-        AlertDialog(title:const Text('New private album'),content:SizedBox(width:400,height:400,child:Column(children:[
-          TextField(controller:name,decoration:const InputDecoration(labelText:'Name')),
-          Expanded(child:ListView(children:[for(final a in items)CheckboxListTile(title:Text(a.name),
-            value:chosen.contains(a.id),onChanged:(value)=>update((){if(value==true){chosen.add(a.id);}else{chosen.remove(a.id);}}))]))
-        ])),actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancel')),
-          FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Create'))])));
+      final ok=await showDialog<bool>(context:context,builder:(dialog)=>AlertDialog(
+        title:const Text('New private album'),
+        content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(chosen.isEmpty?'Create an empty album. Select photos first to include them.':'Include ${chosen.length} selected photos.'),
+          const SizedBox(height:12),TextField(controller:name,maxLength:120,autofocus:true,
+            decoration:const InputDecoration(labelText:'Album name')),
+        ]),actions:[TextButton(onPressed:()=>Navigator.pop(dialog,false),child:const Text('Cancel')),
+          FilledButton(onPressed:()=>Navigator.pop(dialog,true),child:const Text('Create'))]));
       if(ok==true&&name.text.trim().isNotEmpty&&mounted&&n==sessionEpoch&&identical(mutations,widget.mutations)){
-        await mutations.createAlbum(const Uuid().v4(),name.text.trim(),chosen.toList());if(mounted&&n==sessionEpoch)await _albums();
+        final id=const Uuid().v4(),result=await mutations.createAlbum(id,name.text.trim(),chosen.toList());
+        if(result.id!=id||!result.assetIds.toSet().containsAll(chosen))throw const FormatException('Album not confirmed');
+        if(mounted&&n==sessionEpoch){_selection.clear();await _albums();}
       }
-    }catch(_){if(mounted&&n==sessionEpoch)setState(()=>error='Album could not be created.');}
+    }catch(_){if(mounted&&n==sessionEpoch)setState(()=>error='Album could not be confirmed.');}
     finally{name.dispose();}
   }
   Future<void> _background(bool enabled)async{
@@ -231,7 +287,7 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
   Future<Uint8List> _thumb(PhotoAsset asset,bool Function() live){
     final loader=widget.thumbnail;
     if(loader==null)return Future.value(Uint8List(0));
-    return _requests.load('/api/v1/photos/assets/${photoId(asset.id)}/thumbnail',loader,live);
+    return _requests.load('/api/v1/photos/assets/${photoId(asset.id)}/thumbnail','${asset.id}:${asset.hash}',loader,live);
   }
   Widget _backupControls(BuildContext context){
     final theme=Theme.of(context);
@@ -283,7 +339,8 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
         ActionChip(avatar:const Icon(Icons.add,size:18),label:const Text('New album'),onPressed:_newAlbum)],
     ]));
   Widget _status()=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    if(backupRunning)const LinearProgressIndicator(),
+    if(_bulkBusy||backupRunning)const LinearProgressIndicator(),
+    if(_bulkMessage!=null)Padding(padding:const EdgeInsets.all(12),child:Text(_bulkMessage!)),
     if(backupRunning&&backupState!=null)Padding(padding:const EdgeInsets.all(12),child:Text(backupState!)),
     if(restoreState!=null)Padding(padding:const EdgeInsets.all(12),child:Wrap(children:[Text(restoreState!),
       if(_restoring!=null)TextButton(onPressed:()=>_restoring?.cancel(),child:const Text('Cancel restore'))])),
@@ -330,18 +387,26 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
   @override Widget build(BuildContext context){
     final selected=_viewing;
     if(selected!=null)return _viewer(selected);
-    final theme=Theme.of(context),groups=<DateTime,List<PhotoAsset>>{};
-    for(final a in items){(groups[DateUtils.dateOnly(a.capturedAt.toLocal())]??=[]).add(a);}
-    return RefreshIndicator(onRefresh:()=>_load(reset:true),
-      child:CustomScrollView(physics:const AlwaysScrollableScrollPhysics(),slivers:[
+    final theme=Theme.of(context),groups=_groups();
+    return MarbSelectionViewport(selection:_selection,scroll:_scroll,enabled:!_bulkBusy,
+      toolbar:MarbSelectionToolbar(selection:_selection,actions:[
+        if(widget.mutations!=null)...[
+          IconButton(tooltip:'Add selected to favorites',onPressed:_bulkBusy?null:()=>_bulkFavorite(true),icon:const Icon(Icons.favorite_outline)),
+          IconButton(tooltip:'Remove selected from favorites',onPressed:_bulkBusy?null:()=>_bulkFavorite(false),icon:const Icon(Icons.heart_broken_outlined)),
+          TextButton(onPressed:_bulkBusy?null:_newAlbum,child:const Text('New album')),
+        ],
+      ]),
+      child:RefreshIndicator(onRefresh:()=>_load(reset:true,retain:true),
+      child:CustomScrollView(controller:_scroll,cacheExtent:480,physics:const AlwaysScrollableScrollPhysics(),slivers:[
         SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.fromLTRB(16,8,16,14),child:TextField(
           controller:search,textInputAction:TextInputAction.search,onSubmitted:(_)=>_load(reset:true),
           decoration:InputDecoration(hintText:'Search your photos',prefixIcon:const Icon(Icons.search),
-            suffixIcon:IconButton(tooltip:'Refresh photos',onPressed:()=>_load(reset:true),icon:const Icon(Icons.refresh)))))),
+            suffixIcon:IconButton(tooltip:'Refresh photos',onPressed:()=>_load(reset:true,retain:true),icon:const Icon(Icons.refresh)))))),
         SliverToBoxAdapter(child:_filters()),
         SliverToBoxAdapter(child:_backupControls(context)),
         SliverToBoxAdapter(child:_status()),
-        if(loading)const SliverToBoxAdapter(child:LinearProgressIndicator()),
+        if(loading&&items.isEmpty)const SliverToBoxAdapter(child:Padding(padding:EdgeInsets.all(12),child:MarbSkeleton(grid:true,label:'Loading photos')))
+        else if(loading)const SliverToBoxAdapter(child:LinearProgressIndicator()),
         if(items.isEmpty&&!loading&&error==null)
           SliverFillRemaining(hasScrollBody:false,child:Padding(padding:const EdgeInsets.all(28),
             child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
@@ -360,24 +425,30 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
             gridDelegate:const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent:148,mainAxisSpacing:3,crossAxisSpacing:3),
             delegate:SliverChildBuilderDelegate((context,i){
               final a=group.value[i];
-              return Semantics(button:true,label:a.name,child:Material(
+              return MarbSelectableTile(id:a.id,selection:_selection,builder:(context,chosen,selecting)=>Semantics(button:true,label:a.name,child:Material(
                 key:ValueKey('photo:${a.id}'),color:theme.colorScheme.surfaceContainerHigh,
                 clipBehavior:Clip.antiAlias,borderRadius:BorderRadius.circular(5),child:InkWell(
-                  onTap:()=>_open(a),child:Stack(fit:StackFit.expand,children:[
+                  onTap:_bulkBusy?null:selecting?()=>_selection.toggle(a.id):()=>_open(a),child:Stack(fit:StackFit.expand,children:[
                     _PrivatePhotoImage(key:ValueKey('thumb:${a.id}:${a.hash}'),
                       load:(live)=>_thumb(a,live),decodeWidth:400,maxBytes:2*1024*1024,
                       fit:BoxFit.cover,placeholderColor:theme.colorScheme.onSurfaceVariant),
                     if(a.mimeType.startsWith('video/'))const Positioned(top:6,right:6,
                       child:_PhotoBadge(Icons.play_arrow)),
                     if(a.favorite)const Positioned(bottom:6,right:6,child:_PhotoBadge(Icons.favorite)),
-                  ]))));
+                    if(selecting)Positioned(top:6,left:6,child:DecoratedBox(
+                      decoration:BoxDecoration(color:chosen?theme.colorScheme.primary:Colors.black54,shape:BoxShape.circle),
+                      child:Padding(padding:const EdgeInsets.all(5),child:Icon(chosen?Icons.check:Icons.circle_outlined,
+                        size:18,color:chosen?theme.colorScheme.onPrimary:Colors.white)))),
+                    if(chosen)Positioned.fill(child:IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(
+                      border:Border.all(color:theme.colorScheme.primary,width:3),borderRadius:BorderRadius.circular(5))))),
+                  ])))));
             },childCount:group.value.length),
           )),
         ],
         if(cursor!=null)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),
           child:OutlinedButton(onPressed:loading?null:()=>_load(),child:const Text('Load more photos')))),
-        const SliverToBoxAdapter(child:SizedBox(height:20)),
-      ]));
+        SliverToBoxAdapter(child:ListenableBuilder(listenable:_selection,builder:(context,_)=>SizedBox(height:_selection.active?120:20))),
+      ])));
   }
 }
 class _PhotoBadge extends StatelessWidget{
@@ -392,16 +463,26 @@ class _PhotoBadge extends StatelessWidget{
 /// Pending tiles that scroll out or lose the session never start a new request.
 class _PhotoRequests{
   final _pending=Queue<Future<void> Function()>();
-  int _active=0;
+  final _cache=LinkedHashMap<String,Uint8List>();
+  int _active=0,_cacheBytes=0;
+  static const _cacheLimit=12*1024*1024;
   bool _closed=false;
-  Future<Uint8List> load(String path,AuthenticatedThumbnail loader,bool Function() live){
-    if(_closed||_pending.length>=64)return Future.value(Uint8List(0));
+  Future<Uint8List> load(String path,String key,AuthenticatedThumbnail loader,bool Function() live){
+    if(_closed||!live())return Future.value(Uint8List(0));
+    final cached=_cache.remove(key);
+    if(cached!=null){_cache[key]=cached;return Future.value(cached);}
+    if(_pending.length>=64)return Future.value(Uint8List(0));
     final done=Completer<Uint8List>();
     _pending.add(()async{
       if(_closed||!live()){done.complete(Uint8List(0));return;}
       try{
         final bytes=await loader(path);
-        done.complete(!_closed&&live()&&bytes.length<=2*1024*1024?bytes:Uint8List(0));
+        if(!_closed&&live()&&bytes.isNotEmpty&&bytes.length<=2*1024*1024){
+          _cacheBytes-=(_cache.remove(key)?.length??0);
+          _cache[key]=bytes;_cacheBytes+=bytes.length;
+          while(_cacheBytes>_cacheLimit||_cache.length>96){_cacheBytes-=_cache.remove(_cache.keys.first)!.length;}
+          done.complete(bytes);
+        }else{done.complete(Uint8List(0));}
       }catch(_){done.complete(Uint8List(0));}
     });
     _pump();return done.future;
@@ -412,7 +493,7 @@ class _PhotoRequests{
       unawaited(task().whenComplete((){_active--;_pump();}));
     }
   }
-  void close(){_closed=true;_pump();}
+  void close(){_closed=true;_cache.clear();_cacheBytes=0;_pump();}
 }
 
 /// A scoped image provider is evicted when its tile/view is disposed.
@@ -444,8 +525,9 @@ class _PrivatePhotoImageState extends State<_PrivatePhotoImage>{
   @override Widget build(BuildContext context){
     final image=_image;
     if(image!=null)return Image(image:image,fit:widget.fit,gaplessPlayback:false,
+      frameBuilder:(context,child,frame,synchronous)=>synchronous?child:AnimatedOpacity(
+        opacity:frame==null?0:1,duration:MediaQuery.disableAnimationsOf(context)?Duration.zero:const Duration(milliseconds:160),child:child),
       errorBuilder:(_,__,___)=>Center(child:Icon(Icons.broken_image_outlined,color:widget.placeholderColor)));
-    return Center(child:_loading?const SizedBox.square(dimension:22,child:CircularProgressIndicator(strokeWidth:2)):
-      Icon(Icons.image_outlined,color:widget.placeholderColor));
+    return Center(child:_loading?const SizedBox.shrink():Icon(Icons.image_outlined,color:widget.placeholderColor));
   }
 }
