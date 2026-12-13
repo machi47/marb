@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -25,12 +26,65 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 LIMIT = 8 * 1024 * 1024
 
 
-def run(args, *, timeout=120, env=None):
-    # Do not print subprocess output containing generated fixture credentials.
-    return subprocess.run(args, check=True, capture_output=True, text=True, timeout=timeout, env=env)
+class FixtureFailure(RuntimeError):
+    pass
 
 
-def wait_for(action, seconds=120):
+def diagnostic(stderr):
+    # Categorize only. Do not copy arbitrary Docker logs, headers, URLs or secrets.
+    text = (stderr or "").lower()
+    for fragments, code in (
+        (("manifest unknown", "manifest not found", "not found: manifest"), "image_manifest_unavailable"),
+        (("no matching manifest", "does not match the specified platform"), "image_platform_mismatch"),
+        (("denied", "unauthorized", "authentication required"), "permission_or_registry_denied"),
+        (("cannot connect to the docker daemon", "is the docker daemon running"), "docker_daemon_unavailable"),
+        (("port is already allocated", "address already in use"), "port_conflict"),
+        (("network", "iptables"), "network_configuration"),
+        (("permission denied", "operation not permitted"), "host_permission"),
+        (("no space left", "disk quota exceeded"), "storage_limit"),
+        (("timeout", "deadline exceeded"), "timeout"),
+    ):
+        if any(fragment in text for fragment in fragments):
+            return code
+    return "unclassified"
+
+
+def run(args, *, phase, timeout=120, env=None):
+    print("BEGIN:", phase, flush=True)
+    try:
+        result = subprocess.run(args, check=False, capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        raise FixtureFailure(phase + ": timeout") from None
+    except OSError as exc:
+        raise FixtureFailure(phase + ": " + type(exc).__name__) from None
+    if result.returncode:
+        code = diagnostic(result.stderr) if args[0] == "docker" else "child_failed"
+        if phase == "media-generation":
+            # This subprocess only generates synthetic media; no credentials yet.
+            safe = (result.stderr or "")[-2000:]
+            print("Synthetic generation diagnostic:", safe, flush=True)
+        raise FixtureFailure(f"{phase}: exit {result.returncode}; {code}")
+    print("PASS:", phase, flush=True)
+    return result
+
+
+def cleanup_owned(name, network):
+    # Handle even a failed/ambiguous docker create or start. Never remove an
+    # arbitrary name or an existing household resource.
+    for kind, target in (("container", name), ("network", network)):
+        result = subprocess.run(["docker", kind, "inspect", "--format",
+            '{{index .Config.Labels "marb.disposable.media"}}' if kind == "container" else
+            '{{index .Labels "marb.disposable.media"}}', target],
+            capture_output=True, text=True, timeout=30)
+        if result.returncode:
+            continue
+        if result.stdout.strip() != name:
+            raise FixtureFailure("cleanup: refusing unowned " + kind)
+        command = ["docker", "rm", "--force", "--volumes", name] if kind == "container" else ["docker", "network", "rm", network]
+        run(command, phase="cleanup-" + kind, timeout=60)
+
+
+def wait_for(action, seconds=120, phase="provider-readiness"):
     until = time.monotonic() + seconds
     while time.monotonic() < until:
         try:
@@ -40,7 +94,7 @@ def wait_for(action, seconds=120):
         except (OSError, http.client.HTTPException, RuntimeError):
             pass
         time.sleep(2)
-    raise RuntimeError("Disposable provider did not become ready before deadline")
+    raise FixtureFailure(phase + ": readiness deadline exceeded")
 
 
 class Jellyfin:
@@ -56,7 +110,7 @@ class Jellyfin:
             if not re.fullmatch("[a-zA-Z0-9]+", token):
                 raise ValueError("Unexpected fixture token")
             authorization += ', Token="' + token + '"'
-        headers = {"Authorization": authorization, "Accept": "application/json"}
+        headers = {"Authorization": authorization, "Accept": 'application/json; profile="PascalCase"'}
         encoded = None
         if body is not None:
             encoded = json.dumps(body).encode("utf-8")
@@ -65,7 +119,9 @@ class Jellyfin:
             connection.request(method, path, body=encoded, headers=headers)
             response = connection.getresponse()
             if response.status not in statuses:
-                raise RuntimeError("Provider fixture HTTP status " + str(response.status))
+                # Route family only; never echo body, query or credentials.
+                family = path.split("?", 1)[0].strip("/").split("/")[:2]
+                raise FixtureFailure("provider HTTP " + method + " " + "/".join(family) + ": " + str(response.status))
             result = response.read(LIMIT + 1)
             if len(result) > LIMIT:
                 raise RuntimeError("Provider fixture response exceeded limit")
@@ -93,6 +149,7 @@ def initialize(client, server, root):
     client.request("/Startup/RemoteAccess", method="POST", body={"EnableRemoteAccess": False}, statuses=(204,))
     client.request("/Startup/Complete", method="POST", statuses=(204,))
     _, admin_token = client.login(admin_name, password, "fixture-admin")
+    print("PASS: provider-setup", flush=True)
     names = {"private-a": "Marb Private A", "private-b": "Marb Private B", "shared": "Marb Shared"}
     for directory, name in names.items():
         query = urllib.parse.urlencode({"name": name, "collectionType": "music" if directory == "private-b" else "movies",
@@ -104,7 +161,7 @@ def initialize(client, server, root):
                                "EnableTrickplayImageExtraction": False,
                                "SaveTrickplayWithMedia": False}}, statuses=(204,))
     client.request("/Library/Refresh", method="POST", token=admin_token, statuses=(204,))
-    folders = wait_for(lambda: folders_ready(client, admin_token, names))
+    folders = wait_for(lambda: folders_ready(client, admin_token, names), phase="provider-library-folders")
     accounts = {}
     for label, private in (("a", "private-a"), ("b", "private-b")):
         name, pw = "marb-fixture-" + label, secrets.token_hex(24)
@@ -126,7 +183,7 @@ def initialize(client, server, root):
         if uuid.UUID(confirmed_user) != uuid.UUID(provider_user):
             raise RuntimeError("Fixture account identity mismatch")
         views = wait_for(lambda: user_views_ready(client, token, "fixture-" + label,
-                                                  {names[private], names["shared"]}))
+                                                  {names[private], names["shared"]}), phase="provider-user-library-scan-" + label)
         accounts[label] = {"userId": provider_user, "token": token,
                            "libraries": {str(uuid.UUID(v["Id"])): "PrivateUser" if v["Name"] == names[private]
                                          else "HouseholdLibrary" for v in views}}
@@ -166,36 +223,54 @@ def main():
         raise SystemExit("BLOCKED: the pinned fixture image requires a Linux Docker runner")
     name = "marb-media-fixture-" + uuid.uuid4().hex[:16]
     network = name + "-net"
-    created_network = False
-    container_id = None
+    docker_started = False
     with tempfile.TemporaryDirectory(prefix="marb-real-media-") as temporary:
         root = pathlib.Path(temporary)
         try:
-            run([sys.executable, str(REPO / "tests/media/fixtures.py"), str(root / "fixtures")])
+            run([sys.executable, str(REPO / "tests/media/fixtures.py"), str(root / "fixtures")], phase="media-generation")
             (root / "config").mkdir(mode=0o700)
             (root / "cache").mkdir(mode=0o700)
-            run(["docker", "pull", IMAGE], timeout=600)
-            run(["docker", "network", "create", "--internal", "--label", "marb.disposable.media=" + name, network])
-            created_network = True
-            result = run(["docker", "run", "--detach", "--rm", "--name", name,
+            run(["docker", "version", "--format", "{{.Server.Version}}"], phase="docker-version")
+            docker_started = True
+            run(["docker", "pull", "--platform", "linux/amd64", IMAGE], phase="image-pull", timeout=600)
+            image = run(["docker", "image", "inspect", "--format", "{{.Id}} {{.Os}} {{.Architecture}}", IMAGE],
+                        phase="image-inspect").stdout.strip()
+            if not re.fullmatch(r"sha256:[a-f0-9]{64} linux amd64", image):
+                raise FixtureFailure("image-inspect: unexpected platform or image identity")
+            print("Verified fixture image:", image, flush=True)
+            run(["docker", "network", "create", "--internal", "--label", "marb.disposable.media=" + name, network],
+                phase="network-create")
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            result = run(["docker", "create", "--name", name, "--pull", "never", "--platform", "linux/amd64",
                           "--label", "marb.disposable.media=" + name,
-                          "--network", network, "--publish", "127.0.0.1::8096",
+                          "--network", network, "--publish", f"127.0.0.1:{port}:8096",
                           "--memory", "2g", "--cpus", "2", "--pids-limit", "256",
                           "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
                           "--user", str(os.getuid()) + ":" + str(os.getgid()),
                           "--mount", "type=bind,src=" + str(root / "config") + ",dst=/config",
                           "--mount", "type=bind,src=" + str(root / "cache") + ",dst=/cache",
                           "--mount", "type=bind,src=" + str(root / "fixtures") + ",dst=/fixture,readonly",
-                          IMAGE])
+                          IMAGE], phase="container-create")
             container_id = result.stdout.strip()
             if not re.fullmatch("[a-f0-9]{64}", container_id):
-                raise RuntimeError("Unexpected disposable container ID")
-            published = run(["docker", "port", container_id, "8096/tcp"]).stdout.strip()
-            match = re.fullmatch(r"127\.0\.0\.1:(\d+)", published)
-            if not match:
-                raise RuntimeError("Fixture port is not loopback-only")
-            client = Jellyfin(int(match.group(1)))
-            server = wait_for(lambda: client.request("/System/Info/Public"))
+                raise FixtureFailure("container-create: invalid container identity")
+            run(["docker", "start", container_id], phase="container-start")
+            published = run(["docker", "port", container_id, "8096/tcp"], phase="port-inspect").stdout.strip()
+            if published != f"127.0.0.1:{port}":
+                raise FixtureFailure("port-inspect: unexpected non-loopback binding")
+            client = Jellyfin(port)
+            try:
+                server = wait_for(lambda: client.request("/System/Info/Public"), phase="provider-startup")
+            except FixtureFailure:
+                # State only, no logs or container environment.
+                status = run(["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}",
+                              container_id], phase="container-state").stdout.strip()
+                if re.fullmatch(r"[a-z]+ [0-9]+ (true|false)", status):
+                    print("Provider container state:", status, flush=True)
+                raise
+            print("PASS: provider-startup", flush=True)
             fixture = initialize(client, server, root)
             config_file = root / "fixture.json"
             fd = os.open(config_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -203,23 +278,31 @@ def main():
                 json.dump(fixture, out)
             xml = root / "results.xml"
             env = dict(os.environ, MARB_MEDIA_PROVIDER_FIXTURE=str(config_file))
-            run(["dotnet", "run", "--project", str(REPO / "tests/media/Marb.Media.Tests/Marb.Media.Tests.csproj"),
-                 "--", "-class", "Marb.Media.Tests.RealJellyfinTests", "-xml", str(xml)],
-                timeout=600, env=env)
+            # Full test output may contain fixture secrets; only report named outcomes.
+            test_failure = None
+            try:
+                run(["dotnet", "run", "--project", str(REPO / "tests/media/Marb.Media.Tests/Marb.Media.Tests.csproj"),
+                     "--", "-class", "Marb.Media.Tests.RealJellyfinTests", "-xml", str(xml)],
+                    phase="actual-provider-test", timeout=900, env=env)
+            except FixtureFailure as exc:
+                test_failure = exc
+            if not xml.is_file():
+                raise test_failure or FixtureFailure("actual-provider-test: missing xUnit result")
             report = ET.parse(xml)
             tests = [t for t in report.iter("test") if "RealJellyfinTests" in t.attrib.get("type", "")]
-            if not tests or any(t.attrib.get("result") != "Pass" for t in tests):
-                raise RuntimeError("Real-provider qualification was not executed or did not pass")
+            for test in tests:
+                print("Provider test:", test.attrib.get("method", "unknown"), test.attrib.get("result", "unknown"), flush=True)
+            if test_failure or not tests or any(t.attrib.get("result") != "Pass" for t in tests):
+                raise test_failure or FixtureFailure("actual-provider-test: required named test not passed")
             print(json.dumps({"status": "PASS", "image": IMAGE, "version": server["Version"],
                               "actualProviderTests": len(tests), "scope": "real Jellyfin / test-only Marb identity adapter"}))
-        except subprocess.CalledProcessError as exc:
-            # Child stdout/stderr may contain private fixture connection details. Do not echo them.
-            raise SystemExit("FAIL: fixture command failed (" + pathlib.Path(exc.cmd[0]).name + ")") from None
+        except FixtureFailure as exc:
+            raise SystemExit("FAIL: " + str(exc)) from None
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError, ET.ParseError) as exc:
+            raise SystemExit("FAIL: fixture protocol/IO " + type(exc).__name__) from None
         finally:
-            if container_id and re.fullmatch("[a-f0-9]{64}", container_id):
-                subprocess.run(["docker", "rm", "-f", container_id], capture_output=True, timeout=60)
-            if created_network:
-                subprocess.run(["docker", "network", "rm", network], capture_output=True, timeout=60)
+            if docker_started:
+                cleanup_owned(name, network)
 
 
 if __name__ == "__main__":
