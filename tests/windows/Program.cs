@@ -300,6 +300,59 @@ public sealed class HostTests
         finally { key.Delete(); }
     }
 
+    [Fact]
+    public void ProtectedGatewayRuntimeBindsDistinctEscrowedKeyAndIdentity()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "marb-gateway-fixture-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "secrets"));
+            Directory.CreateDirectory(Path.Combine(root, "provider-keys"));
+            Directory.CreateDirectory(Path.Combine(root, "locator-keys"));
+            string descriptor = Path.Combine(root, "runtime.json");
+            string pfx = Path.Combine(root, "secrets", "key-encryption.pfx");
+            string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            File.WriteAllText(Path.Combine(root, "secrets", "runtime-connection.txt"), "synthetic fixture only");
+            File.WriteAllText(Path.Combine(root, "secrets", "key-encryption-password.txt"), password);
+            var clock = TimeProvider.System;
+            using var tlsKey = RSA.Create(2048);
+            var tlsRequest = new CertificateRequest("CN=Marb TLS fixture", tlsKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var san = new SubjectAlternativeNameBuilder();
+            san.AddIpAddress(IPAddress.Loopback);
+            tlsRequest.CertificateExtensions.Add(san.Build());
+            tlsRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, false));
+            using var tls = tlsRequest.CreateSelfSigned(clock.GetUtcNow().AddMinutes(-1), clock.GetUtcNow().AddHours(1));
+            using var key = RSA.Create(2048);
+            var request = new CertificateRequest("CN=Marb encryption fixture", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyEncipherment, true));
+            using var cert = request.CreateSelfSigned(clock.GetUtcNow().AddMinutes(-1), clock.GetUtcNow().AddHours(1));
+            File.WriteAllBytes(pfx, cert.Export(X509ContentType.Pkcs12, password));
+            string sid = "S-1-5-80-1-2-3-4-5";
+            Guid server = Guid.NewGuid();
+            var spec = new WindowsGatewayRuntimeSpec(1, server, sid,
+                Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(pfx))).ToLowerInvariant(), true);
+            File.WriteAllText(descriptor, JsonSerializer.Serialize(spec, HostWire.Json));
+            var deployment = WindowsGatewayDeployment.Read(descriptor);
+            var ingress = new WindowsIngressBinding(1, "https://127.0.0.1:8443", ["127.0.0.1"],
+                IngressLeafValidation.Fingerprint(tls), sid, server);
+            using (var loaded = deployment.LoadKeyEncryptionCertificate(ingress, tls, clock))
+                Assert.Equal(IngressLeafValidation.Fingerprint(cert), IngressLeafValidation.Fingerprint(loaded));
+            Assert.Equal(server.ToString("D"), deployment.ConfigurationValues()["Marb:Database:ExpectedServerId"]);
+            Assert.DoesNotContain(deployment.ConfigurationValues(), x => x.Key.Contains("Migration", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(deployment.ConfigurationValues(), x => x.Value == password);
+            Assert.Throws<CryptographicException>(() => deployment.LoadKeyEncryptionCertificate(ingress with { ExpectedServerId = Guid.NewGuid() }, tls, clock));
+            File.WriteAllBytes(pfx, tls.Export(X509ContentType.Pkcs12, password));
+            Assert.Throws<CryptographicException>(() => deployment.LoadKeyEncryptionCertificate(ingress, tls, clock));
+            var reused = spec with { KeyEncryptionPfxSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(pfx))).ToLowerInvariant() };
+            File.WriteAllText(descriptor, JsonSerializer.Serialize(reused, HostWire.Json));
+            Assert.Throws<CryptographicException>(() => WindowsGatewayDeployment.Read(descriptor).LoadKeyEncryptionCertificate(ingress, tls, clock));
+            File.WriteAllText(descriptor, JsonSerializer.Serialize(spec with { KeyEscrowAcknowledged = false }, HostWire.Json));
+            Assert.Throws<InvalidDataException>(() => WindowsGatewayDeployment.Read(descriptor));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     public static bool DisposableHostedWindows =>
         OperatingSystem.IsWindows() &&
         Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&

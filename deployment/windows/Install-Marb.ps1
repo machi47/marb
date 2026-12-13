@@ -76,6 +76,11 @@ try {
     }
     if ($DataRoot -and $DataRoot -ne $state.dataRoot) { throw 'Changing data roots requires an explicit migration, not install/upgrade.' }
     if ($Action -eq 'Uninstall') {
+        # Stop/remove the separately owned canonical gateway first, before WSL
+        # quiescence. Never tear down its provider runtime while it may write.
+        if ($null -ne (Get-CimInstance Win32_Service -Filter "Name='MarbGateway'" -OperationTimeoutSec 15)) {
+            throw 'Gateway registration remains. Remove the owned registration through Prepare-MarbGateway.ps1 -Action Remove before host uninstall.'
+        }
         Request-MarbWslStop
         Remove-MarbService @($state.active,$state.previous)
         $state.installed=$false

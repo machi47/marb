@@ -19,7 +19,9 @@ function Get-MarbPaths {
     [pscustomobject]@{ State=$state; Program=$program; Slots=(Join-Path $program 'slots')
         Journal=(Join-Path $state 'install.json'); Config=(Join-Path $state 'host.json')
         WslControl=(Join-Path $state 'wsl-control'); WslStatus=(Join-Path $state 'wsl-status')
-        WslBinding=(Join-Path $state 'wsl-binding.json') }
+        WslBinding=(Join-Path $state 'wsl-binding.json')
+        GatewaySlots=(Join-Path $program 'gateway-slots'); GatewayState=(Join-Path $state 'gateway')
+        GatewayJournal=(Join-Path $state 'gateway-install.json'); GatewayRuntime=(Join-Path $state 'gateway\runtime.json') }
 }
 function Assert-MarbNoReparse([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
@@ -61,6 +63,41 @@ function Set-MarbDirectoryAcl([string]$Path,[Security.AccessControl.DirectorySec
     if (-not $directory.Exists) { throw "Directory missing: $Path" }
     $directory.SetAccessControl($Acl)
 }
+# Service SID derived by SCM itself, independent of whether the registration
+# still exists. Only this fixed service may receive parent traversal metadata.
+function Get-MarbGatewaySid {
+    $sc=Join-Path $env:SystemRoot 'System32\sc.exe'
+    $output=@(& $sc showsid MarbGateway)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve fixed MarbGateway service SID.' }
+    $matches=[Regex]::Matches(($output -join ' '),'S-1-5-80-(?:\d+-){4}\d+')
+    if ($matches.Count -ne 1) { throw 'Ambiguous fixed service SID.' }
+    [Security.Principal.SecurityIdentifier]::new($matches[0].Value)
+}
+function Test-MarbGatewayTraversalRule([string]$Path,$Rule) {
+    $paths=Get-MarbPaths
+    $full=[IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ($full -notin @($paths.State,$paths.Program,$paths.GatewaySlots) -or
+        $Rule.IsInherited -or $Rule.InheritanceFlags -ne [Security.AccessControl.InheritanceFlags]::None -or
+        $Rule.PropagationFlags -ne [Security.AccessControl.PropagationFlags]::None) { return $false }
+    $allowed=[int]([Security.AccessControl.FileSystemRights]::ReadAttributes -bor
+        [Security.AccessControl.FileSystemRights]::Traverse -bor [Security.AccessControl.FileSystemRights]::Synchronize)
+    if (([int]$Rule.FileSystemRights -band (-bnot $allowed)) -ne 0) { return $false }
+    $Rule.IdentityReference.Value -eq (Get-MarbGatewaySid).Value
+}
+function Grant-MarbGatewayTraversal([string]$Path) {
+    Assert-MarbPrivateDirectory $Path
+    $paths=Get-MarbPaths
+    if ([IO.Path]::GetFullPath($Path).TrimEnd('\') -notin @($paths.State,$paths.Program,$paths.GatewaySlots)) {
+        throw 'Traversal may only be delegated on the fixed host/gateway ancestors.'
+    }
+    $acl=Get-MarbDirectoryAcl $Path
+    $rights=[Security.AccessControl.FileSystemRights]::ReadAttributes -bor [Security.AccessControl.FileSystemRights]::Traverse
+    $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new((Get-MarbGatewaySid),$rights,
+        [Security.AccessControl.InheritanceFlags]::None,[Security.AccessControl.PropagationFlags]::None,
+        [Security.AccessControl.AccessControlType]::Allow))
+    Set-MarbDirectoryAcl $Path $acl
+    Assert-MarbPrivateDirectory $Path
+}
 function Assert-MarbPrivateDirectory([string]$Path) {
     Assert-MarbNoReparse $Path
     $item = Get-Item -LiteralPath $Path -Force
@@ -72,7 +109,7 @@ function Assert-MarbPrivateDirectory([string]$Path) {
     }
     foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin @($script:SystemSid.Value,$script:AdminsSid.Value)) {
-            throw "Unexpected access grant: $Path"
+            if (-not (Test-MarbGatewayTraversalRule $Path $rule)) { throw "Unexpected access grant: $Path" }
         }
     }
 }
@@ -148,7 +185,7 @@ function Get-MarbSha([string]$Path) {
 function Assert-MarbHash([string]$Expected) {
     if ($Expected -notmatch '^[a-fA-F0-9]{64}$') { throw 'A trusted SHA-256 is required.' }
 }
-function Get-MarbManifest([string]$Directory,[string]$Expected) {
+function Get-MarbManifest([string]$Directory,[string]$Expected,[ValidateSet('Host','Gateway')][string]$Kind='Host') {
     Assert-MarbHash $Expected
     $manifestPath = Join-Path $Directory 'release.json'
     Assert-MarbNoReparse $manifestPath
@@ -160,9 +197,19 @@ function Get-MarbManifest([string]$Directory,[string]$Expected) {
     finally { $sha.Dispose() }
     if ($actual -ne $Expected) { throw 'Release manifest digest mismatch.' }
     $m = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
-    if ($m.schemaVersion -ne 1 -or $m.hostConfigSchema -ne 1 -or $m.dataSchema -ne 1 -or $m.runtime -ne 'win-x64' -or
+    if ($m.schemaVersion -ne 1 -or $m.dataSchema -ne 1 -or $m.runtime -ne 'win-x64' -or
         $m.version -notmatch '^[0-9A-Za-z][0-9A-Za-z.-]{0,49}$' -or @($m.files).Count -notin (1..4000)) {
         throw 'Unsupported manifest or schema; no implicit data migration.'
+    }
+    if ($Kind -eq 'Host') {
+        if ($m.hostConfigSchema -ne 1) { throw 'Unsupported host configuration schema.' }
+        $required=@('Marb.Host.Windows.exe','Marb.Wsl.Worker.ps1')
+    } else {
+        if ($m.bundleKind -ne 'gateway' -or $m.gatewayConfigSchema -ne 1 -or $m.windowsServiceContract -ne 1 -or
+            $m.sourceCommit -notmatch '^[a-f0-9]{40}$' -or $m.entryPoint -ne 'Marb.Api.exe') {
+            throw 'A reviewed canonical gateway package and Windows service contract v1 are required.'
+        }
+        $required=@('Marb.Api.exe','Marb.Api.dll','Marb.Api.runtimeconfig.json','Marb.Api.deps.json')
     }
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     [long]$total = 0
@@ -180,8 +227,8 @@ function Get-MarbManifest([string]$Directory,[string]$Expected) {
         if ($file.length -lt 0 -or $file.length -gt 2GB) { throw 'Invalid artifact size.' }
         $total += [long]$file.length
     }
-    if ($total -gt 4GB -or -not $seen.Contains('Marb.Host.Windows.exe') -or -not $seen.Contains('Marb.Wsl.Worker.ps1')) {
-        throw 'Incomplete or oversized host bundle.'
+    if ($total -gt 4GB -or @($required | Where-Object { -not $seen.Contains($_) }).Count -ne 0) {
+        throw 'Incomplete or oversized bundle.'
     }
     $m
 }
@@ -196,11 +243,12 @@ function Copy-MarbCheckedFile([string]$Source,[string]$Destination,[string]$Hash
     } finally { $inputStream.Dispose() }
     if ((Get-MarbSha $Destination) -ne $Hash) { throw 'Copied artifact digest mismatch.' }
 }
-function New-MarbSlot([string]$PackageDirectory,[string]$ManifestSha256) {
+function New-MarbSlot([string]$PackageDirectory,[string]$ManifestSha256,[ValidateSet('Host','Gateway')][string]$Kind='Host') {
     $paths = Get-MarbPaths
-    $manifest = Get-MarbManifest $PackageDirectory $ManifestSha256
+    $manifest = Get-MarbManifest $PackageDirectory $ManifestSha256 $Kind
     $name = "$($manifest.version)-$([Guid]::NewGuid().ToString('N'))"
-    $destination = Join-Path $paths.Slots $name
+    $root=if ($Kind -eq 'Gateway') { $paths.GatewaySlots } else { $paths.Slots }
+    $destination = Join-Path $root $name
     Initialize-MarbDirectory $destination
     # Incomplete slots remain inert and are never activated. No recursive cleanup of data.
     foreach ($file in $manifest.files) {
@@ -213,15 +261,17 @@ function New-MarbSlot([string]$PackageDirectory,[string]$ManifestSha256) {
     Copy-MarbCheckedFile $srcManifest (Join-Path $destination 'release.json') $ManifestSha256 (Get-Item -LiteralPath $srcManifest).Length
     [pscustomobject]@{ slot=$name; version=$manifest.version; manifestSha256=$ManifestSha256.ToLowerInvariant() }
 }
-function Get-MarbSlotPath($Slot) {
+function Get-MarbSlotPath($Slot,[ValidateSet('Host','Gateway')][string]$Kind='Host') {
     if ($null -eq $Slot -or $Slot.slot -notmatch '^[0-9A-Za-z][0-9A-Za-z.-]{0,49}-[a-f0-9]{32}$') { throw 'Invalid slot identity.' }
-    $path = Join-Path (Get-MarbPaths).Slots $Slot.slot
+    $paths=Get-MarbPaths
+    $root=if ($Kind -eq 'Gateway') { $paths.GatewaySlots } else { $paths.Slots }
+    $path = Join-Path $root $Slot.slot
     Assert-MarbNoReparse $path
     $path
 }
-function Test-MarbSlot($Slot) {
-    $dir = Get-MarbSlotPath $Slot
-    $m = Get-MarbManifest $dir $Slot.manifestSha256
+function Test-MarbSlot($Slot,[ValidateSet('Host','Gateway')][string]$Kind='Host') {
+    $dir = Get-MarbSlotPath $Slot $Kind
+    $m = Get-MarbManifest $dir $Slot.manifestSha256 $Kind
     if ($m.version -ne $Slot.version) { throw 'Slot version mismatch.' }
     foreach ($file in $m.files) {
         $path = Join-Path $dir $file.path
@@ -241,7 +291,8 @@ function Test-MarbSlot($Slot) {
         }
     }
     if ($expected.Count -ne 0) { throw 'Missing slot files.' }
-    Join-Path $dir 'Marb.Host.Windows.exe'
+    $exe=if ($Kind -eq 'Gateway') { 'Marb.Api.exe' } else { 'Marb.Host.Windows.exe' }
+    Join-Path $dir $exe
 }
 function Get-MarbService {
     Get-CimInstance Win32_Service -Filter "Name='MarbHost'" -OperationTimeoutSec 15

@@ -7,6 +7,15 @@ using Microsoft.Extensions.Hosting;
 if (!OperatingSystem.IsWindows()) return 1;
 try
 {
+    if (args.Length == 2 && args[0] == "validate-gateway-runtime")
+    {
+        var deployment = WindowsGatewayDeployment.Read(args[1]);
+        var ingress = WindowsIngressBinding.Read(WindowsIngressBinding.DefaultPath);
+        using var leaf = WindowsIngressCertificateStore.CheckProvisioned(ingress, TimeProvider.System);
+        using var encryption = deployment.LoadKeyEncryptionCertificate(ingress, leaf, TimeProvider.System);
+        Console.WriteLine("Gateway runtime descriptor valid.");
+        return 0;
+    }
     if (args.Length == 2 && args[0] is "validate-ingress-config" or "validate-ingress")
     {
         var binding = WindowsIngressBinding.Read(args[1]);

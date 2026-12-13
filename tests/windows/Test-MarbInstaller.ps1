@@ -154,6 +154,19 @@ try {
             }
         }
     }
+    $gatewayManifest=@{schemaVersion=1;dataSchema=1;runtime='win-x64';version='fixture-1';bundleKind='gateway'
+        gatewayConfigSchema=1;windowsServiceContract=1;sourceCommit=('a'*40);entryPoint='Marb.Api.exe'
+        files=@(@('Marb.Api.exe','Marb.Api.dll','Marb.Api.runtimeconfig.json','Marb.Api.deps.json') | ForEach-Object { @{path=$_;sha256=$zero;length=0} })}
+    Write-MarbJson $path $gatewayManifest
+    [void](Get-MarbManifest $fixture (Get-MarbSha $path) Gateway)
+    $rejected=$false
+    try { [void](Get-MarbManifest $fixture (Get-MarbSha $path) Host) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Gateway bundle confused with host bundle.' }
+    $gatewayManifest.windowsServiceContract=0
+    Write-MarbJson $path $gatewayManifest
+    $rejected=$false
+    try { [void](Get-MarbManifest $fixture (Get-MarbSha $path) Gateway) } catch { $rejected=$true }
+    if (-not $rejected) { throw 'Unconfirmed gateway service contract accepted.' }
     Write-Output 'PowerShell syntax and isolated manifest/copy/ZIP fixtures passed.'
 } finally {
     # Only the freshly generated test fixture, not an installation or user data.
