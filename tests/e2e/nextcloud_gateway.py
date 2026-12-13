@@ -88,7 +88,7 @@ class Nextcloud:
             self.created.append(("container", self.db))
             deadline = time.monotonic() + 90
             while True:
-                result = subprocess.run(["docker", "exec", self.db, "pg_isready", "-U", "nextcloud", "-d", "nextcloud"],
+                result = subprocess.run(["docker", "exec", self.db, "pg_isready", "-h", "127.0.0.1", "-U", "nextcloud", "-d", "nextcloud"],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
                 if result.returncode == 0:
                     break
@@ -357,8 +357,10 @@ def qualify(work, out, baseline_dll):
                 client.call("PUT","/api/v1/quotas/users/"+user_id+"/limit",token_a,{"limitBytes":8*1024*1024},expect=(204,))
             client.call("GET","/api/v1/files",token_a,expect=(503,))
         # Provision dedicated actual provider accounts, not fake credential DTOs.
+        provider_passwords={}
         for user, session in ((owner,a),(member,b)):
             provider_password=nc.add_user(user)
+            provider_passwords[user]=provider_password
             nc.empty_account(user,provider_password)
             interactive(operator,"bind-provider",server,[
                 ("Type the full server UUID to confirm:",server),
@@ -382,6 +384,10 @@ def qualify(work, out, baseline_dll):
         print("PASS: authenticated actual provider reads and unverified quota fails closed",flush=True)
         # Gateway stopped; fixture has exactly two dedicated empty accounts, no
         # other enabled payload provider, and no accepted reservation or writer.
+        for user in (owner,member):
+            nc.empty_account(user,provider_passwords[user])
+        require(not any(p.stat().st_size for p in spool.rglob("*.data") if p.is_file()),
+                "Unexpected staged payload before reconciliation")
         observation=private/"observation.json"
         put(observation,json.dumps({"serverId":server,"volumeRoot":volume,
             "scopes":[{"householdId":s["householdId"],"userId":s["userId"],"originalBytes":0} for s in (a,b)]}))
@@ -417,9 +423,16 @@ def qualify(work, out, baseline_dll):
             require(part==data[10:30],"Actual provider range bytes differ")
             client.call("GET",path,tb,expect=(403,404))
             require(client.call("GET","/api/v1/files",tb)[2]["items"]==[],"Private provider file disclosed")
-            # Verify bytes through the actual provider account too, independently
-            # of the gateway response (provider credential stays inside fixture).
-            print("PASS: real scoped resumable upload, idempotency, exact download/range and private account isolation",flush=True)
+            # Independently verify actual stored upstream bytes and quota accounting.
+            provider_path=f"/remote.php/dav/files/{owner}/synthetic.bin"
+            provider_status,_,provider_data=nc.request("GET",provider_path,owner,provider_passwords[owner])
+            require(provider_status==200 and hashlib.sha256(provider_data).hexdigest()==digest,
+                    "Actual upstream stored bytes differ")
+            usage=client.call("GET","/api/v1/quotas",ta)[2]
+            require(usage["originalBytes"]==len(data) and usage["temporaryBytes"]==0
+                    and usage["reservedBytes"]==0 and usage["enforcementAvailable"] is True,
+                    "Real committed quota accounting differs")
+            print("PASS: real scoped resumable upload, upstream hash, quota commit, range and private isolation",flush=True)
             result={"state":"PASS","bytes":len(data),"sha256":digest,
                     "scope":"canonical runtime gateway with real Nextcloud, real identity/authorization and real quota",
                     "unqualified":["physical volume topology","full historical versions/trash","physical client","production provider provisioning"]}

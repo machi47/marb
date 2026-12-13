@@ -76,7 +76,9 @@ internal static class Program
                 await ledger.ReconcileAsync(scope, new ProviderUsageSnapshot(s.OriginalBytes, 0, 0,
                     clock.GetUtcNow(), true), ct);
                 var usage = await ledger.GetUsageAsync(scope, ct);
-                // Actual ledger result must report enforced coverage, not a fake adapter.
+                if (!usage.EnforcementAvailable || usage.OriginalBytes != s.OriginalBytes ||
+                    usage.DerivativeBytes != 0 || usage.TemporaryBytes != 0 || usage.ReservedBytes != 0)
+                    throw new InvalidOperationException("Actual fixture quota coverage not established.");
                 Console.WriteLine("PASS: fixture scope reconciled by real quota ledger.");
             }
             return 0;

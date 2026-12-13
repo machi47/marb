@@ -12,11 +12,22 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 
-def call(args, timeout=180):
-    return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, timeout=timeout).stdout
+def call(args, timeout=180, log=None, attempts=1):
+    for attempt in range(1, attempts + 1):
+        result = subprocess.run(args, check=False, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=timeout)
+        if log is not None:
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write(f"attempt {attempt}: exit {result.returncode}\n")
+                stream.write(result.stdout)
+        if result.returncode == 0:
+            return result.stdout
+        if attempt < attempts:
+            time.sleep(2 * attempt)
+    raise RuntimeError("Authenticated fixture package command failed; see stage log")
 
 
 def main():
@@ -28,15 +39,16 @@ def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Linux":
         raise SystemExit("Refusing apt installation outside a Linux hosted Actions fixture")
     # Do not add third-party repositories or bypass apt package authentication.
-    (out / "apt-update.log").write_text(call(["sudo", "-n", "apt-get", "update"], 240), encoding="utf-8")
+    call(["sudo", "-n", "apt-get", "-o", "Acquire::Retries=3", "update"],
+         240, out / "apt-update.log", attempts=2)
     policy = call(["apt-cache", "policy", "ffmpeg"], 30)
     (out / "apt-policy.log").write_text(policy, encoding="utf-8")
     match = re.search(r"(?m)^\s*Candidate:\s*(\S+)\s*$", policy)
     if not match or not re.fullmatch(r"[0-9][A-Za-z0-9.+:~\-]{1,100}", match.group(1)):
         raise ValueError("No authenticated distro FFmpeg candidate")
     version = match.group(1)
-    (out / "apt-install.log").write_text(call(["sudo", "-n", "apt-get", "install", "-y",
-        "--no-install-recommends", "ffmpeg=" + version], 360), encoding="utf-8")
+    call(["sudo", "-n", "apt-get", "-o", "Acquire::Retries=3", "install", "-y",
+          "--no-install-recommends", "ffmpeg=" + version], 360, out / "apt-install.log", attempts=2)
     actual = call(["dpkg-query", "-W", "-f=${Version}", "ffmpeg"], 30).strip()
     if actual != version:
         raise ValueError("Installed FFmpeg package version differs")
@@ -58,6 +70,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print("Fixture setup failed: " + type(exc).__name__ + ": " + str(exc), file=sys.stderr)
         sys.exit(1)
