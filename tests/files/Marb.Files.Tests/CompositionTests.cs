@@ -12,16 +12,17 @@ namespace Marb.Files.Tests;
 public sealed class CompositionTests
 {
     [Fact]
-    public void ModuleRefusesMissingHostLocatorKeyRing()
+    public void MigrationRegistrationDoesNotInventLocatorKeyRing()
     {
         var services=new ServiceCollection();
-        Assert.Throws<InvalidOperationException>(()=>new FilesModule().RegisterServices(services,new ConfigurationBuilder().Build()));
+        new FilesModule().RegisterServices(services,new ConfigurationBuilder().Build());
+        Assert.DoesNotContain(services,d=>d.ServiceType==typeof(IDataProtectionProvider));
     }
 
     [Fact]
     public async Task OnlyBinaryChunkRouteOverridesCoreRequestLimit()
     {
-        var builder=WebApplication.CreateBuilder();
+        var builder=WebApplication.CreateBuilder(new WebApplicationOptions{EnvironmentName="Production"});
         // Synthetic key provider is confined to this metadata test. Production
         // composition supplies the separate certificate-protected locator ring.
         builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());

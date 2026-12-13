@@ -25,10 +25,10 @@ public sealed class FilesModule : IMarbModule
     public void RegisterServices(IServiceCollection services,IConfiguration configuration)
     {
         services.AddSingleton(new FilesConfiguration(configuration));
-        // The accepted canonical host provisions the separate protected locator
-        // ring. Do not create a default, ephemeral or unwrapped replacement here.
-        if(!services.Any(d=>d.ServiceType==typeof(IDataProtectionProvider)))
-            throw new InvalidOperationException("Files requires the host-protected locator key ring.");
+        // The accepted host supplies IDataProtectionProvider. Do not register an
+        // implicit key ring. Registration itself also runs in db-migrate, which
+        // intentionally collects metadata without opening the host's locator ring.
+        // Runtime locator consumers require the actual host-owned provider.
         services.AddSingleton<FileJournal>();
         services.AddHttpClient<NextcloudDav>(client=>client.Timeout=TimeSpan.FromMinutes(10))
             .RemoveAllLoggers() // Provider URLs contain private file names.
