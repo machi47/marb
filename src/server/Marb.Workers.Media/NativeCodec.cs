@@ -81,6 +81,15 @@ public sealed partial class NativeCodec(VerifiedTools tools, ProcessingLimits li
         await tools.VerifyAsync(Ffprobe, workspace, false, ct);
         if (spec.Mode == CompressionMode.PixelLossless)
         {
+            if (info.Format == SourceFormat.Png)
+            {
+                var geometry = await PngLosslessRepacker.RepackAsync(input, output, spec.MaxOutputBytes, limits, ct);
+                string beforePixels = await HashPngPixelsAsync(input, geometry.Width, geometry.Height, workspace, ct);
+                string afterPixels = await HashPngPixelsAsync(output, geometry.Width, geometry.Height, workspace, ct);
+                if (!BoundedIo.SameHash(beforePixels, afterPixels))
+                    throw new CompressionFailure("pixel_validation_failed");
+                return ("png-zlib-repack", true);
+            }
             if (info.Format != SourceFormat.Ppm) throw new CompressionFailure("image_metadata_profile_unsupported");
             return (await EncodePpmAsync(input, output, spec, workspace, ct), true);
         }
@@ -179,6 +188,29 @@ public sealed partial class NativeCodec(VerifiedTools tools, ProcessingLimits li
             output, workspace, spec.MaxOutputBytes, ct);
         await VerifyPngAsync(output, width, height, pixelBytes, inputHash, workspace, ct);
         return encoder;
+    }
+
+    private async Task<string> HashPngPixelsAsync(string path, int width, int height,
+        string workspace, CancellationToken ct)
+    {
+        string probe = await tools.TextAsync(Ffprobe, ["-v", "error", "-max_alloc", "134217728",
+            "-protocol_whitelist", "file,pipe", "-f", "png_pipe", "-show_streams", "-of", "json", path],
+            workspace, 256 * 1024, ct);
+        using var doc = JsonDocument.Parse(probe);
+        var streams = doc.RootElement.GetProperty("streams");
+        if (streams.GetArrayLength() != 1) throw new CompressionFailure("pixel_validation_failed");
+        var stream = streams[0];
+        if (S(stream, "codec_name") != "png" || I(stream, "width") != width || I(stream, "height") != height ||
+            S(stream, "pix_fmt") is not ("rgb24" or "rgba" or "gray" or "ya8"))
+            throw new CompressionFailure("pixel_validation_failed");
+        long bytes = checked((long)width * height * 4);
+        using var sink = new HashSink();
+        await tools.RunAsync(Ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-max_alloc", "134217728",
+            "-protocol_whitelist", "file,pipe", "-f", "png_pipe", "-threads", N(limits.Threads),
+            "-err_detect", "explode", "-i", path, "-frames:v", "1", "-threads", "1",
+            "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"], workspace, sink, bytes, ct);
+        if (sink.Length != bytes) throw new CompressionFailure("pixel_validation_failed");
+        return sink.Finish();
     }
 
     private async Task VerifyPngAsync(string output, int width, int height, long pixelBytes,

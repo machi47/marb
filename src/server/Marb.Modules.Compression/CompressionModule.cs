@@ -117,7 +117,7 @@ public sealed class CompressionModule : IMarbModule
                     !integration ? "provider_or_quota_coordination_unavailable" : "native_smoke_unavailable");
         }).ToArray();
         return new(modes, native?.Encoders ?? [], limits.MaxInputBytes, limits.MaxOutputBytes,
-            limits.MaxVideoSeconds, false, true, [SourceFormat.Ppm], [SourceFormat.Mp4],
+            limits.MaxVideoSeconds, false, true, [SourceFormat.Ppm, SourceFormat.Png], [SourceFormat.Mp4],
             native?.SeekableOutputAvailable == true);
     }
 

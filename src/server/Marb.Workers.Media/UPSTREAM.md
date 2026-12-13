@@ -30,3 +30,5 @@ runner is injected. Standard MP4 requires ISeekableNativeProcessRunner with OS-e
 hard file-size and aggregate workspace limits (e.g. Linux RLIMIT_FSIZE plus filesystem
 quota). FFmpeg -fs is approximate and is not a quota mechanism. Without this runner,
 the pipe-based fallback accepts video-only input; AAC/subtitle jobs fail explicitly. LocalDevelopmentProcessRunner is for synthetic tests only.
+
+Static PNG IDAT repacking uses the .NET runtime's ZLibStream (zlib/DEFLATE), not a custom image encoder. PNG framing follows the W3C PNG specification (https://www.w3.org/TR/png-3/); every non-IDAT chunk is preserved verbatim, while pinned FFmpeg/FFprobe independently verify decoded RGBA pixels. See PngLosslessRepacker.cs for the narrow accepted profile. Animated, palette, interlaced, non-8-bit and unknown unsafe chunks are rejected. No size saving is asserted until a strictly smaller output is measured.

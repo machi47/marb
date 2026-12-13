@@ -6,7 +6,7 @@ namespace Marb.Workers.Media;
 public enum CompressionMode { PreserveOriginal, ReversibleArchive, PixelLossless, VideoQuality, VideoBitrate, VideoDownscale }
 
 [JsonConverter(typeof(JsonStringEnumConverter<SourceFormat>))]
-public enum SourceFormat { Other, Ppm, Mp4 }
+public enum SourceFormat { Other, Ppm, Mp4, Png }
 
 public sealed record CompressionSpec(
     CompressionMode Mode, long MaxOutputBytes = 0, int? Crf = null,

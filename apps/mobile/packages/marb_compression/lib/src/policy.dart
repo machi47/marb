@@ -3,7 +3,7 @@ import 'package:marb_api/marb_api.dart';
 enum CompressionMode {
   preserveOriginal('PreserveOriginal', 'Keep original', 'No transformation or additional copy.'),
   reversibleArchive('ReversibleArchive', 'Byte-exact archive', 'Brotli archive with verified byte-for-byte restoration; rejected when it does not save space.'),
-  pixelLossless('PixelLossless', 'Pixel-lossless image', 'Supported PPM images become PNG with identical decoded pixels. Not byte-identical.'),
+  pixelLossless('PixelLossless', 'Pixel-lossless image', 'Supported PPM or static 8-bit PNG images become smaller PNG derivatives with identical decoded pixels. PNG metadata chunks are retained. Not byte-identical.'),
   videoQuality('VideoQuality', 'Video quality', 'SDR MP4, software H.264, explicit quality (CRF).'),
   videoBitrate('VideoBitrate', 'Video bitrate', 'SDR MP4, explicit target bitrate; optional qualified hardware.'),
   videoDownscale('VideoDownscale', 'Video downscale', 'SDR MP4, explicit even dimensions and quality.');
@@ -17,7 +17,7 @@ enum CompressionMode {
 }
 
 enum CompressionSourceFormat {
-  other('Other'), ppm('Ppm'), mp4('Mp4');
+  other('Other'), ppm('Ppm'), mp4('Mp4'), png('Png');
   const CompressionSourceFormat(this.wire);
   final String wire;
   static CompressionSourceFormat parse(Object? raw) => values.firstWhere(

@@ -84,6 +84,19 @@ public sealed class NativeCodecTests : IDisposable
         Assert.True(!File.Exists(partial)||new FileInfo(partial).Length<=32);
     }
 
+    [Fact(Skip="Installed FFmpeg/FFprobe required; skip is not native qualification.",SkipUnless=nameof(NativeAvailable))]
+    public async Task RealPngRepackVerifiesAlphaAndColorMetadata()
+    {
+        var (codec,_)=await CodecAsync(false);
+        byte[] bytes=PngRepackTests.Fixture();
+        await using var input=new MemoryStream(bytes,false);
+        var result=await new CompressionEngine(limits,codec).PrepareAsync(input,Info(bytes,SourceFormat.Png),
+            new(CompressionMode.PixelLossless,1024*1024),Workspace(),Ct);
+        Assert.True(result.Receipt.ExactPixelsVerified);
+        Assert.Equal("png-zlib-repack",result.Receipt.Codec);
+        Assert.True(result.Receipt.OutputBytes<bytes.Length/4);
+    }
+
     private async Task<byte[]> FixtureAsync(bool audio,bool vfr)
     {
         string input=Path.Combine(root,Guid.NewGuid().ToString("N")+".mp4");

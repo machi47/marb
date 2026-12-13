@@ -32,7 +32,8 @@ public sealed class CompressionEngine(ProcessingLimits limits, IMediaCodec? medi
         var watch = Stopwatch.StartNew();
         string input = Path.Combine(workspace, original.Format switch
         {
-            SourceFormat.Ppm => "source.ppm", SourceFormat.Mp4 => "source.mp4", _ => "source.bin"
+            SourceFormat.Ppm => "source.ppm", SourceFormat.Mp4 => "source.mp4",
+            SourceFormat.Png => "source.png", _ => "source.bin"
         });
         string output = Path.Combine(workspace, spec.Mode switch
         {
