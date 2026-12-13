@@ -46,20 +46,7 @@ try {
         }
     }
     function Grant-DescriptorRead {
-        Assert-MarbNoReparse $ingress
-        $acl=Get-Acl -LiteralPath $ingress
-        $admins=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
-        $system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-        if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($admins.Value,$system.Value)) {
-            throw 'Unexpected ingress directory ownership.'
-        }
-        foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
-            if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin @($admins.Value,$system.Value,$sid.Value)) {
-                throw 'Unexpected ingress directory grant.'
-            }
-        }
-        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
-        Set-Acl -LiteralPath $ingress -AclObject $acl
+        Set-MarbDelegatedDirectory $ingress $sid 'ReadAndExecute'
     }
     if (Test-Path -LiteralPath $bindingPath -PathType Leaf) {
         $binding=Read-MarbJson $bindingPath 65536

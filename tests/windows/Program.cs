@@ -128,6 +128,9 @@ public sealed class HostTests
         var path = Path.Combine(root!.FullName, "tests", "windows", "Test-MarbInstaller.ps1");
         var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
         { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        // A PowerShell 7 parent (e.g. Actions) can supply incompatible module search paths.
+        // Native 5.1 fixture uses the OS's own modules, not runner/user-installed modules.
+        psi.Environment["PSModulePath"] = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "Modules");
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path }) psi.ArgumentList.Add(arg);
         using var process = Process.Start(psi)!;
         var stdout = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);

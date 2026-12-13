@@ -44,11 +44,28 @@ function New-MarbAcl {
     }
     $acl
 }
+# Use the in-process .NET Framework ACL APIs in native Windows PowerShell.
+# This avoids depending on Microsoft.PowerShell.Security module autoload.
+function Get-MarbDirectoryAcl([string]$Path) {
+    Assert-MarbNoReparse $Path
+    $directory=[IO.DirectoryInfo]::new($Path)
+    if (-not $directory.Exists) { throw "Directory missing: $Path" }
+    $sections=[Security.AccessControl.AccessControlSections]::Access -bor
+        [Security.AccessControl.AccessControlSections]::Owner -bor
+        [Security.AccessControl.AccessControlSections]::Group
+    $directory.GetAccessControl($sections)
+}
+function Set-MarbDirectoryAcl([string]$Path,[Security.AccessControl.DirectorySecurity]$Acl) {
+    Assert-MarbNoReparse $Path
+    $directory=[IO.DirectoryInfo]::new($Path)
+    if (-not $directory.Exists) { throw "Directory missing: $Path" }
+    $directory.SetAccessControl($Acl)
+}
 function Assert-MarbPrivateDirectory([string]$Path) {
     Assert-MarbNoReparse $Path
     $item = Get-Item -LiteralPath $Path -Force
     if (-not $item.PSIsContainer) { throw "Not a directory: $Path" }
-    $acl = Get-Acl -LiteralPath $Path
+    $acl = Get-MarbDirectoryAcl $Path
     if (-not $acl.AreAccessRulesProtected) { throw "Unexpected inherited ACL: $Path" }
     if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($script:SystemSid.Value,$script:AdminsSid.Value)) {
         throw "Unexpected owner: $Path"
@@ -403,7 +420,7 @@ function Set-MarbDelegatedDirectory([string]$Path,[Security.Principal.SecurityId
     [Security.AccessControl.FileSystemRights]$Rights) {
     Assert-MarbNoReparse $Path
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw 'Delegated directory missing.' }
-    $acl=Get-Acl -LiteralPath $Path
+    $acl=Get-MarbDirectoryAcl $Path
     if (-not $acl.AreAccessRulesProtected -or
         $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($script:AdminsSid.Value,$script:SystemSid.Value)) {
         throw 'Unexpected delegated directory owner or inherited ACL.'
@@ -421,7 +438,7 @@ function Set-MarbDelegatedDirectory([string]$Path,[Security.Principal.SecurityId
         }
     }
     $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($Sid,$Rights,'ContainerInherit,ObjectInherit','None','Allow'))
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    Set-MarbDirectoryAcl $Path $acl
 }
 function Test-MarbWslStopAck($Request,$Ack) {
     return ($null -ne $Request -and $null -ne $Ack -and $Request.nonce -match '^[a-f0-9]{32}$' -and

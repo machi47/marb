@@ -111,13 +111,13 @@ try {
         Set-MarbDelegatedDirectory $delegated $users 'ReadAndExecute'
         Set-MarbDelegatedDirectory $delegated $users 'ReadAndExecute'
         $rejected=$false
-        $acl=Get-Acl -LiteralPath $delegated
+        $acl=Get-MarbDirectoryAcl $delegated
         $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-        Set-Acl -LiteralPath $delegated -AclObject $acl
+        Set-MarbDirectoryAcl $delegated $acl
         try { Set-MarbDelegatedDirectory $delegated $users 'ReadAndExecute' } catch { $rejected=$true }
         if (-not $rejected) { throw 'Broader preexisting delegated ACL was accepted.' }
         # Reset only our synthetic directory before cleanup.
-        Set-Acl -LiteralPath $delegated -AclObject (New-MarbAcl)
+        Set-MarbDirectoryAcl $delegated (New-MarbAcl)
 
         $taskName='Marb-CI-'+[Guid]::NewGuid().ToString('N')
         $action=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument '-NoLogo -NoProfile -NonInteractive -Command "Start-Sleep -Seconds 12"'
