@@ -4,6 +4,10 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Principal;
 using System.Text.Json;
 using Xunit;
 
@@ -208,6 +212,89 @@ public sealed class HostTests
         Assert.Throws<InvalidDataException>(() => (binding with { ExpectedServerId = Guid.Empty }).Validate());
         using var expired = request.CreateSelfSigned(clock.GetUtcNow().AddHours(-2), clock.GetUtcNow().AddHours(-1));
         Assert.False(IngressLeafValidation.MatchesPinnedLeaf(expired, IngressLeafValidation.Fingerprint(expired), "127.0.0.1", clock));
+    }
+
+    [Fact]
+    public async Task MachineCertificateStoreAndRealPinnedTls()
+    {
+        // Disposable hosted Windows fixture. No Root-store changes or private export.
+        // This deliberately creates only a unique, temporary machine key and leaf.
+        using var identity = WindowsIdentity.GetCurrent();
+        Assert.True(new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator),
+            "Machine certificate fixture requires the elevated disposable Windows runner.");
+        string keyName = "Marb-CI-" + Guid.NewGuid().ToString("N");
+        var parameters = new CngKeyCreationParameters
+        {
+            Provider = CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            KeyCreationOptions = CngKeyCreationOptions.MachineKey,
+            ExportPolicy = CngExportPolicies.None,
+            KeyUsage = CngKeyUsages.Signing | CngKeyUsages.Decryption
+        };
+        parameters.Parameters.Add(new CngProperty("Length", BitConverter.GetBytes(2048), CngPropertyOptions.None));
+        using var key = CngKey.Create(CngAlgorithm.Rsa, keyName, parameters);
+        try
+        {
+            using var rsa = new RSACng(key);
+            var request = new CertificateRequest("CN=" + keyName, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var san = new SubjectAlternativeNameBuilder();
+            san.AddIpAddress(IPAddress.Loopback);
+            request.CertificateExtensions.Add(san.Build());
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection
+                { new("1.3.6.1.5.5.7.3.1") }, false));
+            var clock = TimeProvider.System;
+            using var certificate = request.CreateSelfSigned(clock.GetUtcNow().AddMinutes(-1), clock.GetUtcNow().AddHours(1));
+            using var store = new X509Store(StoreName.My, StoreLocation.LocalMachine);
+            store.Open(OpenFlags.ReadWrite | OpenFlags.OpenExistingOnly);
+            try
+            {
+                store.Add(certificate);
+                var pin = IngressLeafValidation.Fingerprint(certificate);
+                var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                try
+                {
+                    var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                    var binding = new WindowsIngressBinding(1, $"https://127.0.0.1:{port}",
+                        ["127.0.0.1"], pin, "S-1-5-80-1-2-3-4-5", null);
+                    using var loaded = WindowsIngressCertificateStore.CheckProvisioned(binding, clock);
+                    Assert.Equal(pin, IngressLeafValidation.Fingerprint(loaded));
+                    Assert.Throws<CryptographicException>(() => WindowsIngressCertificateStore.CheckProvisioned(
+                        binding with { Fingerprint = new string('0', 64) }, clock));
+                    Assert.Throws<UnauthorizedAccessException>(() => WindowsIngressCertificateStore.LoadForService(binding, clock));
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                    var ct = deadline.Token;
+                    var accepted = listener.AcceptTcpClientAsync(ct).AsTask();
+                    using var client = new TcpClient(AddressFamily.InterNetwork);
+                    await client.ConnectAsync(IPAddress.Loopback, port, ct);
+                    using var server = await accepted;
+                    using var serverTls = new SslStream(server.GetStream());
+                    using var clientTls = new SslStream(client.GetStream(), false, (_, leaf, _, _) =>
+                        leaf is X509Certificate2 x && IngressLeafValidation.MatchesPinnedLeaf(x, pin, "127.0.0.1", clock));
+                    await Task.WhenAll(
+                        serverTls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                        {
+                            ServerCertificate = loaded,
+                            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                        }, ct),
+                        clientTls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                        {
+                            TargetHost = "127.0.0.1",
+                            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                        }, ct));
+                    Assert.True(clientTls.IsEncrypted && clientTls.IsAuthenticated && serverTls.IsEncrypted);
+                    byte[] fixture = [77, 97, 114, 98];
+                    await serverTls.WriteAsync(fixture, ct);
+                    var received = new byte[fixture.Length];
+                    await clientTls.ReadExactlyAsync(received, ct);
+                    Assert.Equal(fixture, received);
+                }
+                finally { listener.Stop(); }
+            }
+            finally { store.Remove(certificate); }
+        }
+        finally { key.Delete(); }
     }
 
     private sealed class FakeTime : TimeProvider

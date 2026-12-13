@@ -78,7 +78,14 @@ try {
         Assert-RequestMatches $pending.binding
     } else {
         $pending=[pscustomobject]@{schemaVersion=1;id=[Guid]::NewGuid().ToString('N');binding=$requested}
-        Write-MarbJson $pendingPath $pending
+        # Do not persist an invalid first request as an unrecoverable pending identity.
+        $initialPath=Join-Path $paths.State ('ingress-preflight-'+$pending.id+'.json')
+        try {
+            Write-MarbJson $initialPath $pending.binding
+            & $exe validate-ingress-config $initialPath | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Invalid initial ingress binding.' }
+            Write-MarbJson $pendingPath $pending
+        } finally { if (Test-Path -LiteralPath $initialPath -PathType Leaf) { Remove-Item -LiteralPath $initialPath } }
     }
     $validationPath=Join-Path $paths.State ("ingress-validate-"+$pending.id+".json")
     try {

@@ -10,13 +10,6 @@ Import-Module (Join-Path $PSScriptRoot 'Marb.Install.psm1') -Force
 Assert-MarbAdmin
 $mutex = [Threading.Mutex]::new($false,'Global\MarbInstall.v1')
 $locked=$false
-function Grant-Directory([string]$Path,[Security.Principal.SecurityIdentifier]$Sid,[string]$Rights) {
-    Assert-MarbNoReparse $Path
-    $acl = Get-Acl -LiteralPath $Path
-    $rule = [Security.AccessControl.FileSystemAccessRule]::new($Sid,$Rights,'ContainerInherit,ObjectInherit','None','Allow')
-    $acl.SetAccessRule($rule)
-    Set-Acl -LiteralPath $Path -AclObject $acl
-}
 try {
     try { $locked=$mutex.WaitOne([TimeSpan]::FromSeconds(10)) } catch [Threading.AbandonedMutexException] { $locked=$true }
     if (-not $locked) { throw 'Another lifecycle operation is active.' }
@@ -119,11 +112,11 @@ try {
     $runtimeRoot = [IO.Path]::GetDirectoryName($config.installPath)
     $seedRoot = [IO.Path]::GetDirectoryName($config.rootfsPath)
     foreach ($dir in @($runtimeRoot,$seedRoot,$paths.WslControl,$paths.WslStatus)) { Assert-MarbNoReparse $dir }
-    Grant-Directory $seedRoot $user.SID 'ReadAndExecute'
-    Grant-Directory $runtimeRoot $user.SID 'Modify'
-    Grant-Directory $paths.WslControl $user.SID 'ReadAndExecute'
-    Grant-Directory $paths.WslStatus $user.SID 'Modify'
-    Grant-Directory (Get-MarbSlotPath $state.active) $user.SID 'ReadAndExecute'
+    Set-MarbDelegatedDirectory $seedRoot $user.SID 'ReadAndExecute'
+    Set-MarbDelegatedDirectory $runtimeRoot $user.SID 'Modify'
+    Set-MarbDelegatedDirectory $paths.WslControl $user.SID 'ReadAndExecute'
+    Set-MarbDelegatedDirectory $paths.WslStatus $user.SID 'Modify'
+    Set-MarbDelegatedDirectory (Get-MarbSlotPath $state.active) $user.SID 'ReadAndExecute'
 
     # Candidate file is immutable, even when resuming after a power loss.
     if (Test-Path -LiteralPath $configPath -PathType Leaf) {
