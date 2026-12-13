@@ -3,6 +3,7 @@ using Marb.Contracts;
 using Marb.Modules.Backup;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace Marb.Backup.Tests;
@@ -15,6 +16,41 @@ public sealed class ProtectionTests
     private sealed class Clock : TimeProvider { public override DateTimeOffset GetUtcNow() => Now; }
     private static ProtectionOptions Options(string directory) => new(Household,Server,directory,TimeSpan.FromHours(24),TimeSpan.FromHours(2));
     private static Task Write(string directory, object value) => File.WriteAllTextAsync(Path.Combine(directory,"status.json"),JsonSerializer.Serialize(value));
+    [Fact]
+    public void ProtectionConfigurationUsesCanonicalRuntimeServerPin()
+    {
+        var prefix = "Marb:Protection:";
+        var values = new Dictionary<string,string?>
+        {
+            [prefix+"HouseholdId"] = Household.ToString("D"),
+            [prefix+"StatusDirectory"] = Path.GetFullPath(Path.GetTempPath()),
+            [prefix+"FreshnessMinutes"] = "1440",
+            [prefix+"MaxRunMinutes"] = "120",
+            ["Marb:Database:RuntimeOnly"] = "true",
+            ["Marb:Database:ExpectedServerId"] = Server.ToString("D")
+        };
+        ProtectionOptions Load() => ProtectionOptions.Load(new ConfigurationBuilder().AddInMemoryCollection(values).Build());
+        Assert.True(Load().Enabled);
+        Assert.Equal(Server,Load().ServerId);
+        values[prefix+"ServerId"] = Guid.NewGuid().ToString("D");
+        Assert.False(Load().Enabled);
+        values[prefix+"ServerId"] = Server.ToString("D");
+        Assert.True(Load().Enabled);
+        values["Protection:HouseholdId"] = Household.ToString("D");
+        Assert.False(Load().Enabled);
+        values.Remove("Protection:HouseholdId");
+        values.Remove("Marb:Database:ExpectedServerId");
+        Assert.False(Load().Enabled);
+        values["Marb:Database:RuntimeOnly"] = "false";
+        Assert.True(Load().Enabled);
+        foreach (var key in values.Keys.Where(k=>k.StartsWith(prefix)).ToArray())
+        {
+            values["Protection:"+key[prefix.Length..]]=values[key];
+            values.Remove(key);
+        }
+        Assert.True(Load().Enabled);
+        Assert.Equal(Server,Load().ServerId);
+    }
     [Fact]
     public async Task VerifiedStatusIsOnlyAsFreshAsCaptureAndNoSensitiveIds()
     {

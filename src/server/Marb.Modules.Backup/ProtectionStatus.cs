@@ -16,12 +16,33 @@ public sealed record ProtectionOptions(Guid HouseholdId, Guid ServerId, string? 
     public bool Enabled => HouseholdId != Guid.Empty && ServerId != Guid.Empty && StatusDirectory is not null;
     public static ProtectionOptions Load(IConfiguration configuration)
     {
-        var c = configuration.GetSection("Protection");
+        // Use the same canonical server identity pin as the runtime-only gateway.
+        // The legacy root section remains supported for existing installations, but
+        // never mix two sections or accept a second, conflicting server identity.
+        var disabled = new ProtectionOptions(Guid.Empty, Guid.Empty, null, TimeSpan.Zero, TimeSpan.Zero);
+        var legacy = configuration.GetSection("Protection");
+        var current = configuration.GetSection("Marb:Protection");
+        if (legacy.Exists() && current.Exists()) return disabled;
+        var c = current.Exists() ? current : legacy;
+        var expected = configuration["Marb:Database:ExpectedServerId"];
+        var runtimeOnly = configuration["Marb:Database:RuntimeOnly"];
+        if (runtimeOnly is not null && !bool.TryParse(runtimeOnly, out _)) return disabled;
+        Guid server;
+        if (expected is not null)
+        {
+            if (!Guid.TryParseExact(expected, "D", out server) || server == Guid.Empty) return disabled;
+            if (c["ServerId"] is string configured &&
+                (!Guid.TryParseExact(configured, "D", out var explicitServer) || explicitServer != server)) return disabled;
+        }
+        else
+        {
+            if (bool.TryParse(runtimeOnly, out var isRuntimeOnly) && isRuntimeOnly) return disabled;
+            if (!Guid.TryParseExact(c["ServerId"], "D", out server) || server == Guid.Empty) return disabled;
+        }
         if (!Guid.TryParse(c["HouseholdId"], out var household) || household == Guid.Empty ||
-            !Guid.TryParse(c["ServerId"], out var server) || server == Guid.Empty ||
             !int.TryParse(c["FreshnessMinutes"], out var freshness) || freshness is < 15 or > 20160 ||
             !int.TryParse(c["MaxRunMinutes"], out var maxRun) || maxRun is < 1 or > 1440)
-            return new(Guid.Empty, Guid.Empty, null, TimeSpan.Zero, TimeSpan.Zero);
+            return disabled;
         var directory = c["StatusDirectory"];
         try
         {
