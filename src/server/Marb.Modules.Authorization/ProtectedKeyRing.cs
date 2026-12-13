@@ -1,11 +1,10 @@
-using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Security.Principal;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using Marb.Contracts;
+using Marb.Modules.Identity;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -132,69 +131,48 @@ public sealed class ProtectedKeyRing:IDisposable
     }
 
     private static InvalidOperationException Invalid()=>new("Protected key ring or certificate configuration is unavailable.");
-    private static string RequireDirectory(string path)
+    private static string RequireDirectory(string path)=>ProtectedLocalSecrets.RequireDirectory(path);
+    private static string RequireFile(string path)=>ProtectedLocalSecrets.RequireFile(path);
+    private static byte[] ReadPrivateFile(string path,int max)=>ProtectedLocalSecrets.ReadBytes(path,max);
+
+    /// Canonical assembled gateway uses separate provider and locator rings.
+    /// The local operator must open the exact same provider ring/application
+    /// name, not a second shared ring. The old explicit shared config remains
+    /// for embedding/test deployments only and cannot coexist with split keys.
+    public static ProtectedKeyRing OpenForHost(IConfiguration configuration)
     {
-        if(!Path.IsPathFullyQualified(path)||!Directory.Exists(path))throw Invalid();
-        var full=Path.GetFullPath(path);
-        RejectLinks(new DirectoryInfo(full));
-        if(OperatingSystem.IsLinux())
+        var section=configuration.GetSection("Marb:Security");
+        var names=new[]{"ProviderKeyRingPath","LocatorKeyRingPath","KeyEncryptionCertificatePath","KeyEncryptionPasswordFile"};
+        var split=names.Any(n=>section[n] is not null);
+        var shared=section.GetSection("KeyRing").Get<ProtectedKeyRingOptions>()??new();
+        if(!split)return Open(shared);
+        if(shared.Enabled)throw Invalid();
+        var provider=ProtectedLocalSecrets.RequireDirectory(section["ProviderKeyRingPath"]);
+        var locator=ProtectedLocalSecrets.RequireDirectory(section["LocatorKeyRingPath"]);
+        var compare=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+        static bool ContainsDirectory(string parent,string child,StringComparison cmp)
         {
-            if(File.GetUnixFileMode(full)!=(UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute))
-                throw Invalid();
+            var relative=Path.GetRelativePath(parent,child);
+            return !Path.IsPathRooted(relative)&&relative!=".."&&
+                !relative.StartsWith(".."+Path.DirectorySeparatorChar,cmp);
         }
-        else if(OperatingSystem.IsWindows()) RequireWindowsAcl(new DirectoryInfo(full));
-        else throw Invalid();
-        return full;
-    }
-    private static string RequireFile(string path)
-    {
-        if(!Path.IsPathFullyQualified(path)||!File.Exists(path)||Directory.Exists(path))throw Invalid();
-        var full=Path.GetFullPath(path);
-        RejectLinks(new FileInfo(full));
-        if(OperatingSystem.IsLinux())
-        {
-            var mode=File.GetUnixFileMode(full);
-            if(mode!=UnixFileMode.UserRead&&mode!=(UnixFileMode.UserRead|UnixFileMode.UserWrite))throw Invalid();
-        }
-        else if(OperatingSystem.IsWindows())RequireWindowsAcl(new FileInfo(full));
-        else throw Invalid();
-        return full;
-    }
-    private static void RejectLinks(FileSystemInfo info)
-    {
-        if((info.Attributes&FileAttributes.ReparsePoint)!=0||info.LinkTarget is not null)throw Invalid();
-        for(var parent=info is DirectoryInfo d?d.Parent:((FileInfo)info).Directory;parent is not null;parent=parent.Parent)
-            if((parent.Attributes&FileAttributes.ReparsePoint)!=0||parent.LinkTarget is not null)throw Invalid();
-    }
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static void RequireWindowsAcl(FileSystemInfo info)
-    {
-        using var identity=WindowsIdentity.GetCurrent();
-        var service=identity.User??throw Invalid();
-        var allowed=new HashSet<SecurityIdentifier>
-        {
-            service,new(WellKnownSidType.LocalSystemSid,null),new(WellKnownSidType.BuiltinAdministratorsSid,null)
-        };
-        FileSystemSecurity security=info is DirectoryInfo d?d.GetAccessControl():((FileInfo)info).GetAccessControl();
-        if(security.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner||!allowed.Contains(owner))throw Invalid();
-        var rules=security.GetAccessRules(true,true,typeof(SecurityIdentifier));
-        foreach(FileSystemAccessRule rule in rules)
-            if(rule.AccessControlType==AccessControlType.Allow&&
-               (rule.IdentityReference is not SecurityIdentifier sid||!allowed.Contains(sid)))throw Invalid();
-    }
-    private static byte[] ReadPrivateFile(string path,int max)
-    {
-        var full=RequireFile(path);
-        using var input=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read);
-        if(input.Length is <=0||input.Length>max)throw Invalid();
-        var bytes=new byte[(int)input.Length];
+        if(ContainsDirectory(provider,locator,compare)||ContainsDirectory(locator,provider,compare))
+            throw Invalid();
+        var pfx=ProtectedLocalSecrets.ReadBytes(section["KeyEncryptionCertificatePath"],1024*1024);
+        X509Certificate2? certificate=null;
         try
         {
-            input.ReadExactly(bytes);
-            if(input.ReadByte()!=-1)throw Invalid();
-            return bytes;
+            var passwordPath=section["KeyEncryptionPasswordFile"];
+            var password=passwordPath is null?null:ProtectedLocalSecrets.ReadText(passwordPath,4096);
+            certificate=X509CertificateLoader.LoadPkcs12(pfx,password,X509KeyStorageFlags.EphemeralKeySet);
+            return new ProtectedKeyRing(CreateCertificateProvider(provider,certificate),[certificate]);
         }
-        catch{CryptographicOperations.ZeroMemory(bytes);throw;}
+        catch
+        {
+            certificate?.Dispose();
+            throw;
+        }
+        finally{CryptographicOperations.ZeroMemory(pfx);}
     }
     private static X509Certificate2 Load(KeyCertificateOptions options)
     {

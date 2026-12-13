@@ -39,13 +39,14 @@ public static class OperatorProgram
         try
         {
             var command=args[0];
-            var name=command=="grant-runtime"?"ConnectionStrings__MarbMigrations":"ConnectionStrings__Marb";
-            var connection=Environment.GetEnvironmentVariable(name);
-            if(string.IsNullOrWhiteSpace(connection))
-            {
-                Console.Error.WriteLine("Required protected host database configuration is missing.");
-                return 2;
-            }
+            // Config files are host-managed, exactly as the canonical gateway.
+            // No credentials on the CLI; environment may provide file paths.
+            var configuration=new ConfigurationBuilder()
+                .SetBasePath(Directory.GetCurrentDirectory())
+                .AddJsonFile("appsettings.json",optional:true)
+                .AddEnvironmentVariables().Build();
+            ProtectedLocalSecrets.RequireConfiguredServer(configuration,serverId);
+            var connection=ProtectedLocalSecrets.ReadConnection(configuration,command=="grant-runtime");
             var config=new NpgsqlConnectionStringBuilder(connection)
             {
                 IncludeErrorDetail=false,Timeout=5,CommandTimeout=15,ApplicationName="marb-security"
@@ -67,8 +68,11 @@ public static class OperatorProgram
                 Console.WriteLine("Security-schema runtime grants applied.");
                 return 0;
             }
+            // Runtime operator commands may never be run as the DDL owner.
+            // The grant command above is the only privileged maintenance path.
+            await SecurityDatabasePrivileges.VerifyRuntimeAsync(source,serverId,cancellation.Token);
             if(command is "bind-provider" or "revoke-provider")
-                return await ProviderBindingAsync(source,command=="bind-provider",cancellation.Token);
+                return await ProviderBindingAsync(source,configuration,command=="bind-provider",cancellation.Token);
             Console.Write("Household name: ");var household=IdentityRules.Label(Console.ReadLine());
             Console.Write("Administrator username: ");var username=IdentityRules.Username(Console.ReadLine());
             Console.Write("Administrator display name: ");var display=IdentityRules.Label(Console.ReadLine());
@@ -106,7 +110,7 @@ public static class OperatorProgram
         finally{Console.CancelKeyPress-=cancel;}
     }
 
-    private static async Task<int> ProviderBindingAsync(NpgsqlDataSource source,bool bind,CancellationToken ct)
+    private static async Task<int> ProviderBindingAsync(NpgsqlDataSource source,IConfiguration configuration,bool bind,CancellationToken ct)
     {
         var db=new IdentityDb(source);var clock=TimeProvider.System;
         var identity=new IdentityService(db,clock);
@@ -129,10 +133,9 @@ public static class OperatorProgram
             else if(Guid.TryParseExact(target,"D",out var id)&&id!=Guid.Empty)
                 scope=new(principal.HouseholdId,ScopeKind.PrivateUser,id);
             else throw IdentityRules.Bad();
-            // Environment is injected by the protected host launch, not CLI secrets.
-            var configuration=new ConfigurationBuilder().AddEnvironmentVariables().Build();
-            var keyOptions=configuration.GetSection("Marb:Security:KeyRing").Get<ProtectedKeyRingOptions>()??new();
-            using var ring=bind?ProtectedKeyRing.Open(keyOptions):null;
+            // Exactly the provider ring/application used by the actual composed
+            // gateway. Do not create another independent key ring by default.
+            using var ring=bind?ProtectedKeyRing.OpenForHost(configuration):null;
             var registrations=new ServiceCollection();
             if(ring is not null)
                 registrations.AddSingleton<IProviderCredentialCipher>(new DataProtectionCredentialCipher(ring.Provider));
