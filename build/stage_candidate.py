@@ -50,6 +50,13 @@ def record_file(work, output, rel, generated):
 
 
 def prepare_adapter(work, output, generated):
+    # Lane 08 may remove the obsolete project entirely (the preferred resolution).
+    # Do not resurrect deleted peer source or invent another credential issuer.
+    if not (work / ADAPTER).exists():
+        if (work / ADAPTER).with_suffix(".csproj").exists() or any((work / ADAPTER).parent.glob("*.csproj")):
+            raise ValueError("Adapter source absent but obsolete project still present")
+        print("PASS: obsolete adapter removed by owner; use canonical lane 09 authority", flush=True)
+        return
     actual = git("rev-parse", "HEAD:" + ADAPTER, cwd=work).decode().strip()
     if actual != ADAPTER_PREIMAGE:
         raise ValueError("Pairing adapter changed; review current contract rather than patch a new preimage")
