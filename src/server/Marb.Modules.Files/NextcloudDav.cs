@@ -191,7 +191,7 @@ public sealed class NextcloudDav(HttpClient http)
             throw new MarbException(400,"files_invalid_search","Invalid search term.");
         using var request = Request(a,"SEARCH",Endpoint(a,"remote.php/dav/"));
         var query = new XElement(D+"searchrequest", new XElement(D+"basicsearch",
-            new XElement(D+"select", new XElement(D+"prop", Properties.Where(p=>p.Namespace!=N || p==N+"mount-type").Append(D+"displayname").Select(p=>new XElement(p)))),
+            new XElement(D+"select", new XElement(D+"prop", Properties.Take(5).Append(O+"owner-id").Append(D+"displayname").Select(p=>new XElement(p)))),
             new XElement(D+"from", new XElement(D+"scope", new XElement(D+"href","/files/"+Uri.EscapeDataString(a.User)+"/"+DrivePath.Encode(DrivePath.Validate(folder))), new XElement(D+"depth","infinity"))),
             new XElement(D+"where",new XElement(D+"like",new XElement(D+"prop",new XElement(D+"displayname")),new XElement(D+"literal","%"+term+"%"))),
             new XElement(D+"limit", new XElement(D+"nresults", MaxItems))));
@@ -210,13 +210,13 @@ public sealed class NextcloudDav(HttpClient http)
             throw new MarbException(404,"files_not_found","File not found.");
         using var request=Request(a,"SEARCH",Endpoint(a,"remote.php/dav/"));
         var query=new XElement(D+"searchrequest",new XElement(D+"basicsearch",
-            new XElement(D+"select",new XElement(D+"prop",Properties.Where(p=>p.Namespace!=N||p==N+"mount-type").Select(p=>new XElement(p)))),
+            new XElement(D+"select",new XElement(D+"prop",Properties.Take(5).Append(O+"owner-id").Select(p=>new XElement(p)))),
             new XElement(D+"from",new XElement(D+"scope",new XElement(D+"href","/files/"+Uri.EscapeDataString(a.User)+"/"),new XElement(D+"depth","infinity"))),
             new XElement(D+"where",new XElement(D+"eq",new XElement(D+"prop",new XElement(O+"fileid")),new XElement(D+"literal",providerId))),
             new XElement(D+"limit",new XElement(D+"nresults",2))));
         request.Content=new StringContent(query.ToString(),Encoding.UTF8,"application/xml");
         var items=await MultiStatusAsync(a,request,FileUri(a,""),false,ct);
-        if(items.Count!=1||items[0].ProviderId!=providerId||items[0].Directory||!IsPersonal(a,items[0]))
+        if(items.Count!=1||items[0].ProviderId!=providerId||items[0].Directory||items[0].Owner!=a.User)
             throw new MarbException(404,"files_not_found","File not found.");
         var item=await StatAsync(a,items[0].Path,ct);
         if(item.ProviderId!=providerId||item.Directory||!IsPersonal(a,item))
@@ -295,7 +295,7 @@ public sealed class NextcloudDav(HttpClient http)
         catch (MarbException)
         {
             var existing = await PropfindAsync(a,StageUri(a),StageUri(a),0,true,ct);
-            if (existing.Count!=1 || !existing[0].Directory) throw;
+            if (existing.Count!=1 || !existing[0].Directory || !IsPersonal(a,existing[0])) throw;
         }
     }
     internal async Task PutStageAsync(NextcloudAccount a,Guid id,Stream content,long length,CancellationToken ct)
@@ -313,7 +313,7 @@ public sealed class NextcloudDav(HttpClient http)
         try
         {
             var items=await PropfindAsync(a,StageUri(a,id),StageUri(a),0,true,ct);
-            return items.Count==1 && items[0].ProviderId.Length>0 && !items[0].Directory ? items[0] :
+            return items.Count==1 && items[0].ProviderId.Length>0 && !items[0].Directory && IsPersonal(a,items[0]) ? items[0] :
                 throw new MarbException(503,"files_invalid_provider_response","Invalid staged file.");
         }
         catch(MarbException e) when(e.Status==404){return null;}
@@ -349,11 +349,30 @@ public sealed class NextcloudDav(HttpClient http)
     internal Task RestoreTrashAsync(NextcloudAccount a,string trashName,CancellationToken ct) =>
         SimpleAsync(a,"MOVE",Endpoint(a,DavRoot(a,"trashbin")+"/trash/"+Uri.EscapeDataString(DrivePath.Name(trashName))),
             Endpoint(a,DavRoot(a,"trashbin")+"/restore"),null,ct,201,204);
+    internal async Task<HttpResponseMessage> ReadVersionAsync(NextcloudAccount a,string providerId,string revision,
+        RangeHeaderValue? range,EntityTagHeaderValue tag,CancellationToken ct)
+    {
+        var root=VersionUri(a,providerId,revision);
+        using var request=Request(a,"GET",root);
+        request.Headers.Range=range;
+        request.Headers.IfMatch.Add(tag);
+        var result=await SendAsync(request,ct);
+        try{Ensure(result,range is null?[200]:[206,416]);return result;}
+        catch{result.Dispose();throw;}
+    }
+    private static Uri VersionUri(NextcloudAccount a,string providerId,string? revision=null)
+    {
+        if(!long.TryParse(providerId,NumberStyles.None,CultureInfo.InvariantCulture,out var number)||number<=0||
+           number.ToString(CultureInfo.InvariantCulture)!=providerId)
+            throw new MarbException(503,"files_invalid_provider_response","Invalid provider file ID.");
+        if(revision is not null&&(!long.TryParse(revision,NumberStyles.None,CultureInfo.InvariantCulture,out var rev)||rev<0||
+            rev.ToString(CultureInfo.InvariantCulture)!=revision))
+            throw new MarbException(400,"files_invalid_revision","Invalid provider revision.");
+        return Endpoint(a,DavRoot(a,"versions")+"/versions/"+providerId+(revision is null?"":"/"+revision));
+    }
     internal Task<IReadOnlyList<DavItem>> ListVersionsAsync(NextcloudAccount a,string providerId,CancellationToken ct)
     {
-        if (!long.TryParse(providerId, NumberStyles.None,CultureInfo.InvariantCulture,out var n)||n<=0)
-            throw new MarbException(503,"files_invalid_provider_response","Invalid provider file ID.");
-        var root=Endpoint(a,DavRoot(a,"versions")+"/versions/"+providerId);
+        var root=VersionUri(a,providerId);
         return PropfindAsync(a,root,root,1,true,ct);
     }
 }

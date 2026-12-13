@@ -7,7 +7,7 @@ function portablePath(path) {
     if (!s || s === '.' || s === '..' || s !== s.normalize('NFC') || utf8Length(s) > 255 ||
         /[\\%:*?"<>|\p{Cc}\p{Cf}]/u.test(s) || /[. ]$/.test(s) ||
         /^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$/i.test(s.split('.')[0].trimEnd()) ||
-        s.toLowerCase() === '.marb-staging' || s.toLowerCase().startsWith('.marb-sync-')) throw new Error('Non-portable logical path');
+        ['.marb-staging','.marb-trash'].includes(s.toLowerCase()) || s.toLowerCase().startsWith('.marb-sync-')) throw new Error('Non-portable logical path');
   }
   return path;
 }

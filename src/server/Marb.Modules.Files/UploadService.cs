@@ -37,7 +37,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
     private async Task<DavItem> ParentAsync(DriveContext c,UploadRecord r,CancellationToken ct)
     {
         var parent=await dav.StatAsync(c.Account,r.ParentPath,ct);
-        if(!parent.Directory||parent.ProviderId!=r.ParentId)
+        if(!parent.Directory||parent.ProviderId!=r.ParentId||!NextcloudDav.IsPersonal(c.Account,parent))
             throw new MarbException(409,"files_parent_changed","Destination folder changed.");
         await access.RequireAsync(c,"files.create",parent,ct);
         return parent;
@@ -272,7 +272,7 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                 }
                 // On lost MOVE response, never trust existence alone. Require the
                 // same provider file identity and no remaining staging object.
-                if(target is null||target.ProviderId!=r.StageId||target.Size!=r.Size||
+                if(target is null||target.ProviderId!=r.StageId||target.Size!=r.Size||!NextcloudDav.IsPersonal(c.Account,target)||
                     await dav.StatStageAsync(c.Account,id,ct) is not null)
                     throw new MarbException(409,"files_publish_conflict","Publication conflicts with existing data.");
                 using(var response=await dav.OpenReadAsync(c.Account,target.Path,null,FilesAccess.StrongTag(target.ETag),ct))

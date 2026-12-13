@@ -109,6 +109,7 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
         if(token is null && allowRoot)
         {
             var root=await dav.StatAsync(c.Account,"",ct);
+            if(!NextcloudDav.IsPersonal(c.Account,root))Deny();
             await RequireAsync(c,operation,root,ct);
             return root;
         }
@@ -116,6 +117,7 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
         if(reference.Scope!=c.Scope||reference.Binding!=c.Binding)throw new MarbException(404,"files_not_found","File or folder not found.");
         if(!await authorizer.AuthorizeAsync(c.Principal,c.Scope,operation,ResourceId(c,reference.ProviderId),ct))Deny();
         var item=await dav.StatAsync(c.Account,reference.Path,ct);
+        if(!NextcloudDav.IsPersonal(c.Account,item))Deny();
         if(item.ProviderId!=reference.ProviderId)throw new MarbException(409,"files_stale_locator","File changed; refresh its folder.");
         return item;
     }
@@ -139,7 +141,10 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
         foreach(var item in items.OrderBy(x=>x.Path,StringComparer.Ordinal))
         {
             if(item.Path==parent.Path||string.CompareOrdinal(item.Path,after)<=0)continue;
-            if(await PermittedAsync(c,"files.read",item,ct))visible.Add(item);
+            // Search does not expose mount-type: stat each candidate before granting visibility.
+            var actual=term is null?item:await dav.StatAsync(c.Account,item.Path,ct);
+            if(actual.ProviderId!=item.ProviderId||!NextcloudDav.IsPersonal(c.Account,actual))continue;
+            if(await PermittedAsync(c,"files.read",actual,ct))visible.Add(actual);
             if(visible.Count>limit)break;
         }
         var page=visible.Take(limit).ToArray();

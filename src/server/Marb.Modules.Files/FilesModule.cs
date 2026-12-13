@@ -15,6 +15,7 @@ namespace Marb.Modules.Files;
 public sealed record NewFolder(string? folder,string name);
 public sealed record MoveFile(string locator,string? folder,string name,string etag);
 public sealed record CopyFile(string locator,string? folder,string name,string etag);
+public sealed record SharedFileEntry(Guid assetId,Guid ownerId,string name,long sizeBytes,string? etag,DateTimeOffset? modifiedAt);
 internal sealed record MutationReceipt(string Binding,string Fingerprint,FileEntry? Result);
 
 public sealed class FilesModule : IMarbModule
@@ -37,6 +38,7 @@ public sealed class FilesModule : IMarbModule
         services.AddScoped<FilesAccess>();
         services.AddScoped<FileAssets>();
         services.AddScoped<RecycleService>();
+        services.AddScoped<VersionService>();
         services.AddScoped<UploadService>();
         services.AddScoped<DriveMutations>();
         services.AddTransient<IProviderHealth,FilesHealth>();
@@ -56,6 +58,8 @@ public sealed class FilesModule : IMarbModule
         group.MapGet("/content",DownloadAsync);
         group.MapGet("/shared/{ownerId:guid}/{assetId:guid}",SharedMetadataAsync);
         group.MapGet("/shared/{ownerId:guid}/{assetId:guid}/content",SharedDownloadAsync);
+        group.MapGet("/versions",async(string locator,VersionService service,CancellationToken ct)=>await service.ListAsync(locator,ct));
+        group.MapPost("/versions/recover",async(RecoverVersion request,HttpContext http,VersionService service,CancellationToken ct)=>await service.RecoverAsync(request,Key(http),ct));
         group.MapGet("/trash",async(string? cursor,int? limit,RecycleService service,CancellationToken ct)=>await service.ListAsync(cursor,limit,ct));
         group.MapPost("/trash",async(TrashFile request,HttpContext http,RecycleService service,CancellationToken ct)=>await service.TrashAsync(request,Key(http),ct));
         group.MapPost("/trash/{id:guid}/restore",async(Guid id,RecycleService service,CancellationToken ct)=>await service.RestoreAsync(id,ct));
@@ -81,11 +85,11 @@ public sealed class FilesModule : IMarbModule
     private static string Key(HttpContext http)=>http.Request.Headers["Idempotency-Key"].Count==1?
         http.Request.Headers["Idempotency-Key"].ToString():"";
 
-    private static async Task<FileEntry> SharedMetadataAsync(Guid ownerId,Guid assetId,FilesAccess access,CancellationToken ct)
+    private static async Task<SharedFileEntry> SharedMetadataAsync(Guid ownerId,Guid assetId,FilesAccess access,CancellationToken ct)
     {
         var (c,item,asset)=await access.SharedAsync(ownerId,assetId,"files.read",ct);
         // No owner's locator can be replayed as a private-drive authority.
-        return access.Entry(c,item) with{locator="",assetId=asset.Id};
+        return new SharedFileEntry(asset.Id,c.Scope.ScopeId,DrivePath.Leaf(item.Path),item.Size!.Value,item.ETag,item.Modified);
     }
     private static async Task SharedDownloadAsync(Guid ownerId,Guid assetId,HttpContext http,FilesAccess access,NextcloudDav dav,CancellationToken ct)
     {
@@ -237,9 +241,23 @@ public sealed class DriveMutations(FilesAccess access,NextcloudDav dav,FileJourn
         var parent=await access.ResolveAsync(c,request.folder,"files.create",true,ct);
         if(source.Path.Length==0||!parent.Directory||parent.Path==source.Path||parent.Path.StartsWith(source.Path+"/",StringComparison.Ordinal))
             throw new MarbException(409,"files_move_conflict","Cannot move a folder into itself.");
-        // Folder move changes descendant paths. Do not authorize only the parent while
-        // descendant ACL semantics remain unspecified; file rename/move is supported.
-        if(source.Directory)throw new MarbException(409,"files_folder_move_pending","Folder move is not qualified yet.");
+        // Private home storage only; traverse all descendants before moving. No
+        // blanket authority over mounted/shared descendants, no folder grants.
+        if(source.Directory)
+        {
+            var pending=new Queue<DavItem>();pending.Enqueue(source);int count=0;
+            while(pending.Count>0)
+            {
+                var directory=pending.Dequeue();
+                foreach(var child in await dav.ListAsync(c.Account,directory.Path,ct))
+                {
+                    if(++count>10000||!NextcloudDav.IsPersonal(c.Account,child))
+                        throw new MarbException(409,"files_folder_move_scope","Folder has unsupported or too many descendants.");
+                    await access.RequireAsync(c,"files.update",child,ct);
+                    if(child.Directory)pending.Enqueue(child);
+                }
+            }
+        }
         var expected=FilesAccess.StrongTag(request.etag);
         if(FilesAccess.StrongTag(source.ETag).Tag!=expected.Tag)
             throw new MarbException(409,"files_version_conflict","File changed; refresh it before moving.");
@@ -252,7 +270,7 @@ public sealed class DriveMutations(FilesAccess access,NextcloudDav dav,FileJourn
             await dav.MoveAsync(c.Account,source.Path,target,expected,ct);
             var item=await dav.StatAsync(c.Account,target,ct);
             if(item.ProviderId!=source.ProviderId)throw new MarbException(503,"files_move_uncertain","Move needs reconciliation.");
-            return access.Entry(c,item);
+            return await access.CatalogEntryAsync(c,item,ct);
         },ct);
     }
 }
