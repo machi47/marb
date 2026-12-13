@@ -17,6 +17,7 @@ public sealed class QuotaModule:IMarbModule
     public void RegisterServices(IServiceCollection services,IConfiguration configuration)
     {
         services.AddSingleton(QuotaLedger.Migration());
+        services.AddSingleton(QuotaLedger.ProviderCoverageMigration());
         services.Configure<QuotaOptions>(configuration.GetSection("Marb:Quotas"));
         services.TryAddSingleton<IPhysicalSpaceProbe,HostPhysicalSpaceProbe>();
         services.AddSingleton<QuotaLedger>();

@@ -44,7 +44,7 @@ public sealed class DatabaseSecurityTests
         await using var source=NpgsqlDataSource.Create(connection);
         await using(var check=source.CreateCommand("SELECT to_regnamespace('marb_core') IS NULL AND to_regnamespace('marb_identity') IS NULL AND to_regnamespace('marb_quotas') IS NULL"))
             Assert.True((bool)(await check.ExecuteScalarAsync(ct))!,"Database must be fresh.");
-        var migrations=new[]{MigrationRunner.CoreMigration(),IdentityDb.Migration(),ResourceAuthorization.Migration(),ProviderCredentialStore.OwnershipMigration(),ProviderCredentialStore.CanonicalAccountMigration(),QuotaLedger.Migration()};
+        var migrations=new[]{MigrationRunner.CoreMigration(),IdentityDb.Migration(),ResourceAuthorization.Migration(),ProviderCredentialStore.OwnershipMigration(),ProviderCredentialStore.CanonicalAccountMigration(),QuotaLedger.Migration(),QuotaLedger.ProviderCoverageMigration()};
         await Task.WhenAll(Enumerable.Range(0,3).Select(_=>new MigrationRunner(source).ApplyAsync(migrations,ct)));
         var clock=new ManualClock();
         var db=new IdentityDb(source);
@@ -157,6 +157,27 @@ public sealed class DatabaseSecurityTests
         await Fails(503,()=>quota.ReserveAsync(request,ct));
         foreach(var scope in new[]{a,b,shared})
             await quota.ReconcileAsync(scope,new(0,0,0,clock.GetUtcNow(),true),ct);
+        // Provider credential changes invalidate the verified usage baseline in the
+        // same transaction, without releasing any capacity or deleting payloads.
+        var previousObservation=clock.GetUtcNow();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await bindings.StoreAsync(ownerP,a,"nextcloud","synthetic-provider-owner",newSecret,ct);
+        Assert.False((await quota.GetUsageAsync(a,ct)).EnforcementAvailable);
+        Assert.True((await quota.GetUsageAsync(b,ct)).EnforcementAvailable);
+        await Fails(503,()=>quota.ReserveAsync(request,ct));
+        await Fails(409,()=>quota.ReconcileAsync(a,new(0,0,0,previousObservation,true),ct));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await quota.ReconcileAsync(a,new(0,0,0,clock.GetUtcNow(),true),ct);
+        var guarded=await quota.ReserveAsync(new(a,1,StorageClass.Temporary,"provider-guard",TimeSpan.FromMinutes(1)),ct);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await bindings.RevokeAsync(ownerP,a,"nextcloud",ct);
+        Assert.False((await quota.GetUsageAsync(a,ct)).EnforcementAvailable);
+        Assert.Equal(1L,(await quota.GetUsageAsync(a,ct)).ReservedBytes);
+        await Fails(503,()=>quota.EnsurePendingAsync(a,guarded.Id,ct));
+        // Only verified cleanup allows the existing hold to be released.
+        await quota.ReleaseAsync(a,guarded.Id,ct);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await quota.ReconcileAsync(a,new(0,0,0,clock.GetUtcNow(),true),ct);
         var competing=await Task.WhenAll(Enumerable.Range(0,10).Select(async i=>
         {
             try{return await quota.ReserveAsync(request with{IdempotencyKey="race-"+i},ct);}

@@ -34,6 +34,16 @@ public sealed class QuotaLedger(IdentityDb db,IdentityService identity,IPhysical
         return new("quotas.001",reader.ReadToEnd());
     }
 
+    public static DatabaseMigration ProviderCoverageMigration()
+    {
+        using var stream=typeof(QuotaLedger).Assembly.GetManifestResourceStream(
+            "Marb.Modules.Quotas.Migrations.002_provider_coverage.sql")
+            ??throw new InvalidOperationException("Missing provider coverage migration.");
+        using var reader=new StreamReader(stream);
+        return new("quotas.002-provider-coverage",reader.ReadToEnd(),
+            ["quotas.001","identity.004-canonical-accounts"]);
+    }
+
     private static void Validate(OwnerScope scope)
     {
         if(!scope.IsValid||scope.Kind is not (ScopeKind.PrivateUser or ScopeKind.HouseholdLibrary))throw Bad();
