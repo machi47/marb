@@ -149,6 +149,7 @@
           </section>
         {/each}
       {:else if featureId}
+        {#if route==='drive' && feature && context}<p class="muted">Browser uploads and exports are limited to 128 MiB. To resume an interrupted upload, reselect the same file in the same folder before ending this session. Server-side verification is required.</p>{/if}
         {#if feature && context && server && ['available','degraded'].includes(featureState(server.capabilities,featureId))}
           {#key context}<svelte:component this={feature} {...propsForFeature(featureId!,context)}/>{/key}
         {:else}<section class="panel"><h2>{heading} is not available in this client yet</h2><p>Gateway capability: {server?featureState(server.capabilities,featureId):'unavailable'}. A verified session and registered feature interface are required.</p><button onclick={()=>refresh()} disabled={offline||!signedIn||busy}>Check availability</button></section>{/if}

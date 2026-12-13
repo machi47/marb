@@ -31,25 +31,37 @@ export class GatewayClient implements JsonReader {
   post(path: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     return this.request('POST',path,body,signal);
   }
-  mutate(method:'POST'|'PUT'|'PATCH'|'DELETE',path:string,body:Record<string,unknown>|undefined,signal?:AbortSignal,idempotencyKey?:string):Promise<unknown>{
+  mutate(method:'POST'|'PUT'|'PATCH'|'DELETE',path:string,body:Record<string,unknown>|undefined,signal?:AbortSignal,idempotencyKey?:string,deadlineMs=15000):Promise<unknown>{
     if(!this.bearer) return Promise.reject(new GatewayError(401,'Session required.'));
-    return this.request(method,path,body,signal,idempotencyKey);
+    return this.request(method,path,body,signal,idempotencyKey,false,deadlineMs);
   }
   async postNoContent(path:string,body?:Record<string,unknown>,signal?:AbortSignal):Promise<void>{
     if(!this.bearer)throw new GatewayError(401,'Session required.');
     await this.request('POST',path,body,signal,undefined,true);
   }
-  private async request(method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:Record<string,unknown>,signal?:AbortSignal,idempotencyKey?:string,expectNoContent=false):Promise<unknown> {
+  async deleteNoContent(path:string,signal?:AbortSignal,idempotencyKey?:string):Promise<void>{
+    if(!this.bearer)throw new GatewayError(401,'Session required.');
+    await this.request('DELETE',path,undefined,signal,idempotencyKey,true);
+  }
+  uploadChunk(path:string,offset:number,body:Blob,signal?:AbortSignal):Promise<unknown>{
+    if(!this.bearer)return Promise.reject(new GatewayError(401,'Session required.'));
+    if(!Number.isSafeInteger(offset)||offset<0||!body.size||body.size>8*1024*1024)return Promise.reject(new GatewayError(0,'Invalid upload chunk.'));
+    return this.request('PUT',path,body,signal,undefined,false,120000,offset);
+  }
+  private async request(method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:Record<string,unknown>|Blob,signal?:AbortSignal,idempotencyKey?:string,expectNoContent=false,deadlineMs=15000,uploadOffset?:number):Promise<unknown> {
+    if(!Number.isSafeInteger(deadlineMs)||deadlineMs<1||deadlineMs>600000)throw new GatewayError(0,'Invalid request deadline.');
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), 15000);
+    const timer = setTimeout(() => timeout.abort(), deadlineMs);
     const combined = AbortSignal.any([this.controller.signal, timeout.signal, ...(signal ? [signal] : [])]);
     try {
       if(combined.aborted) throw new GatewayError(0,'Request cancelled.');
       if(idempotencyKey!==undefined&&!/^[!-~]{1,128}$/.test(idempotencyKey))throw new GatewayError(0,'Invalid idempotency key.');
-      const encoded=body===undefined?undefined:JSON.stringify(body);
-      if(encoded!==undefined && new TextEncoder().encode(encoded).byteLength>16384) throw new GatewayError(0,'Request exceeds the client limit.');
+      const binary=body instanceof Blob;
+      if(binary!==(uploadOffset!==undefined))throw new GatewayError(0,'Invalid binary request.');
+      const encoded=binary?body:body===undefined?undefined:JSON.stringify(body);
+      if(typeof encoded==='string' && new TextEncoder().encode(encoded).byteLength>16384) throw new GatewayError(0,'Request exceeds the client limit.');
       const response = await this.fetcher(gatewayPath(path), {method, credentials:'omit', redirect:'error', cache:'no-store', signal:combined, body:encoded,
-        headers: { Accept:'application/json, application/problem+json', ...(encoded!==undefined?{'Content-Type':'application/json'}:{}), ...(this.bearer ? {Authorization:'Bearer ' + this.bearer} : {}), ...(idempotencyKey?{'Idempotency-Key':idempotencyKey}:{}) }});
+        headers: { Accept:'application/json, application/problem+json', ...(binary?{'Content-Type':'application/octet-stream','Upload-Offset':String(uploadOffset)}:encoded!==undefined?{'Content-Type':'application/json'}:{}), ...(this.bearer ? {Authorization:'Bearer ' + this.bearer} : {}), ...(idempotencyKey?{'Idempotency-Key':idempotencyKey}:{}) }});
       if(combined.aborted) { await response.body?.cancel(); throw new GatewayError(0,'Request cancelled.'); }
       if (!response.ok) { await response.body?.cancel(); throw new GatewayError(response.status, statusMessage(response.status)); }
       if(response.redirected){await response.body?.cancel();throw new GatewayError(0,'Redirected gateway response rejected.');}
@@ -85,15 +97,17 @@ export class GatewayClient implements JsonReader {
     } finally { clearTimeout(timer); }
   }
   /** Stream a bounded same-session response; caller stages/validates content. */
-  async bytes(path:string,maxBytes:number,signal?:AbortSignal,deadlineMs=120000):Promise<Response>{
+  async bytes(path:string,maxBytes:number,signal?:AbortSignal,deadlineMs=120000,ifMatch?:string):Promise<Response>{
     if(!this.bearer)throw new GatewayError(401,'Session required.');
     if(!Number.isSafeInteger(maxBytes)||maxBytes<=0||maxBytes>128*1024*1024||!Number.isSafeInteger(deadlineMs)||deadlineMs<=0||deadlineMs>120000)throw new GatewayError(0,'Invalid transfer bounds.');
+    if(ifMatch!==undefined&&!/^"[!#-~]{1,510}"$/.test(ifMatch))throw new GatewayError(0,'A strong ETag is required.');
     const timeout=new AbortController(),timer=setTimeout(()=>timeout.abort(),deadlineMs);
     const combined=AbortSignal.any([this.controller.signal,timeout.signal,...(signal?[signal]:[])]);
     try{
       combined.throwIfAborted();
-      const result=await this.fetcher(gatewayPath(path),{method:'GET',credentials:'omit',redirect:'error',cache:'no-store',signal:combined,headers:{Accept:'*/*',Authorization:'Bearer '+this.bearer}});
+      const result=await this.fetcher(gatewayPath(path),{method:'GET',credentials:'omit',redirect:'error',cache:'no-store',signal:combined,headers:{Accept:'*/*',Authorization:'Bearer '+this.bearer,...(ifMatch!==undefined?{'If-Match':ifMatch}:{})}});
       if(combined.aborted||result.redirected||result.status!==200||!result.body){await result.body?.cancel();throw new GatewayError(result.status===200?0:result.status,'Byte response unavailable.');}
+      if(ifMatch!==undefined&&result.headers.get('etag')!==ifMatch){await result.body.cancel();throw new GatewayError(409,'The file version changed. Refresh the listing.');}
       const rawLength=result.headers.get('content-length'),encoding=result.headers.get('content-encoding');
       if((encoding&&encoding!=='identity')||(rawLength!==null&&(!/^\d+$/.test(rawLength)||Number(rawLength)>maxBytes))){await result.body.cancel();throw new GatewayError(0,'Unexpected transfer size or encoding.');}
       let total=0;
