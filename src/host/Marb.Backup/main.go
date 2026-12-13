@@ -145,7 +145,7 @@ func run(ctx context.Context, args []string) (any, error) {
 		return nil, x
 	}
 	e := Engine{c, Process{Executable: c.Restic}, diskID, freeBytes, lockFile}
-	if args[1] == "recover-peer" || args[1] == "discover" || args[1] == "publish-status" || args[1] == "backup" || args[1] == "tick" {
+	if args[1] == "recover-peer" || args[1] == "recover-peer-dry-run" || args[1] == "list-peer" || args[1] == "discover" || args[1] == "publish-status" || args[1] == "backup" || args[1] == "tick" {
 		if x := e.validateWorkspace(); x != nil {
 			return nil, x
 		}
@@ -162,7 +162,7 @@ func run(ctx context.Context, args []string) (any, error) {
 	defer unlock()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.TimeoutMinutes)*time.Minute)
 	defer cancel()
-	if args[1] != "restore" && args[1] != "restore-dry-run" && args[1] != "replicate" && args[1] != "recover-peer" && len(args) != 2 {
+	if args[1] != "restore" && args[1] != "restore-dry-run" && args[1] != "replicate" && args[1] != "recover-peer" && args[1] != "recover-peer-dry-run" && args[1] != "list-peer" && len(args) != 2 {
 		return nil, errors.New("unexpected_arguments")
 	}
 	switch args[1] {
@@ -170,27 +170,38 @@ func run(ctx context.Context, args []string) (any, error) {
 		return discover(e.C.SourceRoots)
 	case "publish-status":
 		return map[string]string{"state": "status_published"}, e.publishStatus()
-	case "replicate", "recover-peer":
-		if len(args) != 4 {
+	case "list":
+		points, x := e.recoveryPoints(ctx)
+		return map[string]any{"state": "listed_unverified", "points": points}, x
+	case "replicate", "recover-peer", "recover-peer-dry-run", "list-peer":
+		want := 4
+		if args[1] == "list-peer" {
+			want = 3
+		}
+		if len(args) != want {
 			return nil, errors.New("peer_config_and_full_snapshot_required")
 		}
 		peer, x := loadPeer(e.C, args[2])
 		if x != nil {
 			return nil, x
 		}
-		dest, x := peer.engine(e, args[1] == "recover-peer")
+		dest, x := peer.engine(e, args[1] != "replicate")
 		if x != nil {
 			return nil, x
 		}
 		if args[1] == "replicate" {
 			return e.replicate(ctx, dest, peer.ID, args[3])
 		}
-		if x = dest.open(ctx); x != nil {
-			return nil, x
+		if args[1] == "list-peer" {
+			points, x := dest.recoveryPoints(ctx)
+			return map[string]any{"state": "listed_unverified", "points": points}, x
 		}
-		m, h, target, x := dest.restore(ctx, args[3], false)
+		m, h, target, x := dest.restoreRecoveryPoint(ctx, args[3], args[1] == "recover-peer-dry-run")
 		if x != nil {
 			return nil, x
+		}
+		if target == "" {
+			return map[string]string{"state": "dry_run_only"}, nil
 		}
 		return map[string]string{"state": "verified_staged_restore", "target": target, "manifestSha256": h, "captureId": m.Capture.CaptureID}, nil
 	case "seal":
@@ -219,10 +230,7 @@ func run(ctx context.Context, args []string) (any, error) {
 		if len(args) != 3 {
 			return nil, errors.New("full_snapshot_id_required")
 		}
-		if x = e.open(ctx); x != nil {
-			return nil, x
-		}
-		m, h, target, x := e.restore(ctx, args[2], args[1] == "restore-dry-run")
+		m, h, target, x := e.restoreRecoveryPoint(ctx, args[2], args[1] == "restore-dry-run")
 		if x != nil {
 			return nil, x
 		}

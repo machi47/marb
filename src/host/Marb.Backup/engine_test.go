@@ -99,6 +99,7 @@ type fakeRestic struct {
 	fail        string
 	corrupt     bool
 	calls       [][]string
+	listOutput  []byte
 }
 
 func (f *fakeRestic) Run(_ context.Context, _ string, a ...string) ([]byte, error) {
@@ -114,10 +115,13 @@ func (f *fakeRestic) Run(_ context.Context, _ string, a ...string) ([]byte, erro
 	case "cat":
 		return []byte(`{"id":"` + f.id + `","version":2}`), nil
 	case "snapshots":
+		if f.listOutput != nil {
+			return f.listOutput, nil
+		}
 		if !f.snapshot {
 			return []byte("[]"), nil
 		}
-		return []byte(`[{"id":"` + strings.Repeat("a", 64) + `","hostname":"server-1","tags":["marb-v1","capture-capture-1"]}]`), nil
+		return []byte(`[{"id":"` + strings.Repeat("a", 64) + `","hostname":"server-1","time":"2026-01-01T00:00:00Z","tags":["marb-v1","capture-capture-1"]}]`), nil
 	case "backup":
 		f.backupCalls++
 		f.snapshot = true

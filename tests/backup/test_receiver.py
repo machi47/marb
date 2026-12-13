@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import pwd
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ spec.loader.exec_module(r)
 class ReceiverTests(unittest.TestCase):
     def setUp(self):
         # Private home rather than /tmp: writable ancestors are deliberately refused.
-        self.temp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.temp = tempfile.TemporaryDirectory(dir=Path(pwd.getpwuid(os.geteuid()).pw_dir))
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.mount = self.root / 'volume'
