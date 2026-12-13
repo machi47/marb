@@ -23,9 +23,9 @@ try {
     if (-not $locked) { throw 'Another lifecycle operation is active.' }
     Assert-MarbPrivateDirectory $paths.State
     Assert-MarbPrivateDirectory $paths.Program
-    $host=Read-MarbJson $paths.Journal 65536
-    if (-not $host.installed -or $null -ne $host.pending) { throw 'Settled native supervisor required.' }
-    $exe=Test-MarbSlot $host.active
+    $hostState=Read-MarbJson $paths.Journal 65536
+    if (-not $hostState.installed -or $null -ne $hostState.pending) { throw 'Settled native supervisor required.' }
+    $exe=Test-MarbSlot $hostState.active
     $journal=Read-MarbGatewayJournal
     $service=Get-MarbGatewayService
     Assert-MarbGatewayServiceOwned $service $journal

@@ -43,9 +43,9 @@ function Prepare-MarbGatewayRegistration([string]$PackageDirectory,[string]$Mani
     $paths=Get-MarbPaths
     Assert-MarbPrivateDirectory $paths.State
     Assert-MarbPrivateDirectory $paths.Program
-    $host=Read-MarbJson $paths.Journal 65536
-    if (-not $host.installed -or $null -ne $host.pending) { throw 'A settled native supervisor installation is required.' }
-    [void](Test-MarbSlot $host.active)
+    $hostState=Read-MarbJson $paths.Journal 65536
+    if (-not $hostState.installed -or $null -ne $hostState.pending) { throw 'A settled native supervisor installation is required.' }
+    [void](Test-MarbSlot $hostState.active)
     $manifest=Get-MarbManifest $PackageDirectory $ManifestSha256 Gateway
     $journal=Read-MarbGatewayJournal
     $service=Get-MarbGatewayService
@@ -237,10 +237,10 @@ function Start-MarbGatewayRegistration([string]$ExpectedSourceCommit,[string]$Ex
     $paths=Get-MarbPaths
     Assert-MarbPrivateDirectory $paths.State
     Assert-MarbPrivateDirectory $paths.Program
-    $host=Read-MarbJson $paths.Journal 65536
-    if (-not $host.installed -or $null -ne $host.pending) { throw 'Settled supervisor installation required.' }
-    if (Test-Path -LiteralPath $paths.ConfigPending -PathType Leaf) { Restore-MarbHostConfigurationPending $host }
-    $hostExe=Test-MarbSlot $host.active
+    $hostState=Read-MarbJson $paths.Journal 65536
+    if (-not $hostState.installed -or $null -ne $hostState.pending) { throw 'Settled supervisor installation required.' }
+    if (Test-Path -LiteralPath $paths.ConfigPending -PathType Leaf) { Restore-MarbHostConfigurationPending $hostState }
+    $hostExe=Test-MarbSlot $hostState.active
     $journal=Read-MarbGatewayJournal
     $service=Get-MarbGatewayService
     Assert-MarbGatewayServiceOwned $service $journal
@@ -273,7 +273,7 @@ function Start-MarbGatewayRegistration([string]$ExpectedSourceCommit,[string]$Ex
     $initial=Get-MarbGatewaySupervisorConfig $config $journal $ingress $false
     # First grant only the designated pipe identity. Keep gateway monitoring
     # disabled if not already configured. This is a durable host transaction.
-    [void](Invoke-MarbHostConfigurationChange $host $initial $false)
+    [void](Invoke-MarbHostConfigurationChange $hostState $initial $false)
     $journal.phase='start-pending'
     Write-MarbJson $paths.GatewayJournal $journal
     try {
@@ -300,7 +300,7 @@ function Start-MarbGatewayRegistration([string]$ExpectedSourceCommit,[string]$Ex
         } while ($timer.Elapsed.TotalSeconds -lt $ReadinessTimeoutSeconds)
         if (-not $ready) { throw 'Canonical gateway did not reach pinned runtime-only readiness and anonymous denial.' }
         $monitored=Get-MarbGatewaySupervisorConfig (Read-MarbJson $paths.Config 65536) $journal $ingress $true
-        [void](Invoke-MarbHostConfigurationChange $host $monitored $false)
+        [void](Invoke-MarbHostConfigurationChange $hostState $monitored $false)
         # Revalidate after supervisor restart. SCM automatic startup only after
         # confirmed core readiness; supervisor never races an explicit Stop.
         if (-not (Get-MarbGatewayHealth $hostExe).activationReady) { throw 'Gateway readiness lost during host binding.' }
