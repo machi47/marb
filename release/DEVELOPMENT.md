@@ -1,0 +1,7 @@
+# Development package evidence
+
+Development builds only. This is not an installer, production release, signature or license clearance. Run `python build/dev_package.py --output NEW_DIRECTORY` on an isolated supported runner with the pinned .NET SDK and all exact peer commits available. The candidate lock is engineering/integration/gateway-candidate.json. No diagnostic source patches are allowed. Actual resolver locks are generated, committed to a detached overlay, and restore then runs in locked mode.
+
+The package runner publishes gateway and security operator, and Windows supervisor on Windows, twice into distinct directories. It compares every file's path, size, mode and SHA-256, then creates deterministic sorted archives with fixed timestamps and rechecks archive hashes. Output report binds source and tree SHAs, harness SHA, generated lock hashes, file and ZIP hashes. No secrets, key files or local host configuration are included. Same-runner byte equality is not cross-machine or release reproducibility.
+
+Dependency inventory parses actual NuGet and npm resolver locks, preserving dependency occurrence/target and archive hashes and any declared license metadata. Pub/Go inputs are hashed but native transitive/license graph export remains required; container image declarations are not image SBOMs. A complete release SBOM, binary upstream source notices, vulnerability review, license approval, independently verified image identities, install/rollback and physical gate evidence remain mandatory before production publication.
