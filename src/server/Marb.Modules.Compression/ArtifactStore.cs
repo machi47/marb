@@ -68,7 +68,7 @@ public sealed class CompressionArtifactStore
         }
     }
 
-    public async Task<(AttemptIntent Intent, string Reference)> SealAsync(CompressionAttempt attempt,
+    public async Task<(AttemptIntent Intent, string Reference, long AccountedBytes)> SealAsync(CompressionAttempt attempt,
         PreparedArtifact artifact, Guid originalId, CancellationToken ct)
     {
         var intent = attempt.Intent;
@@ -82,8 +82,10 @@ public sealed class CompressionArtifactStore
         // quotas and prevent external writes; a nonempty unexpected workspace is rejected.
         if (Directory.EnumerateFileSystemEntries(attempt.Workspace).Any(p => p != expected))
             throw new CompressionFailure("unexpected_workspace_data");
-        await WriteJsonAsync(Path.Combine(attempt.Workspace, "manifest.json"),
+        string manifestPath = Path.Combine(attempt.Workspace, "manifest.json");
+        await WriteJsonAsync(manifestPath,
             new StoredManifest(intent.ObjectId, intent.JobId, originalId, intent.Scope, artifact.Receipt), ct);
+        long accountedBytes = checked(artifact.Receipt.OutputBytes + new FileInfo(manifestPath).Length);
         ct.ThrowIfCancellationRequested();
         // Write intent first so recovery knows the object ID even if crash occurs during move.
         intent = intent with { Sealed = true };
@@ -92,7 +94,7 @@ public sealed class CompressionArtifactStore
         // Same-root directory rename: the manifest and complete payload appear together.
         // Power-loss directory fsync/OS-specific filesystem guarantees require host qualification.
         Directory.Move(attempt.Workspace, ObjectPath(intent.ObjectId));
-        return (intent, "compression:v1:" + intent.ObjectId.ToString("N"));
+        return (intent, "compression:v1:" + intent.ObjectId.ToString("N"), accountedBytes);
     }
 
     /// Recovery is bounded. Invalid journals are not silently deleted; operator must investigate.

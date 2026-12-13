@@ -38,7 +38,9 @@ Coordination required (#10):
   Quota commit includes the persistent manifest overhead or its actual allocated bytes;
   logical asset size remains payload bytes. Release temp only after deletion. Reconcile
   abandoned attempt reservations, expired pending jobs and filesystem orphan bytes.
-  No coordinator implementation is shipped; missing adapters keep transformations unavailable.
+  The durable lane-owned coordinator now implements admission, attempt reservations,
+  scoped replay, and terminal cleanup; the atomic publication and host quiescence
+  adapters are still required. Missing adapters keep transformations unavailable.
 - 02/03 inject IWorkloadPolicy and ICompressionWorkloadSignal using the same host policy.
   Worker acquires one permit and checks authoritative policy every five seconds; on Gaming
   it cancels the process and retries later. It cannot promise zero interference.
@@ -75,3 +77,27 @@ and derivative, matching ready compression catalog asset and resolved provider r
 can return verified immutable bytes. Attachment, no-store/nosniff, SHA-256 ETag, byte ranges.
 No publicly exposed filesystem path. Provider identifier is exactly "compression". A mismatch
 between committed result and shared terminal state returns 503 instead of publishing early.
+
+## Durable coordinator checkpoint
+
+`compression.001` is a lane-owned migration, depends on core.001, registered by
+CompressionModule. No core, identity or quota schema writes from the coordinator.
+DurableCompressionCoordinator uses the actual shared IJobQueue/IQuotaReservations/
+IAssetCatalog/IResourceAuthorizer. It creates a module-owned admission intent first,
+reserves temporary + derivative bytes with deterministic keys, checkpoints each,
+persists an enqueue intent before idempotent enqueue, and binds ambiguous enqueue
+success when the leased worker begins. Retries keep both reservations; no overlapping
+unresolved writers. Budget lasts one day, attempt must have remaining timeout + cleanup.
+Terminal noncommit releases both holds only after all attempts are cleaned. Committed
+publication charges exact derivative payload + manifest bytes; temporary release only
+after deletion. Closed intents are retained for retry semantics. No automatic release
+of ambiguous enqueue or missing/corrupt attempt journal; needs explicit reconciliation.
+
+The required ICompressionPublicationTransaction adapter must call
+CompressionPublicationJournal.LockForPublicationAsync before peer row locks, verify
+current authorization/source/fence/cancellation, atomically commit actual derivative
+quota, catalog/outbox, RecordAsync and shared Succeeded state in the same PostgreSQL
+transaction. Do not wire sequential calls to the public quota/catalog/queue APIs as
+a pretend transaction. ICompressionWorkspaceFence must prevent stale workers/native
+children from reopening or modifying an attempt before abandonment. No default
+implementation for either boundary. Module activation is fail-closed without both.

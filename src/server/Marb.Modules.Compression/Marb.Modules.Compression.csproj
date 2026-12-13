@@ -8,6 +8,8 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../Marb.Contracts/Marb.Contracts.csproj" />
     <ProjectReference Include="../Marb.Core/Marb.Core.csproj" />
+    <ProjectReference Include="../Marb.Persistence/Marb.Persistence.csproj" />
+    <EmbeddedResource Include="Migrations/*.sql" />
     <ProjectReference Include="../Marb.Workers.Media/Marb.Workers.Media.csproj" />
   </ItemGroup>
 </Project>

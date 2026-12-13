@@ -46,7 +46,7 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
     {
         await using var scope = scopes.CreateAsyncScope();
         var sp = scope.ServiceProvider;
-        var coordinator = sp.GetService<ICompressionCoordinator>();
+        var coordinator = CompressionModule.ResolveCoordinator(sp);
         var source = CompressionModule.ResolveSource(sp);
         var queue = sp.GetService<IJobQueue>();
         var workload = sp.GetService<IWorkloadPolicy>();
@@ -67,6 +67,8 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
             if (decision == RecoveryDecision.ActiveOrUnknown) continue;
             await CleanupAsync(store, coordinator, intent, decision == RecoveryDecision.Committed, ct);
         }
+        if (coordinator is ICompressionMaintenance maintenance)
+            await maintenance.ReconcileAdmissionsAsync(16, ct);
         if (!await signal.MayContinueAsync(ct)) return;
         var permit = await workload.TryAcquireAsync(CompressionOperations.Workload, 0, ct);
         if (permit is null) return;
@@ -187,7 +189,7 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
                     throw new CompressionFailure("lease_lost");
                 commitStarted = true;
                 var result = await coordinator.CommitAsync(lease, payload, budget,
-                    sealedArtifact.Reference, artifact.Receipt, operation.Token);
+                    sealedArtifact.Reference, artifact.Receipt, sealedArtifact.AccountedBytes, operation.Token);
                 if (result.JobId != lease.Job.Id || result.OriginalAssetId != payload.AssetId ||
                     result.DerivativeAssetId == Guid.Empty || !result.OriginalRetained ||
                     result.Receipt != artifact.Receipt)

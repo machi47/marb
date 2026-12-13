@@ -15,7 +15,7 @@ public static class CompressionOperations
 public sealed record CompressionRequest(OwnerScope Scope, Guid AssetId, CompressionSpec Policy);
 public sealed record CompressionJobPayload(Guid AssetId, long AssetVersion, long SourceBytes,
     string SourceSha256, Guid RequestingUserId, Guid RequestingDeviceId, Guid RequestingSessionId,
-    CompressionSpec Policy);
+    CompressionSpec Policy, Guid AdmissionId = default);
 public sealed record CompressionAdmission(Guid OriginalAssetId, bool OriginalRetained, Job? Job);
 public sealed record CompressionResult(Guid JobId, Guid OriginalAssetId, Guid DerivativeAssetId,
     ArtifactReceipt Receipt, bool OriginalRetained);
@@ -73,7 +73,7 @@ public interface ICompressionCoordinator
     /// Serialize shared job completion/cancellation with the commit (same transaction or an
     /// accepted commit-intent barrier). A job must not become Cancelled after a committed result.
     Task<CompressionResult> CommitAsync(JobLease lease, CompressionJobPayload payload,
-        AttemptBudget budget, string providerReference, ArtifactReceipt receipt, CancellationToken ct);
+        AttemptBudget budget, string providerReference, ArtifactReceipt receipt, long accountedBytes, CancellationToken ct);
 
     /// This lookup is internal, scoped; the worker must use it before retrying publication.
     /// A committed outcome has been validated/charged and is immutable.

@@ -29,6 +29,10 @@ public sealed class CompressionModule : IMarbModule
         services.TryAddSingleton(configuration.GetSection("Compression:Storage").Get<CompressionStorageOptions>() ?? new());
         services.TryAddSingleton(configuration.GetSection("Compression:Native").Get<NativeToolchain>() ?? new());
         services.TryAddSingleton<CompressionCapabilitySnapshot>();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton(CompressionPublicationJournal.Migration());
+        services.TryAddSingleton<CompressionPublicationJournal>();
+        services.TryAddScoped<DurableCompressionCoordinator>();
         // No default native runner. Host supplies isolated INativeProcessRunner and
         // optionally ISeekableNativeProcessRunner on the same service instance.
         services.AddHostedService<CompressionWorker>();
@@ -54,6 +58,21 @@ public sealed class CompressionModule : IMarbModule
             ? null : new NativeCodec(new(runner, pins, limits), limits);
     }
 
+    // The built-in coordinator is activated only when both approved cross-owner
+    // publication and host quiescence adapters are present. No unsafe fallback.
+    internal static ICompressionCoordinator? ResolveCoordinator(IServiceProvider sp)
+    {
+        var external = sp.GetService<ICompressionCoordinator>();
+        if (external is not null) return external;
+        if (sp.GetService<ICompressionPublicationTransaction>() is null ||
+            sp.GetService<ICompressionWorkspaceFence>() is null ||
+            sp.GetService<Npgsql.NpgsqlDataSource>() is null ||
+            sp.GetService<IJobQueue>() is null || sp.GetService<IQuotaReservations>() is null ||
+            sp.GetService<IAssetCatalog>() is null || sp.GetService<IResourceAuthorizer>() is null)
+            return null;
+        return sp.GetRequiredService<DurableCompressionCoordinator>();
+    }
+
     // Source providers are optional; no default path-based reader is registered.
     // Composition may register a full ICompressionSource or individual owned readers.
     internal static ICompressionSource? ResolveSource(IServiceProvider sp)
@@ -73,7 +92,7 @@ public sealed class CompressionModule : IMarbModule
         var limits = sp.GetRequiredService<ProcessingLimits>();
         var storage = sp.GetRequiredService<CompressionStorageOptions>();
         bool catalog = sp.GetService<IAssetCatalog>() is not null;
-        bool integration = catalog && sp.GetService<ICompressionCoordinator>() is not null &&
+        bool integration = catalog && ResolveCoordinator(sp) is not null &&
             ResolveSource(sp) is not null && sp.GetService<IJobQueue>() is not null &&
             sp.GetService<IQuotaReservations>() is not null && sp.GetService<IWorkloadPolicy>() is not null &&
             sp.GetService<ICompressionWorkloadSignal>() is not null && !string.IsNullOrWhiteSpace(storage.RootPath) &&
@@ -129,7 +148,7 @@ public sealed class CompressionModule : IMarbModule
         var payload = new CompressionJobPayload(asset.Id, asset.Version, asset.LogicalSizeBytes,
             asset.ContentHash!, principal.UserId, principal.DeviceId, principal.SessionId, request.Policy);
         long temporary = checked(asset.LogicalSizeBytes + request.Policy.MaxOutputBytes + CompressionArtifactStore.MetadataBudget);
-        var coordinator = sp.GetRequiredService<ICompressionCoordinator>();
+        var coordinator = ResolveCoordinator(sp) ?? throw new MarbException(503, "compression_unavailable", "Compression is unavailable.");
         var job = await coordinator.AdmitAsync(principal, request.Scope, payload, key, temporary,
             request.Policy.MaxOutputBytes + CompressionArtifactStore.MetadataBudget, http.RequestAborted);
         if (job.Id == Guid.Empty || job.OwnerScope != request.Scope || job.Type != CompressionOperations.JobType)
@@ -143,7 +162,7 @@ public sealed class CompressionModule : IMarbModule
         var scope = new OwnerScope(householdId, kind, scopeId);
         await ModuleComposition.RequireScopeAsync(http, scope, "jobs.read", jobId);
         var sp = http.RequestServices;
-        var coordinator = sp.GetService<ICompressionCoordinator>() ??
+        var coordinator = ResolveCoordinator(sp) ??
             throw new MarbException(503, "compression_unavailable", "Compression is unavailable.");
         var queue = sp.GetService<IJobQueue>() ??
             throw new MarbException(503, "jobs_unavailable", "Jobs are unavailable.");
@@ -175,7 +194,7 @@ public sealed class CompressionModule : IMarbModule
         var sp = http.RequestServices;
         var queue = sp.GetService<IJobQueue>() ??
             throw new MarbException(503, "jobs_unavailable", "Jobs are unavailable.");
-        var coordinator = sp.GetService<ICompressionCoordinator>() ??
+        var coordinator = ResolveCoordinator(sp) ??
             throw new MarbException(503, "compression_unavailable", "Compression is unavailable.");
         var job = await queue.GetAsync(scope, jobId, http.RequestAborted);
         if (job is null || job.OwnerScope != scope || job.Type != CompressionOperations.JobType)
