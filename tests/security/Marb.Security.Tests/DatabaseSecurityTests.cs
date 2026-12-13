@@ -44,7 +44,7 @@ public sealed class DatabaseSecurityTests
         await using var source=NpgsqlDataSource.Create(connection);
         await using(var check=source.CreateCommand("SELECT to_regnamespace('marb_core') IS NULL AND to_regnamespace('marb_identity') IS NULL AND to_regnamespace('marb_quotas') IS NULL"))
             Assert.True((bool)(await check.ExecuteScalarAsync(ct))!,"Database must be fresh.");
-        var migrations=new[]{MigrationRunner.CoreMigration(),IdentityDb.Migration(),ResourceAuthorization.Migration(),QuotaLedger.Migration()};
+        var migrations=new[]{MigrationRunner.CoreMigration(),IdentityDb.Migration(),ResourceAuthorization.Migration(),ProviderCredentialStore.OwnershipMigration(),QuotaLedger.Migration()};
         await Task.WhenAll(Enumerable.Range(0,3).Select(_=>new MigrationRunner(source).ApplyAsync(migrations,ct)));
         var clock=new ManualClock();
         var db=new IdentityDb(source);
@@ -121,6 +121,13 @@ public sealed class DatabaseSecurityTests
         await Fails(403,()=>bindings.ResolveAsync(memberP,a,"nextcloud","files.read",asset.Id,ct));
         await bindings.RevokeAsync(ownerP,a,"nextcloud",ct);
         await Fails(503,()=>bindings.ResolveAsync(ownerP,a,"nextcloud","files.read",asset.Id,ct));
+        await Fails(409,()=>bindings.StoreAsync(ownerP,b,"nextcloud","synthetic-provider-owner",secret,ct));
+        await Fails(409,()=>bindings.StoreAsync(ownerP,a,"nextcloud","another-provider-account",secret,ct));
+        var newSecret=IdentityRules.NewToken();
+        await bindings.StoreAsync(ownerP,a,"nextcloud","synthetic-provider-owner",newSecret,ct);
+        Assert.Equal(newSecret,(await bindings.ResolveAsync(ownerP,a,"nextcloud","files.read",asset.Id,ct)).Secret);
+        await Fails(403,()=>bindings.ResolveAsync(ownerP,a,"nextcloud","photos.read",asset.Id,ct));
+        await bindings.RevokeAsync(ownerP,a,"nextcloud",ct);
         // Disabling then re-enabling a grantee must not restore previous access.
         await auth.CreateGrantAsync(ownerP,asset.Id,memberP.UserId,"files.read",TimeSpan.FromMinutes(10),Guid.NewGuid(),ct);
         await identity.SetUserStateAsync(ownerP,memberP.UserId,"member",true,ct);

@@ -1,8 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
-  <ItemGroup>
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <ProjectReference Include="../Marb.Modules.Identity.csproj" />
-    <ProjectReference Include="../../Marb.Modules.Networking/Gateway/Marb.Modules.Networking.Gateway.csproj" />
-  </ItemGroup>
-</Project>

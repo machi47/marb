@@ -15,6 +15,7 @@ public sealed class AuthorizationModule:IMarbModule
     public void RegisterServices(IServiceCollection services,IConfiguration configuration)
     {
         services.AddSingleton(ResourceAuthorization.Migration());
+        services.AddSingleton(ProviderCredentialStore.OwnershipMigration());
         services.AddScoped<ResourceAuthorization>();
         services.AddScoped<IResourceAuthorizer>(s=>s.GetRequiredService<ResourceAuthorization>());
         services.AddScoped<ProviderCredentialStore>();
