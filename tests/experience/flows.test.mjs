@@ -10,11 +10,12 @@ const root=fileURLToPath(new URL('../../',import.meta.url));
 const output=mkdtempSync(join(tmpdir(),'marb-flow-test-'));
 after(()=>rmSync(output,{recursive:true,force:true}));
 const source=resolve(root,'apps/web/src/lib');
-execFileSync('tsc',['--strict','--target','es2022','--module','commonjs','--lib','es2022,dom','--outDir',output,...['api/types','api/transport','api/file-operations','shell/pairing-flow'].map(p=>join(source,p+'.ts'))],{stdio:'inherit'});
+execFileSync('tsc',['--strict','--target','es2022','--module','commonjs','--lib','es2022,dom','--outDir',output,...['api/types','api/transport','api/file-operations','api/feature-transport','shell/pairing-flow'].map(p=>join(source,p+'.ts'))],{stdio:'inherit'});
 const require=createRequire(import.meta.url);
 const {PairingFlow}=require(join(output,'shell/pairing-flow.js'));
 const {GatewayClient}=require(join(output,'api/transport.js'));
 const {filesActions,MAX_BROWSER_FILE}=require(join(output,'api/file-operations.js'));
+const {mediaActions}=require(join(output,'api/feature-transport.js'));
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const start=Date.parse('2026-12-01T00:00:00Z'),expiresAt=new Date(start+300000).toISOString();
 const offer={pairingId:id(1),serverId:id(2),origin:'https://example.test',fingerprint:'a'.repeat(64),secret:'b'.repeat(64),expiresAt};
@@ -84,4 +85,32 @@ test('Drive exports exact ETag and length as an attachment only',async()=>{
   const api=new GatewayClient(async(path,init)=>{assert.equal(path,'/api/v1/files/content?locator=file-token');assert.equal(init.headers['If-Match'],entry.etag);return new Response(new Uint8Array([1,2,3,4,5]),{headers:{etag:entry.etag,'content-length':'5','content-type':'text/html'}});},'test');
   await filesActions(api,session.signal,decode,hash,(blob,name)=>saved={blob,name}).download(entry,session.signal);
   assert.equal(saved.name,entry.name);assert.equal(saved.blob.type,'application/octet-stream');assert.deepEqual(new Uint8Array(await saved.blob.arrayBuffer()),new Uint8Array([1,2,3,4,5]));session.abort();api.close();
+});
+
+test('current lane06 original-media download uses the authenticated bounded gateway route',async()=>{
+  const session=new AbortController(),action=new AbortController(),ref='a'.repeat(24),calls=[];
+  const api=new GatewayClient(async(path,init)=>{
+    calls.push(path);assert.equal(init.headers.Authorization,'Bearer synthetic');assert.equal(init.credentials,'omit');assert.equal(init.redirect,'error');
+    return new Response(new Uint8Array([1,2,3]),{headers:{'content-type':'video/mp4','content-length':'3'}});
+  },'synthetic');
+  const ops=mediaActions(api,session.signal);
+  assert.equal(ops.supportsOriginalDownloads,true);assert.equal(ops.mountHls,undefined);
+  const path='/api/v1/media/items/'+ref+'/download';
+  assert.deepEqual(new Uint8Array(await (await ops.fetch(path,action.signal)).arrayBuffer()),new Uint8Array([1,2,3]));
+  for(const bad of [path+'?token=x','https://elsewhere.test'+path,'/api/v1/media/items/short/download','/api/v1/media/items/'+ref+'/progress']){
+    await assert.rejects(ops.fetch(bad,action.signal));
+  }
+  assert.deepEqual(calls,[path]);
+  session.abort();await assert.rejects(ops.fetch(path,action.signal));assert.equal(calls.length,1);api.close();
+});
+test('media download 401 purges the session; oversized response is rejected before buffering',async()=>{
+  const session=new AbortController(),ref='a'.repeat(24),path='/api/v1/media/items/'+ref+'/download';
+  let denied=false,invalidations=0;
+  const api=new GatewayClient(async()=>denied?new Response(null,{status:401}):
+    new Response(new Uint8Array([1]),{headers:{'content-length':String(128*1024*1024+1)}}),'synthetic');
+  api.onAuthorizationLost(()=>invalidations++);
+  const ops=mediaActions(api,session.signal);
+  await assert.rejects(ops.fetch(path,session.signal));assert.equal(invalidations,0);
+  denied=true;await assert.rejects(ops.fetch(path,session.signal));assert.equal(invalidations,1);
+  session.abort();api.close();
 });

@@ -11,6 +11,7 @@ import 'composition.dart';
 import 'feature_registry.dart';
 import 'native_drive.dart';
 import 'native_documents.dart';
+import 'network_panel.dart';
 
 void main(){WidgetsFlutterBinding.ensureInitialized();runApp(MarbApp(port:createConnectionPort(),features:createFeatureRegistry()));}
 class MarbApp extends StatefulWidget {
@@ -194,11 +195,15 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
       for(final u in data)ListTile(title:Text(u.displayName),subtitle:Text('${u.username} · ${u.role} · ${u.disabled?'Disabled':'Enabled'}')),
     ]),'Member list unavailable.')),
     if(controller.context!=null&&{CapabilityState.available,CapabilityState.degraded}.contains(_featureState('networking')))
-      DevicePanel(key:ValueKey('devices:${controller.epoch}'),feature:controller.context!),
+      ...[
+        NetworkPanel(key:ValueKey('network:${controller.epoch}'),feature:controller.context!,
+          onIdentityMismatch:(){drive.clear();controller.lock(retainSelection:true,message:'Unexpected server identity. Verify the trusted server before reconnecting.');}),
+        DevicePanel(key:ValueKey('devices:${controller.epoch}'),feature:controller.context!),
+      ],
     if(controller.user?.role=='admin'&&controller.context!=null&&{CapabilityState.available,CapabilityState.degraded}.contains(_featureState('host')))
       HostPanel(key:ValueKey('host:${controller.epoch}'),feature:controller.context!)
     else const MarbPanel(title:'Host and workload profiles',child:Text('A verified household administrator session and available host adapter are required.')),
-    _feature('identity','Household administration'),_feature('compression','Compression preferences'),_feature('backups','Protection and recovery'),_feature('networking','Devices and connections'),
+    _feature('identity','Household administration'),_feature('compression','Compression preferences'),_feature('backups','Protection and recovery'),
   ];
   @override Widget build(BuildContext context)=>ListenableBuilder(listenable:controller,builder:(context,child){
     return LayoutBuilder(builder:(context,constraints){
