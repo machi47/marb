@@ -56,6 +56,12 @@ public sealed class FilesModule : IMarbModule
         group.MapGet("/search",async (string q,string? folder,string? cursor,int? limit,FilesAccess access,CancellationToken ct)=>
             await access.PageAsync(await access.GetAsync("files.read",ct),folder,q,cursor,limit,ct));
         group.MapGet("/content",DownloadAsync);
+        group.MapGet("/item",async(string locator,FilesAccess access,CancellationToken ct)=>
+        {
+            var context=await access.GetAsync("files.read",ct);
+            var item=await access.ResolveAsync(context,locator,"files.read",false,ct);
+            return await access.CatalogEntryAsync(context,item,ct);
+        });
         group.MapGet("/shared/{ownerId:guid}/{assetId:guid}",SharedMetadataAsync);
         group.MapGet("/shared/{ownerId:guid}/{assetId:guid}/content",SharedDownloadAsync);
         group.MapGet("/versions",async(string locator,VersionService service,CancellationToken ct)=>await service.ListAsync(locator,ct));

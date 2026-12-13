@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { mkdir, lstat, realpath, open, readdir, rename, link, unlink } from 'node:fs/promises';
-import { resolve, dirname, join, isAbsolute } from 'node:path';
+import { resolve, dirname, join, isAbsolute, relative, sep } from 'node:path';
 import { createHash, createHmac, createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { Transform, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -35,6 +35,23 @@ export async function trustedRoot(path, privateMode=false) {
   const st=await lstat(absolute);
   if(privateMode&&process.platform!=='win32'&&(st.mode&0o077)!==0)throw Error('Private root must be owner-only');
   return absolute;
+}
+// Fail closed after an unclean exit: only a local operator who verified no
+// writer is running may remove a stale lock. No timestamp-based lease theft.
+export async function acquireSyncLock(drive,stateRoot) {
+  drive=await trustedRoot(drive);stateRoot=await trustedRoot(stateRoot,true);
+  const inside=(a,b)=>{const r=relative(a,b);return r===''||(!isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+sep));};
+  if(inside(drive,stateRoot)||inside(stateRoot,drive))throw Error('Drive and private state roots must be disjoint');
+  const path=join(drive,'.marb-sync-lock');
+  const fd=await open(path,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|NOFOLLOW,0o600);
+  let identity;
+  try{await fd.writeFile(JSON.stringify({pid:process.pid,createdAt:new Date().toISOString()}));await fd.sync();identity=await fd.stat({bigint:true});await fsyncDir(drive);}
+  catch(e){await fd.close();await remove(path);throw e;}
+  let closed=false;
+  return async()=>{if(closed)return;closed=true;await fd.close();const current=await maybeStat(path);
+    if(!current||current.dev!==identity.dev||current.ino!==identity.ino)throw Error('Sync lock changed; refusing cleanup');
+    await unlink(path);await fsyncDir(drive);
+  };
 }
 export async function safePath(root, logical, allowMissingLeaf=false) {
   portablePath(logical);

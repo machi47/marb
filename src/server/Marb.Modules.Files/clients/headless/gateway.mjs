@@ -38,6 +38,7 @@ export class Gateway {
     const u=new URL(path,this.#origin);if(u.origin!==this.#origin||!u.pathname.startsWith('/api/v1/'))throw Error('Invalid gateway origin');
     const active=AbortSignal.any([this.#lifetime.signal,AbortSignal.timeout(timeout),...(signal?[signal]:[])]);
     const response=await this.fetcher(u,{method,headers:{...headers,Authorization:'Bearer '+this.#bearer,'Cache-Control':'no-store'},body,signal:active,redirect:'error',cache:'no-store'});
+    if(active.aborted||response.redirected){await response.body?.cancel();throw Error('Gateway request cancelled or redirected');}
     if(!response.ok){await response.body?.cancel();throw new HttpError(response.status);}
     return response;
   }
@@ -47,10 +48,11 @@ export class Gateway {
     const reader=response.body?.getReader();if(!reader)throw Error('Missing response');
     const chunks=[];let bytes=0;
     try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>MAX_JSON)throw Error('Gateway JSON limit');chunks.push(Buffer.from(value));}
-      return JSON.parse(Buffer.concat(chunks,bytes).toString('utf8'));
+      return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,bytes)));
     }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   }
   async verify(signal){
+    this.#verified=false;
     const [server,user]=await Promise.all([this.#json('/api/v1/server',{signal,unverified:true}),this.#json('/api/v1/auth/me',{signal,unverified:true})]);
     if(typeof server?.id!=='string'||typeof user?.userId!=='string'||server.id.toLowerCase()!==this.serverId.toLowerCase()||user.userId.toLowerCase()!==this.userId.toLowerCase()||user.disabled!==false)throw Error('Gateway identity mismatch');
     this.#verified=true;
@@ -137,6 +139,8 @@ export class Gateway {
       current=await attempt(async()=>uploadStatus(await this.#json('/api/v1/files/uploads/'+saved.id+'/complete',{method:'POST',signal,timeout:3600000}),before.size));
     }
     if(current.id!==saved.id||current.state!=='complete'||current.file.name!==name)throw Error('Upload needs reconciliation');
-    await state.save(recordId,{...saved,offset:before.size,complete:true});return entry(current.file);
+    const published=entry(await this.#json('/api/v1/files/item?'+new URLSearchParams({locator:current.file.locator}),{signal}));
+    if(published.directory||published.id!==current.file.id||published.etag!==current.file.etag||published.name!==name||published.sizeBytes!==before.size)throw Error('Completed upload no longer matches current file; review required');
+    await state.save(recordId,{...saved,offset:before.size,complete:true});return published;
   }
 }
