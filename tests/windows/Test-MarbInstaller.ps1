@@ -100,6 +100,60 @@ try {
         try { [void](Assert-MarbTailscaleMsiIdentity $msi '1.106.4') } catch { $rejected=$true }
         if (-not $rejected) { throw 'Wrong native MSI version accepted.' }
     }
+    # Real scheduler COM and ACL semantics, in disposable elevated Windows CI only
+    # (or explicit local opt-in). No Marb task, WSL distro, user account or data touched.
+    if (($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_OS -eq 'Windows') -or
+        $env:MARB_RUN_WINDOWS_ADMIN_FIXTURES -eq '1') {
+        Assert-MarbAdmin
+        $delegated=Join-Path $fixture 'delegated'
+        Initialize-MarbDirectory $delegated
+        $users=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+        Set-MarbDelegatedDirectory $delegated $users 'ReadAndExecute'
+        Set-MarbDelegatedDirectory $delegated $users 'ReadAndExecute'
+        $rejected=$false
+        $acl=Get-Acl -LiteralPath $delegated
+        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+        Set-Acl -LiteralPath $delegated -AclObject $acl
+        try { Set-MarbDelegatedDirectory $delegated $users 'ReadAndExecute' } catch { $rejected=$true }
+        if (-not $rejected) { throw 'Broader preexisting delegated ACL was accepted.' }
+        # Reset only our synthetic directory before cleanup.
+        Set-Acl -LiteralPath $delegated -AclObject (New-MarbAcl)
+
+        $taskName='Marb-CI-'+[Guid]::NewGuid().ToString('N')
+        $action=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument '-NoLogo -NoProfile -NonInteractive -Command "Start-Sleep -Seconds 12"'
+        $principal=New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Limited
+        $settings=New-ScheduledTaskSettingsSet -Disable -ExecutionTimeLimit ([TimeSpan]::FromMinutes(1)) -MultipleInstances IgnoreNew
+        $created=$false
+        try {
+            Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Principal $principal -Settings $settings -ErrorAction Stop | Out-Null
+            $created=$true
+            if ([string](Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -ne 'Disabled' -or
+                (Get-MarbWslInstanceCount $taskName) -ne 0) { throw 'New disabled task not quiescent.' }
+            Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+            Start-ScheduledTask -TaskName $taskName -TaskPath '\'
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            while ((Get-MarbWslInstanceCount $taskName) -eq 0 -and $timer.Elapsed.TotalSeconds -lt 10) {
+                Start-Sleep -Milliseconds 200
+            }
+            if ((Get-MarbWslInstanceCount $taskName) -ne 1) { throw 'Running task instance not observed.' }
+            Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+            # Never infer quiescence from the disabled state: a running action can outlive it.
+            $timer.Restart()
+            while ((Get-MarbWslInstanceCount $taskName) -ne 0 -and $timer.Elapsed.TotalSeconds -lt 25) {
+                Start-Sleep -Milliseconds 200
+            }
+            if ((Get-MarbWslInstanceCount $taskName) -ne 0 -or
+                [string](Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -ne 'Disabled') {
+                throw 'Disabled task did not become quiescent.'
+            }
+            Write-Output 'Actual temporary Windows Task Scheduler and delegated ACL fixtures passed.'
+        } finally {
+            if ($created) {
+                Stop-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
+                Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
+            }
+        }
+    }
     Write-Output 'PowerShell syntax and isolated manifest/copy/ZIP fixtures passed.'
 } finally {
     # Only the freshly generated test fixture, not an installation or user data.

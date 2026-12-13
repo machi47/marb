@@ -380,7 +380,7 @@ function Resolve-MarbWslTaskBinding($Task,$Journal) {
     $matched[0]
 }
 function Get-MarbWslInstanceCount([string]$TaskName = 'MarbWslRuntime') {
-    if ($TaskName -notmatch '^[A-Za-z0-9_.-]{1,80}
+    if ($TaskName -notmatch '^[A-Za-z0-9_.-]{1,80}$') { throw 'Invalid task name.' }
     $scheduler=New-Object -ComObject 'Schedule.Service'
     $folder=$null; $registered=$null; $instances=$null
     try {
@@ -422,76 +422,6 @@ function Set-MarbDelegatedDirectory([string]$Path,[Security.Principal.SecurityId
     }
     $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($Sid,$Rights,'ContainerInherit,ObjectInherit','None','Allow'))
     Set-Acl -LiteralPath $Path -AclObject $acl
-}
-function Test-MarbWslStopAck($Request,$Ack) {
-    return ($null -ne $Request -and $null -ne $Ack -and $Request.nonce -match '^[a-f0-9]{32}$' -and
-        $Ack.nonce -ceq $Request.nonce -and $Ack.stopped -is [bool] -and $Ack.stopped)
-}
-function Request-MarbWslStop {
-    $paths=Get-MarbPaths
-    $journal=Read-MarbWslBinding $paths
-    $task=Get-MarbWslTask
-    if ($null -eq $task) {
-        if ($null -ne $journal.active -or $null -ne $journal.pending) {
-            throw 'Owned WSL binding exists but task is missing; runtime stop cannot be certified.'
-        }
-        return
-    }
-    [void](Resolve-MarbWslTaskBinding $task $journal)
-    $stopPath=Join-Path $paths.WslControl 'stop.json'
-    $ackPath=Join-Path $paths.WslStatus 'stopped.json'
-    # An already disabled, quiesced task need not be restarted just to repeat an uninstall.
-    if ([string]$task.State -eq 'Disabled' -and (Get-MarbWslInstanceCount) -eq 0) {
-        try {
-            if (Test-MarbWslStopAck (Read-MarbJson $stopPath 4096) (Read-MarbJson $ackPath 4096)) { return }
-        } catch { Write-Verbose 'No valid prior stop acknowledgement.' }
-    }
-    $request=@{nonce=[Guid]::NewGuid().ToString('N')}
-    Write-MarbJson $stopPath $request
-    Enable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
-    Start-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\' -ErrorAction Stop
-    $timer=[Diagnostics.Stopwatch]::StartNew()
-    do {
-        $acked=$false
-        try { $acked=Test-MarbWslStopAck $request (Read-MarbJson $ackPath 4096) }
-        catch { Write-Verbose 'Waiting for WSL stop acknowledgement.' }
-        if ($acked) {
-            # Keep the stop sentinel present even if a periodic trigger raced this check.
-            # Disable scheduling, then independently wait for *all* registered instances.
-            $current=Get-MarbWslTask
-            if ($null -eq $current) { throw 'WSL task disappeared during stop.' }
-            [void](Resolve-MarbWslTaskBinding $current $journal)
-            Disable-ScheduledTask -InputObject $current -ErrorAction Stop | Out-Null
-            while ($timer.Elapsed.TotalSeconds -lt 1450) {
-                $current=Get-MarbWslTask
-                if ($null -eq $current) { throw 'WSL task disappeared during stop.' }
-                [void](Resolve-MarbWslTaskBinding $current $journal)
-                if ([string]$current.State -eq 'Disabled' -and (Get-MarbWslInstanceCount) -eq 0) { return }
-                Start-Sleep -Seconds 2
-            }
-            break
-        }
-        Start-Sleep -Seconds 2
-    } while ($timer.Elapsed.TotalSeconds -lt 1450)
-    throw 'WSL stop not confirmed. Data, stop sentinel and bindings retained; retry or inspect locally.'
-}
-Export-ModuleMember -Function *-Marb*
-) { throw 'Invalid task name.' }
-    $scheduler=New-Object -ComObject 'Schedule.Service'
-    $folder=$null; $registered=$null; $instances=$null
-    try {
-        $scheduler.Connect()
-        $folder=$scheduler.GetFolder('\')
-        $registered=$folder.GetTask('MarbWslRuntime')
-        $instances=$registered.GetInstances(0)
-        [int]$instances.Count
-    } finally {
-        foreach ($item in @($instances,$registered,$folder,$scheduler)) {
-            if ($null -ne $item -and [Runtime.InteropServices.Marshal]::IsComObject($item)) {
-                [void][Runtime.InteropServices.Marshal]::ReleaseComObject($item)
-            }
-        }
-    }
 }
 function Test-MarbWslStopAck($Request,$Ack) {
     return ($null -ne $Request -and $null -ne $Ack -and $Request.nonce -match '^[a-f0-9]{32}$' -and
