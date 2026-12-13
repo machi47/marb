@@ -103,26 +103,16 @@ def android_scaffold(work, output, generated):
     app = work / "apps/mobile/app"
     if not (app / "pubspec.yaml").is_file():
         raise ValueError("Flutter app missing")
-    # Preserve every authored platform file; copy only missing Flutter template files.
-    with tempfile.TemporaryDirectory(prefix="marb-android-template-") as tmp:
-        template = Path(tmp) / "marb_app"
-        execute(["flutter", "create", "--no-pub", "--platforms=android", "--org", "io.marb",
-                 "--project-name", "marb_app", str(template)], app, output, "create-android-template", 300)
-        for source in sorted((template / "android").rglob("*")):
+    # Use the experience owner's authoritative platform bootstrap.
+    execute([sys.executable, "-B", "tool/bootstrap_platforms.py"], app, output, "owner-platform-bootstrap", 300)
+    for platform in ("android", "ios"):
+        for source in sorted((app / platform).rglob("*")):
             if not source.is_file() or source.is_symlink():
                 continue
-            relative = source.relative_to(template)
-            if any(x in (".gradle", "build", "local.properties", "key.properties", ".idea") for x in relative.parts):
+            relative = source.relative_to(app / platform)
+            if any(x in (".gradle", "build", "local.properties", "key.properties", ".idea", "Pods", ".symlinks") for x in relative.parts) or source.suffix == ".iml":
                 continue
-            target = app / relative
-            if target.exists():
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-            if target.name == "gradlew":
-                target.chmod(0o755)
-            record_file(work, output, target.relative_to(work).as_posix(), generated)
-    execute([sys.executable, "tool/compose_features.py"], app, output, "compose-mobile", 60)
+            record_file(work, output, source.relative_to(work).as_posix(), generated)
     for rel in ("apps/mobile/app/pubspec.yaml", "apps/mobile/app/lib/feature_registry.dart"):
         record_file(work, output, rel, generated)
     # Exact pub solver; do not override peer pins or synthesize a lock.
@@ -155,8 +145,17 @@ def overlay_commit(work, report, generated):
 def linux_host(work, output):
     if sys.platform != "linux":
         raise ValueError("Linux host profile requires Linux")
-    execute(["sudo", "-n", sys.executable, "-m", "unittest", "discover", "-s", "tests/linux", "-v"],
+    execute(["sudo", "-n", "env", "PYTHONDONTWRITEBYTECODE=1", sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/linux", "-v"],
             work, output, "linux-host-unit-root", 240)
+    role_test = work / "tests/linux/qualify_core_role.py"
+    if role_test.is_file():
+        execute(["sudo", "-n", "env", "PYTHONDONTWRITEBYTECODE=1", sys.executable, "-B",
+                 str(role_test), "--disposable-container", "--pull", "--require-security"],
+                work, output, "real-core-security-db-role", 420)
+    receiver_test = work / "tests/backup/test_receiver.py"
+    if receiver_test.is_file():
+        execute([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests/backup", "-p", "test_receiver.py", "-v"],
+                work, output, "backup-receiver", 180)
     # Real filesystem clone/rollback tests are included; never run the installer on the CI host.
     execute([sys.executable, str(ROOT / "build/host_qualify.py"), "--root", str(work),
              "--output", str(output / "host")], work, output, "host-qualification", 1200)

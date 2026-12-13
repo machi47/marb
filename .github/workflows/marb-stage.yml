@@ -22,6 +22,8 @@ jobs:
           - {os: windows-2025, stage: security, group: dotnet}
           - {os: windows-2025, stage: host, group: dotnet}
           - {os: ubuntu-24.04, stage: host, group: linux-host}
+          - {os: ubuntu-24.04, stage: full, group: dotnet}
+          - {os: windows-2025, stage: full, group: dotnet}
           - {os: ubuntu-24.04, stage: full, group: web}
           - {os: ubuntu-24.04, stage: full, group: android}
     runs-on: ${{ matrix.os }}
