@@ -91,9 +91,11 @@ List<Json> _tracks(Object? value){
 final class ImportJob {
   final String id, state;
   final double? progress;
+  final String? error;
   ImportJob.fromJson(Json json)
     : id = requiredString(json, 'id'), state = requiredString(json, 'state').toLowerCase(),
-      progress = (json['progress'] as num?)?.toDouble() {
+      progress = (json['progress'] as num?)?.toDouble(),
+      error = json['safeErrorCode'] is String ? json['safeErrorCode'] as String : null {
     jobPath(id);
     if (json['type'] != 'media.url_import' ||
         !['queued','running','succeeded','failed','cancelled'].contains(state) ||
