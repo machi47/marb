@@ -57,11 +57,15 @@ final class MediaLibrary {
 }
 final class MediaItem {
   final String id, name, type;
+  final String? overview;
+  final int? year;
   final int? durationTicks;
   final int resumeTicks;
   MediaItem.fromJson(Json json)
     : id = reference(json['id']), name = requiredString(json, 'name'),
       type = requiredString(json, 'type'),
+      overview = json['overview'] is String && (json['overview'] as String).length <= 32768 ? json['overview'] as String : null,
+      year = json['year'] is int && (json['year'] as int) >= 1800 && (json['year'] as int) <= 3000 ? json['year'] as int : null,
       durationTicks = json['durationTicks'] == null ? null : nonnegative(json, 'durationTicks'),
       resumeTicks = nonnegative(json, 'resumeTicks');
 }

@@ -27,7 +27,7 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
   List<VideoAudioTrack> _audioTracks=[];
   String? _library,_cursor,_jobCursor,_error,_importError,_status;
   bool _busy=false,_closed=false,_checking=false,_reporting=false,_consent=false;
-  int _epoch=0;
+  int _epoch=0,_section=0;
   VideoPlayerController? _player;
   StagedMedia? _stage;
   PlaybackPlan? _plan;
@@ -35,6 +35,7 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
   OfflineEntry? _offlinePlaying;
   Timer? _timer;
   final _url=TextEditingController();
+  final _search=TextEditingController();
   final _limit=TextEditingController(text:'256');
   final _hash=TextEditingController();
   ImportJob? _job;
@@ -81,10 +82,14 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
   Future<void> _loadLibraries(int generation)async{
     try{
       final libraries=await _client.libraries();
-      if(_live(generation))setState((){_libraries=libraries;_items=[];_library=null;_cursor=null;});
+      if(!_live(generation))return;
+      final selected=libraries.any((x)=>x.id==_library)?_library:libraries.isEmpty?null:libraries.first.id;
+      setState((){_libraries=libraries;_items=[];_library=selected;_cursor=null;});
+      if(selected!=null)await _fetchItems(generation,selected);
     }catch(_){if(_live(generation))setState(()=>_error='Media libraries unavailable. Check provider setup and access.');}
   }
-  Future<void> _loadItems(String id,{bool more=false})=>_run((generation)async{
+  Future<void> _loadItems(String id,{bool more=false})=>_run((generation)=>_fetchItems(generation,id,more:more));
+  Future<void> _fetchItems(int generation,String id,{bool more=false})async{
     final path=libraryPath(id)+(more&&_cursor!=null?'?cursor='+Uri.encodeQueryComponent(_cursor!):'');
     final page=object(await widget.context.api.get(path)),raw=page['items'];
     if(raw is! List||raw.length>100)throw const FormatException('Invalid library page');
@@ -93,7 +98,7 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
     if(_live(generation))setState((){
       _library=id;_items=more?[..._items,...items]:items;_cursor=cursor;
     });
-  });
+  }
 
   Future<void> _releasePlayer()async{
     final player=_player,stage=_stage,offline=_offlinePlaying;
@@ -305,20 +310,83 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
   });
   @override void dispose(){
     _closed=true;++_epoch;_timer?.cancel();WidgetsBinding.instance.removeObserver(this);
-    unawaited(_releasePlayer());_url.dispose();_limit.dispose();_hash.dispose();super.dispose();
+    unawaited(_releasePlayer());_url.dispose();_limit.dispose();_hash.dispose();_search.dispose();super.dispose();
   }
+  String _duration(MediaItem item){
+    final ticks=item.durationTicks;if(ticks==null||ticks<=0)return '';
+    final minutes=ticks~/600000000;
+    return minutes>=60?'${minutes~/60}h ${minutes%60}m':'${minutes}m';
+  }
+  String _metadata(MediaItem item)=>[if(item.year!=null)item.year.toString(),item.type,if(_duration(item).isNotEmpty)_duration(item)].join(' · ');
+  bool _resumable(MediaItem item)=>item.resumeTicks>0&&(item.durationTicks==null||item.resumeTicks<item.durationTicks!);
+  Widget _art(MediaItem item,{bool large=false}){
+    final c=Theme.of(context).colorScheme;
+    // No artwork endpoint is exposed by this gateway yet. Do not fetch provider
+    // URLs or disguise invented artwork as the household's actual media.
+    return ColoredBox(color:c.surfaceContainerHigh,child:Center(child:Icon(
+      item.type=='Audio'?Icons.music_note_rounded:Icons.movie_creation_outlined,
+      size:large?62:42,color:c.onSurfaceVariant)));
+  }
+  Widget _poster(MediaItem item,bool online){
+    final t=Theme.of(context);
+    return Material(key:ValueKey('media:${item.id}'),color:t.colorScheme.surfaceContainerLow,
+      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14),side:BorderSide(color:t.colorScheme.outlineVariant)),
+      clipBehavior:Clip.antiAlias,child:InkWell(onTap:_busy||!online?null:()=>_play(item),
+        child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Expanded(child:Stack(fit:StackFit.expand,children:[
+            _art(item),
+            if(!_busy&&online)const Positioned(bottom:8,right:8,child:CircleAvatar(
+              backgroundColor:Colors.black87,foregroundColor:Colors.white,child:Icon(Icons.play_arrow))),
+          ])),
+          if(_resumable(item)&&item.durationTicks!=null&&item.durationTicks!>0)
+            LinearProgressIndicator(value:(item.resumeTicks/item.durationTicks!).clamp(0.0,1.0).toDouble()),
+          Padding(padding:const EdgeInsets.fromLTRB(10,8,10,4),child:Text(item.name,
+            maxLines:2,overflow:TextOverflow.ellipsis,style:t.textTheme.titleSmall)),
+          Padding(padding:const EdgeInsets.symmetric(horizontal:10),child:Text(_metadata(item),
+            maxLines:1,overflow:TextOverflow.ellipsis,style:t.textTheme.bodySmall)),
+          if(widget.vault!=null)Align(alignment:Alignment.centerRight,child:IconButton(
+            tooltip:'Save offline',onPressed:_busy||!online?null:()=>_save(item),icon:const Icon(Icons.download_outlined))),
+          const SizedBox(height:8),
+        ])));
+  }
+  Widget _resume(MediaItem item,bool online){
+    final c=Theme.of(context).colorScheme;
+    return Card(clipBehavior:Clip.antiAlias,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      SizedBox(height:130,child:_art(item,large:true)),
+      Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Text(item.name,style:Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height:5),Text(_metadata(item),style:TextStyle(color:c.onSurfaceVariant)),
+        if(item.overview?.isNotEmpty==true)...[const SizedBox(height:8),Text(item.overview!,maxLines:3,overflow:TextOverflow.ellipsis)],
+        const SizedBox(height:12),
+        FilledButton.icon(onPressed:_busy||!online?null:()=>_play(item),icon:const Icon(Icons.play_arrow),label:const Text('Continue watching')),
+      ])),
+    ]));
+  }
+  Widget _empty(IconData icon,String title,String message)=>Padding(padding:const EdgeInsets.fromLTRB(28,46,28,34),
+    child:Column(children:[Icon(icon,size:64,color:Theme.of(context).colorScheme.onSurfaceVariant),
+      const SizedBox(height:14),Text(title,style:Theme.of(context).textTheme.headlineSmall,textAlign:TextAlign.center),
+      const SizedBox(height:8),Text(message,textAlign:TextAlign.center)]));
   @override Widget build(BuildContext context){
-    final player=_player,plan=_plan,job=_job;
+    final player=_player,plan=_plan,job=_job,theme=Theme.of(context);
     final online=!_closed&&_client.available;
-    return ListView(padding:const EdgeInsets.all(16),children:[
-      Row(children:[Expanded(child:Text('Media',style:Theme.of(context).textTheme.headlineMedium)),
-        IconButton(tooltip:'Refresh media and imports',onPressed:_busy||_closed?null:()=>_run((g)async{await _loadLibraries(g);await _loadImports(g);await _refreshOffline(g);}),icon:const Icon(Icons.refresh))]),
-      if(_error!=null)Text(_error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
-      if(_busy)const LinearProgressIndicator(),
-      if(_status!=null)Text(_status!),
-      if(!online)const Text('Paired media transfer unavailable.'),
-      const Text('Direct playback prepares a private local file (up to 2 GiB) using the paired connection. Native HLS streaming is not yet enabled.'),
-      if(player!=null)ValueListenableBuilder<VideoPlayerValue>(valueListenable:player,builder:(context,value,_)=>Column(children:[
+    final needle=_search.text.trim().toLowerCase();
+    final filtered=_items.where((i)=>needle.isEmpty||i.name.toLowerCase().contains(needle)).toList(growable:false);
+    final resume=needle.isEmpty?_items.where(_resumable).firstOrNull:null;
+    final largeText=MediaQuery.textScalerOf(context).scale(1)>=1.4;
+    return RefreshIndicator(onRefresh:()=>_run((g)async{await _loadLibraries(g);await _loadImports(g);await _refreshOffline(g);}),
+      child:CustomScrollView(physics:const AlwaysScrollableScrollPhysics(),slivers:[
+        SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.fromLTRB(16,6,16,12),child:Column(
+          crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            Wrap(spacing:8,runSpacing:6,children:[
+              for(final entry in [(0,'Library'),(1,'Downloads'),(2,'Imports')])
+                ChoiceChip(label:Text(entry.$2),selected:_section==entry.$1,onSelected:(_)=>setState(()=>_section=entry.$1)),
+            ]),
+            if(_error!=null)Padding(padding:const EdgeInsets.only(top:12),child:Text(_error!,style:TextStyle(color:theme.colorScheme.error))),
+            if(_busy)const Padding(padding:EdgeInsets.only(top:12),child:LinearProgressIndicator()),
+            if(_status!=null)Padding(padding:const EdgeInsets.only(top:8),child:Text(_status!)),
+            if(!online)const Padding(padding:EdgeInsets.only(top:10),child:Text('Connect your home computer to play or download media.')),
+          ]))),
+        if(player!=null)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),child:ValueListenableBuilder<VideoPlayerValue>(valueListenable:player,builder:(context,value,_)=>Column(children:[
         Text(_playing?.name??_offlinePlaying?.title??'Media'),
         if(value.isInitialized)AspectRatio(aspectRatio:value.aspectRatio>0?value.aspectRatio:16/9,child:VideoPlayer(player)),
         if(value.caption.text.isNotEmpty)Text(value.caption.text,textAlign:TextAlign.center),
@@ -339,22 +407,62 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
           for(final track in plan.tracks.where((t)=>t['subtitleUrl']!=null))
             TextButton(onPressed:_busy?null:()=>_subtitle(track),child:Text(track['name']?.toString()??track['language']?.toString()??'Subtitle')),
         ]),
-      ])),
-      Wrap(spacing:8,runSpacing:8,children:[for(final library in _libraries)
-        ChoiceChip(label:Text(library.name+' · '+(library.scope=='PrivateUser'?'Private':'Household')),
-          selected:library.id==_library,onSelected:_busy?null:(_)=>_loadItems(library.id))]),
-      if(_libraries.isEmpty&&!_busy)const Text('No accessible libraries.'),
-      for(final item in _items)ListTile(title:Text(item.name),subtitle:Text(item.type+(item.resumeTicks>0?' · Resume available':'')),
-        leading:Icon(item.type=='Audio'?Icons.music_note:Icons.movie),
-        onTap:_busy||!online?null:()=>_play(item),
-        trailing:IconButton(tooltip:'Save protected offline copy',icon:const Icon(Icons.download),onPressed:_busy||!online||widget.vault==null?null:()=>_save(item))),
-      if(_cursor!=null&&_library!=null)TextButton(onPressed:_busy?null:()=>_loadItems(_library!,more:true),child:const Text('Load more media')),
-      const Divider(),Text('Protected offline copies',style:Theme.of(context).textTheme.titleLarge),
-      if(widget.vault==null)const Text('Persistent offline storage requires the shell’s protected per-account key and directory.'),
+      ])))),
+        if(_section==0)...[
+          SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.fromLTRB(16,4,16,12),child:Column(
+            crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              TextField(controller:_search,onChanged:(_)=>setState((){}),
+                decoration:const InputDecoration(hintText:'Search loaded titles',prefixIcon:Icon(Icons.search))),
+              const SizedBox(height:12),
+              if(_libraries.isNotEmpty)SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
+                for(final lib in _libraries)...[
+                  ChoiceChip(label:Text(lib.name+(lib.scope=='HouseholdLibrary'?' · Shared':'')),
+                    selected:lib.id==_library,onSelected:_busy?null:(_)=>_loadItems(lib.id)),
+                  const SizedBox(width:8),
+                ],
+              ])),
+              if(resume!=null)...[
+                const SizedBox(height:12),Text('Pick up where you left off',style:theme.textTheme.titleLarge),
+                const SizedBox(height:10),_resume(resume,online),
+              ],
+              const SizedBox(height:18),
+              Text(_libraries.where((l)=>l.id==_library).firstOrNull?.name??'Your collection',style:theme.textTheme.titleLarge),
+            ]))),
+          if(_libraries.isEmpty&&!_busy&&_error==null)SliverToBoxAdapter(child:_empty(Icons.video_library_outlined,
+            'Your own entertainment library','Ask the person who manages your home computer to add a media library.')),
+          if(_libraries.isNotEmpty&&filtered.isEmpty&&!_busy&&_error==null)SliverToBoxAdapter(child:_empty(Icons.movie_outlined,
+            needle.isEmpty?'This library is empty':'No matching loaded titles',needle.isEmpty?'Add movies, shows or music on your home computer.':'Try another title or load more media.')),
+          if(largeText)SliverList(delegate:SliverChildBuilderDelegate((context,i){
+            final item=filtered[i];
+            return ListTile(key:ValueKey('media:${item.id}'),leading:Icon(item.type=='Audio'?Icons.music_note:Icons.movie),
+              title:Text(item.name),subtitle:Text(_metadata(item)),onTap:_busy||!online?null:()=>_play(item),
+              trailing:widget.vault==null?null:IconButton(tooltip:'Save offline',onPressed:_busy||!online?null:()=>_save(item),icon:const Icon(Icons.download_outlined)));
+          },childCount:filtered.length))
+          else SliverPadding(padding:const EdgeInsets.symmetric(horizontal:16),sliver:SliverGrid(
+            gridDelegate:SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent:205,
+              mainAxisExtent:widget.vault==null?208:248,crossAxisSpacing:12,mainAxisSpacing:12),
+            delegate:SliverChildBuilderDelegate((_,i)=>_poster(filtered[i],online),childCount:filtered.length))),
+          if(_cursor!=null&&_library!=null)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),
+            child:OutlinedButton(onPressed:_busy?null:()=>_loadItems(_library!,more:true),child:const Text('Load more titles')))),
+          const SliverToBoxAdapter(child:Padding(padding:EdgeInsets.all(16),child:Text(
+            'Playback uses a private temporary copy up to 2 GiB. Live adaptive streaming is not enabled in this build.'))),
+        ],
+        if(_section==1)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),child:Column(
+          crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            Text('Available offline',style:theme.textTheme.headlineSmall),
+            if(widget.vault==null)_empty(Icons.download_for_offline_outlined,'Downloads are not set up',
+              'This build needs protected per-account storage before it can save offline media.')
+            else if(_offline.isEmpty)_empty(Icons.download_outlined,'Take your favorites with you',
+              'Save a title from your library to find it here.'),
       for(final entry in _offline)ListTile(title:Text(entry.title),subtitle:Text('Expires '+entry.expiresAt.toLocal().toString()),onTap:_busy?null:()=>_playOffline(entry),
         trailing:IconButton(tooltip:'Remove offline copy',icon:const Icon(Icons.delete_outline),onPressed:_busy||_offlinePlaying?.id==entry.id?null:()=>_run((g)async{await widget.vault!.remove(entry.id);await _refreshOffline(g);}))),
-      const Divider(),Text('URL imports',style:Theme.of(context).textTheme.titleLarge),
-      const Text('Authorized public media file · Original format · Personal media destination'),
+
+          ]))),
+        if(_section==2)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),child:Column(
+          crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            Text('Bring something new',style:theme.textTheme.headlineSmall),
+            const SizedBox(height:8),const Text('Save an authorized public media file to your personal library.'),
+            const SizedBox(height:16),
       TextField(controller:_url,enabled:online&&!_busy,keyboardType:TextInputType.url,decoration:const InputDecoration(labelText:'HTTPS media URL')),
       TextField(controller:_limit,enabled:online&&!_busy,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Maximum MiB')),
       TextField(controller:_hash,enabled:online&&!_busy,decoration:const InputDecoration(labelText:'Expected SHA-256 (optional)')),
@@ -376,6 +484,9 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
           if(['failed','cancelled'].contains(job.state))const Text('Retry by submitting the authorized source again.'),
         ])
       ],
-    ]);
+
+          ]))),
+        const SliverToBoxAdapter(child:SizedBox(height:24)),
+      ]));
   }
 }
