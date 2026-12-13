@@ -7,6 +7,7 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:uuid/uuid.dart';
 import 'backup.dart';
 import 'gateway.dart';
+import 'restore.dart';
 
 class MarbPhotosPage extends StatefulWidget {
   const MarbPhotosPage({super.key,required this.context,this.backup,this.mutations,this.thumbnail,this.onOpenAsset,this.protectedQueueDirectory,this.backgroundReady=false});
@@ -30,8 +31,18 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
   bool loading=false,backupRunning=false,favorites=false;
   int epoch=0,sessionEpoch=0,albumEpoch=0;
   PhotoBackup? _owned;
+  PhotoRestore? _restoring;
+  String? restoreState;
+  bool canRestore=false;
   PhotoBackup? get effectiveBackup=>widget.backup??_owned;
-  @override void initState(){super.initState();api=PhotoReadApi(widget.context);_load(reset:true);_albums();_connectBackup();}
+  @override void initState(){super.initState();api=PhotoReadApi(widget.context);_load(reset:true);_albums();_connectBackup();_checkRestore();}
+  Future<void> _checkRestore()async{
+    final n=sessionEpoch;
+    try{
+      final supported=widget.context.api.supportsTransfers&&await PhotoRestore.supported();
+      if(mounted&&n==sessionEpoch)setState(()=>canRestore=supported);
+    }catch(_){if(mounted&&n==sessionEpoch)setState(()=>canRestore=false);}
+  }
   Future<void> _closeOwned(PhotoBackup? value)async{
     if(value!=null){try{await value.close();}catch(_){}}
   }
@@ -57,12 +68,15 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     if(old.context!=widget.context||old.backup!=widget.backup||
         (old.mutations==null)!=(widget.mutations==null)||old.protectedQueueDirectory?.path!=widget.protectedQueueDirectory?.path){
       old.backup?.stop();final previous=_owned;_owned=null;previous?.stop();unawaited(_closeOwned(previous));
+      final restoring=_restoring;_restoring=null;if(restoring!=null)unawaited(restoring.cancel());
+      canRestore=false;restoreState=null;
       epoch++;sessionEpoch++;albumEpoch++;api=PhotoReadApi(widget.context);items.clear();albums=[];album=null;cursor=null;
       search.clear();favorites=false;loading=false;backupRunning=false;error=null;backupState=null;
-      _load(reset:true);_albums();_connectBackup();
+      _load(reset:true);_albums();_connectBackup();_checkRestore();
     }
   }
   @override void dispose(){
+    final restoring=_restoring;if(restoring!=null)unawaited(restoring.cancel());
     epoch++;sessionEpoch++;albumEpoch++;widget.backup?.stop();_owned?.stop();unawaited(_closeOwned(_owned));
     search.dispose();super.dispose();
   }
@@ -117,6 +131,28 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     }catch(_){if(mounted&&identical(backup,effectiveBackup))setState(()=>backupState='Backup unavailable. Originals have not been removed.');}
     finally{if(mounted&&identical(backup,effectiveBackup))setState(()=>backupRunning=false);}
   }
+  Future<void> _saveOriginal(PhotoAsset asset)async{
+    if(!canRestore||_restoring!=null||backupRunning)return;
+    final n=sessionEpoch,session=widget.context;
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Save verified original?'),
+      content:Text('Save a new copy of ${asset.name} (${asset.size} bytes) to the Marb folder in your gallery. Temporary staging needs additional device space. Existing media will not be replaced.${asset.motionVideoAssetId!=null?' The paired motion component remains a separate original.':''}'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Save copy'))]));
+    if(confirmed!=true||!mounted||n!=sessionEpoch||_restoring!=null)return;
+    final restore=PhotoRestore(session,isCurrent:()=>mounted&&n==sessionEpoch&&identical(session,widget.context));
+    setState((){_restoring=restore;restoreState='Downloading original…';});
+    try{
+      final result=await restore.save(asset,progress:(bytes,total){
+        if(mounted&&n==sessionEpoch)setState(()=>restoreState='Restoring $bytes / $total bytes');
+      });
+      if(mounted&&n==sessionEpoch)setState(()=>restoreState='Verified copy saved to Marb: ${result.name}');
+    }catch(_){
+      if(mounted&&n==sessionEpoch)setState(()=>restoreState='Restore was not confirmed. Check the gallery before retrying.');
+    }finally{
+      if(mounted&&n==sessionEpoch&&identical(_restoring,restore))setState(()=>_restoring=null);
+    }
+  }
   Future<void> _favorite(PhotoAsset asset)async{
     final mutations=widget.mutations,n=sessionEpoch;if(mutations==null)return;
     try{await mutations.favorite(asset.id,!asset.favorite);if(mounted&&n==sessionEpoch)await _load(reset:true);}
@@ -160,7 +196,7 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     if(effectiveBackup==null)const Padding(padding:EdgeInsets.all(8),child:Text('Camera backup is unavailable until the authenticated upload transport is connected.')),
     if(effectiveBackup!=null)Wrap(spacing:8,children:[
       TextButton(onPressed:backupRunning?null:_chooseFolders,child:const Text('Backup folders')),
-      FilledButton(onPressed:backupRunning?null:_backup,child:const Text('Back up originals')),
+      FilledButton(onPressed:backupRunning||_restoring!=null?null:_backup,child:const Text('Back up originals')),
       if(backupRunning)TextButton(onPressed:effectiveBackup!.stop,child:const Text('Pause')),
       if(widget.backgroundReady&&Platform.isAndroid)...[
         TextButton(onPressed:()=>_background(true),child:const Text('Enable Wi-Fi backup')),
@@ -169,6 +205,8 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
     ]),
     if(effectiveBackup!=null&&!widget.backgroundReady)const Text('Foreground backup available. Automatic scheduling requires a connected worker.'),
     if(backupState!=null)Text(backupState!),
+    if(restoreState!=null)Wrap(children:[Text(restoreState!),
+      if(_restoring!=null)TextButton(onPressed:()=>_restoring?.cancel(),child:const Text('Cancel restore'))]),
     if(error!=null)Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
     if(loading)const LinearProgressIndicator(),
     Expanded(child:items.isEmpty&&!loading&&error==null?const Center(child:Text('No verified photos in this view.')):
@@ -180,8 +218,12 @@ class _MarbPhotosPageState extends State<MarbPhotosPage>{
             _Thumbnail(key:ValueKey(a.id),asset:a,loader:widget.thumbnail!),
           title:Text(a.name,maxLines:1,overflow:TextOverflow.ellipsis),
           subtitle:Text('${a.capturedAt.toLocal()} · ${a.size} bytes${a.motionVideoAssetId!=null?' · paired motion':''}'),
-          trailing:IconButton(icon:Icon(a.favorite?Icons.favorite:Icons.favorite_border),
-            onPressed:widget.mutations==null?null:()=>_favorite(a)),
+          trailing:Row(mainAxisSize:MainAxisSize.min,children:[
+            if(canRestore)IconButton(tooltip:'Save verified original',icon:const Icon(Icons.download),
+              onPressed:_restoring!=null||backupRunning?null:()=>_saveOriginal(a)),
+            IconButton(icon:Icon(a.favorite?Icons.favorite:Icons.favorite_border),
+              onPressed:widget.mutations==null?null:()=>_favorite(a)),
+          ]),
           onTap:widget.onOpenAsset==null?null:()=>widget.onOpenAsset!(a));
       })),
   ]);

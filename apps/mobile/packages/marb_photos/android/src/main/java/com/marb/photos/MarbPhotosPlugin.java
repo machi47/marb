@@ -32,7 +32,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Only app-private snapshots; never deletes or writes MediaStore source content. */
+/** Read-only source snapshots plus explicit creation of a verified new gallery copy. */
 public final class MarbPhotosPlugin implements FlutterPlugin, MethodChannel.MethodCallHandler {
     private static final long MAX = 10L * 1024 * 1024 * 1024;
     private static final long FREE_FLOOR = 64L * 1024 * 1024;
@@ -41,9 +41,11 @@ public final class MarbPhotosPlugin implements FlutterPlugin, MethodChannel.Meth
     private Context context;
     private MethodChannel channel;
     private ThreadPoolExecutor executor;
+    private PhotoRestoreStore restore;
 
     @Override public void onAttachedToEngine(FlutterPluginBinding binding) {
         context = binding.getApplicationContext();
+        restore = new PhotoRestoreStore(context);
         executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1));
         channel = new MethodChannel(binding.getBinaryMessenger(), "marb/photos/platform");
         channel.setMethodCallHandler(this);
@@ -96,6 +98,7 @@ public final class MarbPhotosPlugin implements FlutterPlugin, MethodChannel.Meth
                     return;
                 case "hasOriginalPermission":
                     result.success(originalPermission()); return;
+                case "cancelRestore":
                 case "cancelExport": {
                     AtomicBoolean cancel = active.get(requestId(call));
                     if (cancel != null) cancel.set(true);
@@ -110,6 +113,18 @@ public final class MarbPhotosPlugin implements FlutterPlugin, MethodChannel.Meth
                     }
                     result.success(null); return;
                 }
+                case "supportsRestore": result.success(Build.VERSION.SDK_INT >= 29); return;
+                case "allocateRestore": {
+                    Number bytes=call.argument("size");
+                    if(bytes==null)throw new IllegalArgumentException();
+                    result.success(restore.allocate(requestId(call),bytes.longValue()));return;
+                }
+                case "releaseRestore": {
+                    String id=requestId(call);
+                    if(active.containsKey(id)){result.error("photo_busy","Restore is active.",null);return;}
+                    restore.release(id);result.success(null);return;
+                }
+                case "publishRestore": startRestore(call,result); return;
                 case "sourceBucket": sourceBucket(call,result); return;
                 case "exportOriginal": startExport(call, result); return;
                 default: result.notImplemented();
@@ -117,6 +132,25 @@ public final class MarbPhotosPlugin implements FlutterPlugin, MethodChannel.Meth
         } catch (Exception e) {
             result.error("photo_platform", "Invalid or unavailable photo platform operation.", null);
         }
+    }
+    private void startRestore(MethodCall call, MethodChannel.Result result) {
+        String id=requestId(call),name=call.argument("name"),mime=call.argument("mimeType"),hash=call.argument("sha256");
+        Number size=call.argument("size"),captured=call.argument("capturedMillis");
+        if(size==null||captured==null)throw new IllegalArgumentException();
+        AtomicBoolean cancel=new AtomicBoolean();
+        if(active.putIfAbsent(id,cancel)!=null){result.error("photo_busy","Restore already active.",null);return;}
+        try{
+            executor.execute(()->{
+                Map<String,Object> receipt=null;String error="photo_restore_failed";
+                try{receipt=restore.publish(id,name,mime,size.longValue(),hash,captured.longValue(),cancel);}
+                catch(PhotoRestoreStore.PublishUncertain e){error="photo_restore_uncertain";}
+                catch(Exception e){if(cancel.get())error="photo_cancelled";}
+                finally{active.remove(id,cancel);}
+                final Map<String,Object> out=receipt;final String code=error;
+                main.post(()->{if(out!=null)result.success(out);
+                    else result.error(code,"Restore was not confirmed. Check the gallery before retrying.",null);});
+            });
+        }catch(RejectedExecutionException e){active.remove(id,cancel);result.error("photo_busy","Restore queue is full.",null);}
     }
     private Uri sourceUri(long id,String kind) {
         return ContentUris.withAppendedId("image".equals(kind) ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI :
