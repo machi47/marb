@@ -44,6 +44,7 @@ try
         Args = [], ContentRootPath = AppContext.BaseDirectory
     });
     builder.Services.AddWindowsService(o => o.ServiceName = HostConfiguration.ServiceName);
+    builder.Services.Configure<Microsoft.Extensions.Logging.EventLog.EventLogSettings>(o => o.SourceName = HostConfiguration.ServiceName);
     builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(20));
     builder.Services.AddSingleton(config);
     builder.Services.AddSingleton(TimeProvider.System);

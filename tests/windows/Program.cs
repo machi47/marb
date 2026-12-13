@@ -300,6 +300,38 @@ public sealed class HostTests
         finally { key.Delete(); }
     }
 
+    public static bool DisposableHostedWindows =>
+        OperatingSystem.IsWindows() &&
+        Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&
+        Environment.GetEnvironmentVariable("RUNNER_OS") == "Windows" &&
+        Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted";
+
+    [Fact(Skip = "Requires an isolated GitHub-hosted Windows VM.", SkipUnless = nameof(DisposableHostedWindows))]
+    public async Task RealScmActivationRecoveryAndRetainedUninstall()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "engineering", "lanes.json"))) root = root.Parent;
+        Assert.NotNull(root);
+        var script = Path.Combine(root!.FullName, "tests", "windows", "Test-MarbScmLifecycle.ps1");
+        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
+        var build = Path.Combine(root.FullName, "src", "host", "Marb.Host.Windows", "bin", configuration, "net10.0-windows");
+        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+        { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        psi.Environment["PSModulePath"] = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "Modules");
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-HostBuildDirectory", build })
+            psi.ArgumentList.Add(arg);
+        using var process = Process.Start(psi)!;
+        var stdout = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        var stderr = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(TimeSpan.FromMinutes(6));
+        try { await process.WaitForExitAsync(cts.Token); }
+        finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        var output = await stdout;
+        Assert.True(process.ExitCode == 0, output + "\n" + await stderr);
+        Assert.Contains("ACTUAL_MARB_SCM_LIFECYCLE_PASS", output);
+    }
+
     private sealed class FakeTime : TimeProvider
     {
         private long ticks;

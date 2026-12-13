@@ -117,26 +117,8 @@ try {
         }
         default { throw 'Unsupported lifecycle operation.' }
     }
-    $state.pending = [pscustomobject]@{ candidate=$candidate; oldActive=$state.active; oldPrevious=$state.previous
-        oldInstalled=$state.installed; requireReady=$priorReady }
-    Write-MarbJson $paths.Journal $state
-    try {
-        Set-MarbService $candidate @($state.active,$state.previous,$candidate)
-        $status = Wait-MarbHost $candidate ($RequireReady.IsPresent -or $priorReady)
-        if ($null -eq $state.active -or $state.active.slot -ne $candidate.slot) {
-            if ($Action -ne 'Repair') { $state.previous=$state.active }
-        }
-        $state.active=$candidate; $state.installed=$true; $state.pending=$null
-        Write-MarbJson $paths.Journal $state
-        $status | ConvertTo-Json -Depth 10
-    } catch {
-        $failure = $_
-        # Keep the durable pending record if automatic rollback fails.
-        $persisted = Read-MarbJson $paths.Journal
-        try { Restore-MarbPending $persisted }
-        catch { Write-Warning 'Automatic rollback failed; journal and all data retained. Repair must resolve it.' }
-        throw $failure
-    }
+    Invoke-MarbHostSlotActivation $state $candidate $Action $RequireReady.IsPresent $priorReady | ConvertTo-Json -Depth 10
+
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

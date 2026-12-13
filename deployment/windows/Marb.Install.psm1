@@ -255,10 +255,12 @@ function Assert-MarbServiceOwned($Service,$Slots) {
 }
 function Stop-MarbService {
     $service = Get-Service -Name MarbHost -ErrorAction Stop
-    if ($service.Status -ne 'Stopped') {
-        $service.Stop()
-        $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped,[TimeSpan]::FromSeconds(30))
-    }
+    try {
+        if ($service.Status -ne 'Stopped') {
+            if ($service.Status -ne 'StopPending') { $service.Stop() }
+            $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped,[TimeSpan]::FromSeconds(30))
+        }
+    } finally { $service.Dispose() }
 }
 function Set-MarbService($Slot,$AllowedSlots) {
     $exe = Test-MarbSlot $Slot
@@ -266,7 +268,8 @@ function Set-MarbService($Slot,$AllowedSlots) {
     $service = Get-MarbService
     Assert-MarbServiceOwned $service $AllowedSlots
     if ($null -eq $service) {
-        [void](New-Service -Name MarbHost -BinaryPathName $image -DisplayName 'Marb Host Supervisor' -StartupType Automatic)
+        $created=New-Service -Name MarbHost -BinaryPathName $image -DisplayName 'Marb Host Supervisor' -StartupType Automatic
+        $created.Dispose()
     } else {
         Stop-MarbService
         $result = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{ PathName=$image; StartMode='Automatic' } -OperationTimeoutSec 15
@@ -283,7 +286,9 @@ function Set-MarbService($Slot,$AllowedSlots) {
     & $sc failureflag MarbHost 1 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot configure service failure flag.' }
     Start-Service -Name MarbHost
-    (Get-Service -Name MarbHost).WaitForStatus([ServiceProcess.ServiceControllerStatus]::Running,[TimeSpan]::FromSeconds(30))
+    $controller=Get-Service -Name MarbHost
+    try { $controller.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Running,[TimeSpan]::FromSeconds(30)) }
+    finally { $controller.Dispose() }
 }
 function Remove-MarbService($AllowedSlots) {
     $service = Get-MarbService
@@ -292,6 +297,13 @@ function Remove-MarbService($AllowedSlots) {
     Stop-MarbService
     & (Join-Path $env:SystemRoot 'System32\sc.exe') delete MarbHost | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Service deletion failed.' }
+    # SCM delete is asynchronous when an open service handle still exists.
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($null -eq (Get-MarbService)) { return }
+        Start-Sleep -Milliseconds 250
+    } while ($timer.Elapsed.TotalSeconds -lt 30)
+    throw 'Service deletion has not settled; retain journal/data and retry after handles close.'
 }
 function Get-MarbStatus([string]$Exe) {
     $start = [Diagnostics.ProcessStartInfo]::new($Exe,'status')
@@ -310,7 +322,7 @@ function Get-MarbStatus([string]$Exe) {
         $reply.status
     } finally { $process.Dispose() }
 }
-function Wait-MarbHost($Slot,[bool]$RequireReady) {
+function Wait-MarbHost($Slot,[bool]$RequireReady,[ValidateRange(3,120)][int]$TimeoutSeconds=60) {
     $exe = Join-Path (Get-MarbSlotPath $Slot) 'Marb.Host.Windows.exe'
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -319,7 +331,7 @@ function Wait-MarbHost($Slot,[bool]$RequireReady) {
             if ($status.initialized -and ($status.ready -or -not $RequireReady)) { return $status }
         } catch { Write-Verbose "Host not ready: $($_.Exception.GetType().Name)" }
         Start-Sleep -Milliseconds 1000
-    } while ($timer.Elapsed.TotalSeconds -lt 60)
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     throw 'Host did not reach the required readiness state.'
 }
 function Restore-MarbPending($State) {
@@ -336,6 +348,49 @@ function Restore-MarbPending($State) {
     $State.pending=$null
     Write-MarbJson $paths.Journal $State
 }
+
+# Shared activation transaction used by the supported Windows 11 installer
+# and the isolated hosted Windows SCM qualification. Caller serializes the
+# lifecycle and validates OS/data-root prerequisites before selecting a slot.
+function Invoke-MarbHostSlotActivation($State,$Candidate,
+    [ValidateSet('Install','Upgrade','Repair','Rollback')][string]$Action,
+    [bool]$RequireReady,[bool]$PriorReady,
+    [ValidateRange(3,120)][int]$ReadinessTimeoutSeconds=60) {
+    Assert-MarbAdmin
+    if ($null -ne $State.pending -or ($Action -eq 'Install' -and $State.installed) -or
+        ($Action -ne 'Install' -and -not $State.installed)) { throw 'Activation requires a settled compatible install journal.' }
+    $paths=Get-MarbPaths
+    Assert-MarbPrivateDirectory $paths.State
+    Assert-MarbPrivateDirectory $paths.Program
+    Assert-MarbPrivateDirectory $paths.Slots
+    [void](Test-MarbSlot $Candidate)
+    Assert-MarbServiceOwned (Get-MarbService) @($State.active,$State.previous)
+    if ($Action -eq 'Repair' -and $Candidate.manifestSha256 -ne $State.active.manifestSha256) {
+        throw 'Repair must use the exact installed manifest.'
+    }
+    if ($Action -eq 'Rollback' -and ($null -eq $State.previous -or $Candidate.slot -ne $State.previous.slot -or
+        $Candidate.manifestSha256 -ne $State.previous.manifestSha256)) { throw 'Rollback must use the exact retained prior slot.' }
+    $State.pending=[pscustomobject]@{candidate=$Candidate;oldActive=$State.active;oldPrevious=$State.previous
+        oldInstalled=$State.installed;requireReady=$PriorReady}
+    Write-MarbJson $paths.Journal $State
+    try {
+        Set-MarbService $Candidate @($State.active,$State.previous,$Candidate)
+        $status=Wait-MarbHost $Candidate ($RequireReady -or $PriorReady) $ReadinessTimeoutSeconds
+        if ($null -eq $State.active -or $State.active.slot -ne $Candidate.slot) {
+            if ($Action -ne 'Repair') { $State.previous=$State.active }
+        }
+        $State.active=$Candidate; $State.installed=$true; $State.pending=$null
+        Write-MarbJson $paths.Journal $State
+        $status
+    } catch {
+        $failure=$_
+        $persisted=Read-MarbJson $paths.Journal
+        try { Restore-MarbPending $persisted }
+        catch { Write-Warning 'Automatic rollback failed; journal and all data retained. Repair must resolve it.' }
+        throw $failure
+    }
+}
+
 # The admin-only journal is authoritative. Never rewrite the config used by a
 # registered task. Legacy worker.json is preserved for the old task until it is stopped.
 function Assert-MarbWslIdentity($Binding) {
