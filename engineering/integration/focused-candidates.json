@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "core": {
+    "schemaVersion": 1,
+    "baseSha": "17309866525a05f96fb528f6e4acc2697c865a92",
+    "heads": [
+      {
+        "branch": "lane/01-core",
+        "sha": "52916bb37e2fd2b50bc24e22b845dcf9d0f285b5",
+        "pr": 24
+      }
+    ]
+  },
+  "identity": {
+    "schemaVersion": 1,
+    "baseSha": "17309866525a05f96fb528f6e4acc2697c865a92",
+    "heads": [
+      {
+        "branch": "lane/08-identity",
+        "sha": "a772134142896390c312f7745eab20e2aa9416a1",
+        "pr": 8
+      }
+    ]
+  },
+  "security": {
+    "schemaVersion": 1,
+    "baseSha": "17309866525a05f96fb528f6e4acc2697c865a92",
+    "heads": [
+      {
+        "branch": "lane/01-core",
+        "sha": "52916bb37e2fd2b50bc24e22b845dcf9d0f285b5",
+        "pr": 24
+      },
+      {
+        "branch": "lane/08-identity",
+        "sha": "a772134142896390c312f7745eab20e2aa9416a1",
+        "pr": 8
+      },
+      {
+        "branch": "lane/09-networking",
+        "sha": "61e72f845ec12eb05198de16ba4288aec22dc94e",
+        "pr": 18
+      }
+    ]
+  },
+  "provider": {
+    "schemaVersion": 1,
+    "baseSha": "17309866525a05f96fb528f6e4acc2697c865a92",
+    "heads": [
+      {
+        "branch": "lane/01-core",
+        "sha": "52916bb37e2fd2b50bc24e22b845dcf9d0f285b5",
+        "pr": 24
+      },
+      {
+        "branch": "lane/08-identity",
+        "sha": "a772134142896390c312f7745eab20e2aa9416a1",
+        "pr": 8
+      },
+      {
+        "branch": "lane/09-networking",
+        "sha": "61e72f845ec12eb05198de16ba4288aec22dc94e",
+        "pr": 18
+      },
+      {
+        "branch": "lane/02-windows",
+        "sha": "0f5ff048af7aae4ecbabfcba04be3306136e281d",
+        "pr": 4
+      },
+      {
+        "branch": "lane/03-linux",
+        "sha": "30791fd3c7b8197de973f18216c5d9f9623b1be2",
+        "pr": 22
+      },
+      {
+        "branch": "lane/04-photos",
+        "sha": "13e564343823fd4841e55affeda1fcd994e045a3",
+        "pr": 7
+      },
+      {
+        "branch": "lane/05-files",
+        "sha": "6cdbe3b6526afb5d393bd835b825fbe0c95f95b5",
+        "pr": 13
+      },
+      {
+        "branch": "lane/06-media",
+        "sha": "b908d12197a8085880879e7cf651c55997e07fc8",
+        "pr": 11
+      },
+      {
+        "branch": "lane/07-compression",
+        "sha": "f4f8ddc1b05bb6ae5acc4d262aa9e370e37b5ee1",
+        "pr": 14
+      },
+      {
+        "branch": "lane/10-backup",
+        "sha": "ff518aaacbf91ade28ade30f18f8e63ef65e6030",
+        "pr": 17
+      },
+      {
+        "branch": "lane/11-experience",
+        "sha": "0d9b5c0ed6ade8d71832f7995d96e413fd737860",
+        "pr": 5
+      }
+    ]
+  }
+}

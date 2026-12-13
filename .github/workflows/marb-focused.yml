@@ -1,0 +1,48 @@
+name: Marb focused acceptance
+on:
+  push:
+    branches: ['lane/12-integration']
+    paths:
+      - 'engineering/integration/focused-candidates.json'
+      - 'build/focused_candidate.py'
+      - '.github/workflows/marb-focused.yml'
+permissions:
+  contents: read
+concurrency:
+  group: marb-focused-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, focus: core}
+          - {os: windows-2025, focus: core}
+          - {os: ubuntu-24.04, focus: identity}
+          - {os: windows-2025, focus: identity}
+          - {os: ubuntu-24.04, focus: security}
+          - {os: windows-2025, focus: security}
+          - {os: ubuntu-24.04, focus: provider}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.405'
+      - name: Run focused immutable acceptance
+        env:
+          MARB_CI_EPHEMERAL_DB: ${{ runner.os == 'Linux' && '1' || '0' }}
+          MARB_MEDIA_TEST_DISPOSABLE: ${{ matrix.focus == 'provider' && '1' || '0' }}
+        run: python build/focused_candidate.py --focus ${{ matrix.focus }} --output "${{ runner.temp }}/marb-focused"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: focused-${{ matrix.focus }}-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-focused
+          if-no-files-found: warn
+          retention-days: 14
