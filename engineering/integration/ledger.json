@@ -1241,7 +1241,18 @@
         "windowsHost": 16693426697,
         "web": 16692309934,
         "packageTests": 16693502437,
-        "status": "PARTIAL"
+        "status": "PARTIAL",
+        "linuxTests": {
+          "passed": 184,
+          "failed": 0,
+          "skipped": 6
+        },
+        "windowsHostDetail": "13 passed / 1 failed CS1703 duplicate reference in virtual-account fixture",
+        "android": {
+          "artifact": 16693882191,
+          "status": "FAIL",
+          "reason": "Owner networking source corruption; package analyzer and Android compile detect it"
+        }
       },
       "files": {
         "run": 49155398122,
@@ -1260,11 +1271,16 @@
           16693920583
         ],
         "status": "PASS_WORKFLOW"
+      },
+      "imagePulls": {
+        "run": 49155398228,
+        "images": 7,
+        "status": "PASS"
       }
     }
   },
   "nextAssembly": {
-    "status": "NOT_RUN",
+    "status": "PARTIAL_VERIFIED",
     "locks": {
       "schemaVersion": 1,
       "security": {
@@ -1387,6 +1403,89 @@
       "Explicit fixture executable classification and independent package test evidence",
       "Required named compression PostgreSQL test",
       "Current eleven owner heads, including PR27 and PR26"
-    ]
+    ],
+    "evidence": {
+      "gateway": {
+        "run": 49156260019,
+        "artifact": 16694280311,
+        "candidateSha": "f12c6c6aec38397e47a7b774b8c351d2db20accb",
+        "candidateTree": "85c38c357b2b5c8ea635130a84c6484c94b2234f",
+        "testedSha": "c2392139a8966fc51fa97dc74fb223545729feed",
+        "overlayTree": "481eee30c4e0a81a002ee301006ad83a065f3313",
+        "status": "PASS_DEVELOPMENT_ONLY",
+        "checks": [
+          "canonical migration and runtime grants",
+          "protected file operator bootstrap",
+          "real TLS login",
+          "canonical identity and routes",
+          "PostgreSQL outage/recovery",
+          "persistent session and logout revocation"
+        ]
+      },
+      "files": {
+        "run": 49156259967,
+        "artifact": 16693583932,
+        "candidateSha": "f12c6c6aec38397e47a7b774b8c351d2db20accb",
+        "testedSha": "0755aca488a48f576cffc0cecbf57416745e13f0",
+        "overlayTree": "9eca817667a29c0bfa7483b37ad7889ff5aa7f74",
+        "status": "PASS_SYNTHETIC_PROVIDER_GATEWAY_ONLY",
+        "bytes": 122882,
+        "sha256": "43320b9f533366a70ba7fba9c83fc0d0c326cdfbb965817b274669ff766e01fc",
+        "checks": [
+          "pinned actual PG and Nextcloud initialized",
+          "owned internal bridge",
+          "actual local accounts and encrypted provider bindings",
+          "fresh empty proof",
+          "authenticated actual reads",
+          "unverified quota fail-closed",
+          "resumable upload",
+          "upstream bytes and quota totals",
+          "range read and private isolation"
+        ],
+        "unqualified": [
+          "physical volume topology",
+          "full historical versions/trash",
+          "physical client",
+          "production provider provisioning"
+        ]
+      },
+      "jellyfin": {
+        "run": 49156259981,
+        "artifact": 16694315869,
+        "status": "FAIL_AFTER_PROVIDER_STARTUP",
+        "checks": [
+          "signed FFmpeg",
+          "all locked restores",
+          "exact pinned pull",
+          "unpublished internal bridge",
+          "provider startup",
+          "owned cleanup"
+        ],
+        "reason": "Owner wizard/setup failure before provider-setup marker; exact safe category not captured by earlier wrapper",
+        "coordinationComment": 7679315194
+      },
+      "stages": {
+        "run": 49156259988,
+        "status": "RUNNING_AT_OBSERVATION",
+        "securityWindows": "JOB_SUCCESS",
+        "qualification": "Actual remaining reports not yet examined"
+      },
+      "dev": {
+        "run": 49156260029,
+        "status": "PARTIAL_AT_OBSERVATION",
+        "linux": "PASS",
+        "preflight": "PASS",
+        "preflightArtifact": 16693358049,
+        "postgresFixture": "PASS",
+        "windows": "RUNNING_AT_OBSERVATION"
+      },
+      "localRegression": {
+        "sourceArtifact": 16693358049,
+        "baseHarnessSha": "94d60f8f56dacff27620567a322bcd8787be1520",
+        "tests": 21,
+        "failed": 0,
+        "scope": "Extracted exact source archive; locally added five regression tests plus bounded diagnostic change, then ran unittest discovery"
+      }
+    }
   }
 }

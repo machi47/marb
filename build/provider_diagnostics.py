@@ -64,6 +64,18 @@ def describe_command(args):
             "python3": "python:fixture"}.get(executable, "fixture:child")
 
 
+def owner_exit_category(code):
+    """Retain bounded owner failure evidence, never raw provider response text."""
+    if not isinstance(code, str):
+        return "owner_exit"
+    if re.fullmatch(r"FAIL: fixture protocol/IO (KeyError|TypeError|ValueError|OSError|RuntimeError|ParseError)", code):
+        return code.removeprefix("FAIL: ")
+    match = re.fullmatch(r"FAIL: provider HTTP (GET|POST|PUT|DELETE) (Startup/(?:User|Configuration|RemoteAccess|Complete)|System/Info|Users/AuthenticateByName|Library/VirtualFolders|Library/Refresh|UserViews|Items): ([1-5][0-9]{2})", code)
+    if match:
+        return "provider_http:" + ":".join(match.groups())
+    return "owner_fixture_failed"
+
+
 def run_media_fixture(work, output):
     if os.getenv("MARB_MEDIA_TEST_DISPOSABLE") != "1" or sys.platform != "linux":
         raise ValueError("Disposable Linux media fixture opt-in required")
@@ -109,7 +121,8 @@ def run_media_fixture(work, output):
         except SystemExit as exc:
             # Owner's exit may contain details; preserve only state in our report.
             if exc.code not in (None, 0):
-                raise RuntimeError("Owner real-provider fixture failed; see safe stage diagnostics") from None
+                report["ownerFailure"] = owner_exit_category(exc.code)
+                raise RuntimeError("Owner real-provider fixture failed: " + report["ownerFailure"]) from None
         report["result"] = "PASS_OWNER_PROVIDER_FIXTURE"
     finally:
         write_json(output / "real-jellyfin-stages.json", report)

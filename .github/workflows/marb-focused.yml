@@ -10,7 +10,7 @@ permissions:
   contents: read
 concurrency:
   group: marb-focused-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   qualify:
     strategy:
@@ -23,7 +23,6 @@ jobs:
           - {os: windows-2025, focus: identity}
           - {os: ubuntu-24.04, focus: security}
           - {os: windows-2025, focus: security}
-          - {os: ubuntu-24.04, focus: provider}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -37,7 +36,6 @@ jobs:
       - name: Run focused immutable acceptance
         env:
           MARB_CI_EPHEMERAL_DB: ${{ runner.os == 'Linux' && '1' || '0' }}
-          MARB_MEDIA_TEST_DISPOSABLE: ${{ matrix.focus == 'provider' && '1' || '0' }}
         run: python build/focused_candidate.py --focus ${{ matrix.focus }} --output "${{ runner.temp }}/marb-focused"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

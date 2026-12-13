@@ -4,6 +4,7 @@ on:
     branches: ['lane/12-integration']
     paths:
       - 'build/provider_fixture_setup.py'
+      - 'build/provider_diagnostics.py'
       - 'engineering/integration/focused-candidates.json'
       - '.github/workflows/marb-provider-fixture.yml'
 permissions:
