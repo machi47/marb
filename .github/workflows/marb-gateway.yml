@@ -1,0 +1,38 @@
+name: Marb explicit gateway composition
+on:
+  push:
+    branches: ['lane/12-integration']
+    paths:
+      - 'build/gateway/**'
+      - 'build/gateway_candidate.py'
+      - 'tests/e2e/assembled_gateway.py'
+      - 'engineering/integration/gateway-candidate.json'
+      - '.github/workflows/marb-gateway.yml'
+permissions:
+  contents: read
+concurrency:
+  group: marb-gateway-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.405'
+      - name: Build and run actual composed gateway
+        env:
+          MARB_CI_EPHEMERAL_DB: '1'
+        run: python build/gateway_candidate.py --output "${{ runner.temp }}/marb-gateway"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: gateway-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-gateway
+          if-no-files-found: warn
+          retention-days: 14
