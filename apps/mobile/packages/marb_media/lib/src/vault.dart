@@ -118,6 +118,15 @@ final class OfflineVault {
   }
   Map<String, dynamic> _json(List<int> bytes) => Map<String, dynamic>.from(jsonDecode(utf8.decode(bytes)) as Map);
   Future<OfflineEntry> save({required String title, required String mime, required Stream<Uint8List> bytes,
+      String? expectedSha256, int? expectedBytes}) => saveFrom(title: title, mime: mime,
+      expectedSha256: expectedSha256, expectedBytes: expectedBytes, produce: (write) async {
+        await for (final chunk in bytes.timeout(const Duration(seconds: 45))) { await write(chunk); }
+      });
+
+  /// The producer MUST await each write and propagate errors. This is the native
+  /// session transport callback seam: no unbounded StreamController buffering.
+  Future<OfflineEntry> saveFrom({required String title, required String mime,
+      required Future<void> Function(Future<void> Function(List<int>)) produce,
       String? expectedSha256, int? expectedBytes}) => _serial(() async {
     await _init();
     if (title.isEmpty || title.length > 1024 || mime.length > 128 ||
@@ -138,9 +147,14 @@ final class OfflineVault {
       written = metadata.length + _overhead;
       if (used + written > maxCacheBytes) throw StateError('Offline cache is full');
       await _write(output, id, 1, 0, metadata);
-      await for (final chunk in bytes.timeout(const Duration(seconds: 45))) {
+      var writing = false;
+      await produce((chunk) async {
+        if (writing) throw StateError('Concurrent cache producer writes');
+        writing = true;
+        try {
         for (var offset = 0; offset < chunk.length; offset += _chunk) {
-          final part = Uint8List.sublistView(chunk, offset, min(chunk.length, offset + _chunk));
+          final end = min(chunk.length, offset + _chunk);
+          final part = chunk is Uint8List ? Uint8List.sublistView(chunk, offset, end) : chunk.sublist(offset, end);
           total += part.length; written += part.length + _overhead;
           if (total > maxEntryBytes || used + written > maxCacheBytes || _revoked) {
             throw StateError('Offline cache limit or session revoked');
@@ -148,7 +162,9 @@ final class OfflineVault {
           hasher.add(part);
           await _write(output, id, 2, index++, part);
         }
-      }
+        } finally { writing = false; }
+      });
+      if (writing) throw StateError('Cache producer did not await writes');
       hasher.close();
       final sha = digest.digest.toString();
       if (total == 0 || (expectedBytes != null && expectedBytes != total) ||

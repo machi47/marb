@@ -52,6 +52,7 @@ public sealed class ImportModule : IMarbModule
     public void MapEndpoints(RouteGroupBuilder routes)
     {
         var group = routes.MapGroup("/imports");
+        group.MapGet("", ListAsync);
         group.MapPost("", SubmitAsync);
         group.MapGet("/{id:guid}", GetAsync);
         group.MapPost("/{id:guid}/cancel", CancelAsync);
@@ -114,6 +115,17 @@ public sealed class ImportModule : IMarbModule
         }
         return Results.Accepted("/api/v1/imports/" + job.Id, job);
     }
+    private static async Task<IResult> ListAsync(HttpContext http, IJobQueue jobs, string? cursor, int? limit)
+    {
+        var scope = await ScopeAsync(http, "imports.read");
+        var size = limit ?? 50;
+        if (size is < 1 or > 100)
+            throw new MarbException(400, "invalid_limit", "Limit must be 1–100.");
+        var page = await jobs.ListAsync(scope, cursor, size, http.RequestAborted);
+        // The cursor advances over the caller's own durable queue; filtering does
+        // not expose other job payloads. A sparse page can have a next cursor.
+        return Results.Ok(new Page<Job>(page.Items.Where(j => j.Type == JobType).ToArray(), page.NextCursor));
+    }
     private static async Task<IResult> GetAsync(HttpContext http, Guid id, IJobQueue jobs)
     {
         var scope = await ScopeAsync(http, "imports.read");
@@ -128,7 +140,7 @@ public sealed class ImportModule : IMarbModule
         if (job?.Type != JobType || job.State != JobState.Succeeded) return Results.NotFound();
         var output = await ImportWorker.OpenOutputAsync(options.Value, scope, id, http.RequestAborted);
         return Results.Ok(new { bytes = output.Receipt.Bytes, sha256 = output.Receipt.Sha256,
-            kind = output.Receipt.Kind, fileName = "media" + output.Receipt.Extension,
+            kind = output.Receipt.Kind, etag = "\"" + output.Receipt.Sha256 + "\"", fileName = "media" + output.Receipt.Extension,
             downloadUrl = "/api/v1/imports/" + id.ToString("D") + "/content" });
     }
     private static async Task<IResult> ContentAsync(HttpContext http, Guid id,
@@ -141,7 +153,8 @@ public sealed class ImportModule : IMarbModule
         http.Response.Headers.CacheControl = "private, no-store";
         http.Response.Headers["X-Content-Type-Options"] = "nosniff";
         return Results.File(output.Path, "application/octet-stream",
-            "media" + output.Receipt.Extension, enableRangeProcessing: true);
+            "media" + output.Receipt.Extension, enableRangeProcessing: true,
+            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"" + output.Receipt.Sha256 + "\""));
     }
     private static async Task<IResult> CancelAsync(HttpContext http, Guid id, IJobQueue jobs)
     {

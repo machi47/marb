@@ -71,12 +71,22 @@ final class PlaybackPlan {
   PlaybackPlan.fromJson(Json json, String id)
     : mode = requiredString(json, 'mode'), url = streamPath(json['url']),
       progressUrl = requiredString(json, 'progressUrl'),
-      tracks = (json['tracks'] as List).map(object).toList(growable: false) {
+      tracks = _tracks(json['tracks']) {
     if ((mode != 'direct' && mode != 'hls') ||
         progressUrl != itemPath(id) + '/progress') {
       throw const FormatException('Invalid playback plan');
     }
   }
+}
+List<Json> _tracks(Object? value){
+  if(value is! List||value.length>128)throw const FormatException('Invalid media tracks');
+  return value.map((raw){
+    final track=object(raw);
+    final index=nonnegative(track,'index'),type=requiredString(track,'type');
+    if(index>4096||!['Audio','Video','Subtitle'].contains(type))throw const FormatException('Invalid media track');
+    if(track['subtitleUrl']!=null)streamPath(track['subtitleUrl']);
+    return track;
+  }).toList(growable:false);
 }
 final class ImportJob {
   final String id, state;
