@@ -137,7 +137,7 @@ public sealed class PhotosModule : IMarbModule
         });
     }
 }
-internal sealed class PhotoHealth(ImmichClient immich,PhotoOptions options) : IProviderHealth
+internal sealed class PhotoHealth(ImmichClient immich,PhotoOptions options,IServiceProvider services) : IProviderHealth
 {
     public string CapabilityId => "photos";
     public async ValueTask<Capability> CheckAsync(CancellationToken ct)
@@ -149,12 +149,15 @@ internal sealed class PhotoHealth(ImmichClient immich,PhotoOptions options) : IP
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
+            await services.GetRequiredService<PhotoJournal>().EnsureBoundAsync(deadline.Token);
             await immich.CheckVersionAsync(deadline.Token);
             return new(CapabilityId,CapabilityState.Degraded,
                 "photo_qualification_pending",ImmichClient.Version);
         }
         catch (OperationCanceledException) when(!ct.IsCancellationRequested)
         { return new(CapabilityId,CapabilityState.Unavailable,"immich_health_timeout",ImmichClient.Version); }
-        catch (MarbException) { return new(CapabilityId,CapabilityState.Unavailable,"immich_unavailable_or_incompatible",ImmichClient.Version); }
+        catch (MarbException) { return new(CapabilityId,CapabilityState.Unavailable,"photo_stage_or_provider_unavailable",ImmichClient.Version); }
+        catch (Exception e) when(e is Npgsql.NpgsqlException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        { return new(CapabilityId,CapabilityState.Unavailable,"photo_stage_or_database_unavailable",ImmichClient.Version); }
     }
 }
