@@ -148,4 +148,23 @@ void main(){
     expect(find.text('Storage limits are not currently verified.'),findsOneWidget);
     expect(tester.takeException(),isNull);
   });
+  testWidgets('account picker shows saved accounts and switches via verified controller',(tester)async{
+    final transport=_Transport((path)async{
+      if(path.endsWith('/me'))return profile;
+      if(path.endsWith('/server'))return server;
+      if(path.contains('/storage'))return storage;
+      if(path.contains('/jobs'))return {'items':[],'nextCursor':null};
+      throw StateError('Unexpected test path');
+    });
+    await tester.pumpWidget(MarbApp(port:_Port(transport)));await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('account-picker')));await tester.pumpAndSettle();
+    expect(find.text('Your accounts'),findsOneWidget);
+    final saved=find.descendant(of:find.byType(BottomSheet),matching:find.text('Test'));
+    expect(saved,findsOneWidget);
+    await tester.tap(saved);await tester.pumpAndSettle();
+    expect(find.text('Hello, Test.'),findsOneWidget);
+    expect(find.byType(BottomSheet),findsNothing);
+    expect(tester.takeException(),isNull);
+  });
+
 }

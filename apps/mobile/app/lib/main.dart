@@ -33,6 +33,7 @@ class _MarbAppState extends State<MarbApp>{
     theme:marbTheme(Brightness.light),darkTheme:marbTheme(Brightness.dark),themeMode:theme,
     home:MarbShell(port:widget.port,features:widget.features,themeMode:theme,onThemeChanged:(value)=>setState(()=>theme=value)));
 }
+enum _AccountChoice { add, settings }
 const _labels=['Home','Photos','Drive','Media','Activity','Settings'];
 const _icons=[Icons.home_outlined,Icons.photo_library_outlined,Icons.folder_outlined,Icons.play_circle_outline,Icons.swap_vert,Icons.settings_outlined];
 class MarbShell extends StatefulWidget {
@@ -46,7 +47,8 @@ class MarbShell extends StatefulWidget {
 class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
   late final ShellController controller;
   late final NativeDriveCoordinator drive;
-  int _route=0,_lastSpace=0;
+  int _route=0,_lastSpace=0,_visitedEpoch=-1;
+  final Set<int> _visitedLibraries={};
   bool _suspended=false,_initializing=true;
   @override void initState(){
     super.initState();controller=ShellController(widget.port);drive=NativeDriveCoordinator(AndroidDocuments());controller.addListener(_checkDriveAccount);WidgetsBinding.instance.addObserver(this);
@@ -72,8 +74,45 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
   void _connect(){
     if(controller.busy||_initializing)return;
     if(controller.selected!=null){unawaited(controller.refresh());return;}
-    if(controller.accounts.isNotEmpty){_navigate(0);return;}
+    if(controller.accounts.isNotEmpty){unawaited(_accountPicker());return;}
     unawaited(_openPairing());
+  }
+  Future<void> _selectAccount(TrustedAccount account)async{
+    if(!mounted||controller.busy||_initializing)return;
+    if(controller.context!=null&&controller.selected?.key==account.key)return;
+    drive.clear();
+    await controller.select(account);
+  }
+  Future<void> _accountPicker()async{
+    if(_initializing||controller.busy)return;
+    if(controller.accounts.isEmpty){await _openPairing();return;}
+    final result=await showModalBottomSheet<Object>(context:context,isScrollControlled:true,
+      useSafeArea:true,showDragHandle:true,builder:(sheet)=>FractionallySizedBox(heightFactor:.78,
+        child:ListenableBuilder(listenable:controller,builder:(context,_)=>ListView(
+          padding:const EdgeInsets.fromLTRB(20,4,20,24),children:[
+            const MarbSectionTitle('Your accounts',subtitle:'Choose which personal cloud to use. Your libraries stay separate.'),
+            const SizedBox(height:20),
+            for(final account in controller.accounts)
+              Builder(builder:(context){
+                final active=controller.context!=null&&controller.selected?.key==account.key;
+                final name=active?controller.user?.displayName??account.label:account.label;
+                return Card(child:ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:16,vertical:6),
+                  leading:CircleAvatar(child:Text(name.isEmpty?'?':name.substring(0,1).toUpperCase())),
+                  title:Text(name,maxLines:2,overflow:TextOverflow.ellipsis),
+                  subtitle:Text(active?'${controller.server?.displayName??account.origin.host} · Connected':account.origin.host),
+                  trailing:active?const Icon(Icons.check_circle_outline):const Icon(Icons.chevron_right),
+                  onTap:controller.busy?null:()=>Navigator.pop(sheet,account)));
+              }),
+            const SizedBox(height:14),
+            ListTile(leading:const Icon(Icons.person_add_alt_1_outlined),title:const Text('Add another account'),
+              onTap:controller.busy?null:()=>Navigator.pop(sheet,_AccountChoice.add)),
+            ListTile(leading:const Icon(Icons.manage_accounts_outlined),title:const Text('Manage accounts and devices'),
+              onTap:()=>Navigator.pop(sheet,_AccountChoice.settings)),
+          ])))));
+    if(!mounted||result==null)return;
+    if(result is TrustedAccount){await _selectAccount(result);}
+    else if(result==_AccountChoice.add){await _openPairing();}
+    else if(result==_AccountChoice.settings){_navigate(5);}
   }
   Future<void> _setupGuide()async{
     final wantsPair=await Navigator.of(context).push<bool>(MaterialPageRoute(builder:(ctx)=>Scaffold(
@@ -147,7 +186,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
   Widget _read<T>(ReadState<T> state,Widget Function(T) content,String idle){
     return switch(state.kind){
       ReadKind.idle=>Text(idle),
-      ReadKind.loading=>const LinearProgressIndicator(semanticsLabel:'Loading'),
+      ReadKind.loading=>const MarbSkeleton(count:2,label:'Loading account information'),
       ReadKind.error=>MarbNotice(state.error??'Request failed.',error:true,retry:controller.selected==null||controller.busy?null:controller.refresh),
       ReadKind.ready=>content(state.data as T),
     };
@@ -161,8 +200,9 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
   Widget _metric(String label,String value)=>Padding(padding:const EdgeInsets.only(bottom:12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(label),Text(value,style:Theme.of(context).textTheme.titleLarge)]));
   List<Widget> _home(){
     final s=controller.server;
-    if(_initializing)return [const LinearProgressIndicator(semanticsLabel:'Checking saved accounts'),const Text('Getting Marb ready…')];
+    if(_initializing)return [const SizedBox(height:48),const MarbLoading(label:'Getting Marb ready…')];
     if(controller.context==null){
+      if(controller.busy)return [const SizedBox(height:48),const MarbLoading(label:'Connecting to your home computer…')];
       if(controller.accounts.isEmpty)return [
         MarbWelcome(onConnect:_connect,onSetup:_setupGuide,onExplore:_navigate),
       ];
@@ -173,7 +213,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
         for(final account in controller.accounts)
           Card(child:ListTile(leading:const Icon(Icons.computer_outlined),title:Text(account.label),
             subtitle:Text(account.origin.host),trailing:const Icon(Icons.chevron_right),
-            onTap:controller.busy?null:(){drive.clear();unawaited(controller.select(account));})),
+            onTap:controller.busy?null:()=>_selectAccount(account))),
         OutlinedButton(onPressed:controller.busy?null:_openPairing,child:const Text('Connect another computer')),
       ];
     }
@@ -245,10 +285,19 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
     if(confirmed==true&&mounted){drive.clear();await controller.signOut(account,localOnly:local);}
   }
   Future<void> _showNativePairing(NativePairingView port) async {
-    final view=port.enrollmentView(controller.enrolled);
+    BuildContext? pairingRoute;
+    final view=port.enrollmentView((account)async{
+      await controller.enrolled(account);
+      final route=pairingRoute;
+      if(mounted&&route!=null&&route.mounted&&controller.context!=null&&ModalRoute.of(route)?.isCurrent==true){
+        Navigator.of(route).pop();
+      }
+    });
     try {
-      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>Scaffold(
-        appBar:AppBar(title:const Text('Connect your phone')),body:SafeArea(child:view))));
+      await Navigator.of(context).push<void>(MaterialPageRoute(builder:(route){
+        pairingRoute=route;
+        return Scaffold(appBar:AppBar(title:const Text('Connect your phone')),body:SafeArea(child:view));
+      }));
     } finally {widget.port.cancelPairing();}
   }
   List<Widget> _settings()=>[
@@ -260,7 +309,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
         Text(account.origin.host),
         if(controller.selected?.key==account.key)Text(controller.context==null?'Selected · disconnected':'Connected'),
         Wrap(spacing:8,runSpacing:8,children:[
-          FilledButton.tonal(onPressed:controller.busy?null:(){drive.clear();unawaited(controller.select(account));},child:const Text('Connect')),
+          FilledButton.tonal(onPressed:controller.busy?null:()=>_selectAccount(account),child:const Text('Connect')),
           if(widget.port is! NativePairingView||(widget.port as NativePairingView).supportsRemoteSignOut)
             OutlinedButton(onPressed:controller.busy?null:()=>_confirmRemove(account,false),child:const Text('Sign out')),
           TextButton(onPressed:controller.busy?null:()=>_confirmRemove(account,true),child:const Text('Remove locally')),
@@ -309,15 +358,28 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
       final wide=constraints.maxWidth>=720&&constraints.maxHeight>=550&&!largeText;
       final contents=switch(_route){0=>_home(),1=>[_landing(MarbSpace.photos,'photos')],
         2=>[_landing(MarbSpace.drive,'files')],3=>[_landing(MarbSpace.media,'media')],4=>_transfers(),_=>_settings()};
-      final featureId=switch(_route){1=>'photos',2=>'files',3=>'media',_=>null};
-      final mounted=featureId==null?null:_mountedFeature(featureId);
-      final body=mounted??ListView(key:PageStorageKey(_route),padding:const EdgeInsets.fromLTRB(20,12,20,24),children:[
+      // Retain only visited libraries within the same verified session. No
+      // previous account's tree survives a controller epoch change.
+      if(_visitedEpoch!=controller.epoch||controller.context==null){
+        _visitedEpoch=controller.epoch;_visitedLibraries.clear();
+      }
+      if(controller.context!=null&&(_route==1||_route==2))_visitedLibraries.add(_route);
+      final photo=_visitedLibraries.contains(1)?_mountedFeature('photos'):null;
+      final files=_visitedLibraries.contains(2)?_mountedFeature('files'):null;
+      final media=_route==3?_mountedFeature('media'):null;
+      final selectedSlot=_route==1&&photo!=null?1:_route==2&&files!=null?2:0;
+      final fallback=media??ListView(key:PageStorageKey(_route),padding:const EdgeInsets.fromLTRB(20,12,20,24),children:[
         Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:720),child:Column(
           crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           if(controller.notice?.isNotEmpty==true)Padding(padding:const EdgeInsets.only(bottom:16),child:MarbNotice(controller.notice!)),
-          if(controller.busy)const Padding(padding:EdgeInsets.only(bottom:12),child:LinearProgressIndicator(semanticsLabel:'Connecting to your home computer')),
+          if(controller.busy&&controller.context==null&&_route!=0)const Padding(padding:EdgeInsets.only(bottom:12),child:MarbLoading(label:'Connecting…',size:36)),
           for(final content in contents)Padding(padding:const EdgeInsets.only(bottom:16),child:content),
         ]))),
+      ]);
+      Widget slot(int index,Widget child)=>TickerMode(enabled:selectedSlot==index,
+        child:ExcludeFocus(excluding:selectedSlot!=index,child:child));
+      final body=IndexedStack(index:selectedSlot,children:[
+        slot(0,fallback),slot(1,photo??const SizedBox.shrink()),slot(2,files??const SizedBox.shrink()),
       ]);
       return Scaffold(appBar:AppBar(
         systemOverlayStyle:Theme.of(context).brightness==Brightness.dark?SystemUiOverlayStyle.light:SystemUiOverlayStyle.dark,
@@ -325,6 +387,10 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
         title:_route==0?const MarbBrand():Text(_labels[_route]),
         actions:[
           if(controller.selected!=null)IconButton(tooltip:'Refresh',onPressed:controller.busy?null:controller.refresh,icon:const Icon(Icons.refresh)),
+          if(_route!=5)IconButton(key:const ValueKey('account-picker'),tooltip:'Switch account',
+            onPressed:controller.busy||_initializing?null:_accountPicker,
+            icon:controller.user==null?const Icon(Icons.account_circle_outlined):CircleAvatar(radius:15,
+              child:Text(controller.user!.displayName.isEmpty?'?':controller.user!.displayName.substring(0,1).toUpperCase()))),
           if(_route!=5)IconButton(key:const ValueKey('settings'),tooltip:'Settings and accounts',onPressed:()=>_navigate(5),icon:const Icon(Icons.settings_outlined)),
         ]),
         body:SafeArea(child:wide?Row(children:[

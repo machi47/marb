@@ -77,6 +77,9 @@ class _MarbSelectionViewportState extends State<MarbSelectionViewport>{
   Offset? _pointer;
   Duration _elapsed=Duration.zero;
   bool _framePending=false;
+  @override void didChangeDependencies(){
+    super.didChangeDependencies();if(!TickerMode.of(context))_finish();
+  }
   @override void didUpdateWidget(covariant MarbSelectionViewport old){
     super.didUpdateWidget(old);
     if(old.selection!=widget.selection||old.scroll!=widget.scroll||!widget.enabled){

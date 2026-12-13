@@ -84,11 +84,11 @@ class ShellController extends ChangeNotifier {
         _expiry=Timer(remaining,(){if(_current(epoch))lock(retainSelection:true,message:'Session expired. Reconnect or pair again.');});
       }
       if(connection.account.key!=account.key||connection.account.origin!=account.origin||connection.api.origin!=gatewayOrigin(account.origin.toString()))throw const FormatException('Connection identity mismatch');
-      final verifiedUser=await connection.api.me();
+      // Two independent identity reads; expose nothing until both are verified.
+      final verified=await Future.wait<Object>([connection.api.me(),connection.api.server()],eagerError:true);
       if(!_current(epoch))return;
+      final verifiedUser=verified[0] as MarbUser,verifiedServer=verified[1] as MarbServer;
       if(verifiedUser.disabled||verifiedUser.userId!=account.userId||verifiedUser.householdId!=connection.householdId)throw const MarbApiException(401,'Account validation failed.');
-      final verifiedServer=await connection.api.server();
-      if(!_current(epoch))return;
       if(canonicalUuid(verifiedServer.id)!=account.serverId)throw const MarbApiException(0,'Server identity mismatch. Verify the server and pair again.');
       server=verifiedServer;user=verifiedUser;
       _featureContext=MarbFeatureContext(api:connection.api,serverId:verifiedServer.id,userId:verifiedUser.userId);
