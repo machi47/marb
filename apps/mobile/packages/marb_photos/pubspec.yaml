@@ -3,7 +3,8 @@ description: Marb private photo timeline and durable device backup feature.
 version: 0.1.0
 publish_to: none
 environment:
-  sdk: '>=3.9.0 <4.0.0'
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.38.0'
 dependencies:
   flutter:
     sdk: flutter
@@ -17,3 +18,9 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.marb.photos
+        pluginClass: MarbPhotosPlugin
