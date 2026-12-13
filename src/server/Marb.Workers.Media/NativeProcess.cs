@@ -53,16 +53,16 @@ public sealed class LocalDevelopmentProcessRunner : INativeProcessRunner
             if (!process.Start()) throw new CompressionFailure("native_unavailable");
         }
         catch (System.ComponentModel.Win32Exception) { throw new CompressionFailure("native_unavailable"); }
-        process.StandardInput.Close();
+        var all = new List<Task>();
         try
         {
-            var pending = new List<Task>
-            {
-                BoundedIo.CopyAsync(process.StandardOutput.BaseStream, stdout, call.StdoutLimit, token),
-                BoundedIo.CopyAsync(process.StandardError.BaseStream, Stream.Null, 1024 * 1024, token),
-                process.WaitForExitAsync(token)
-            };
-            // Observe the first failed pump immediately, before a blocked child can deadlock.
+            process.StandardInput.Close();
+            all.Add(BoundedIo.CopyAsync(process.StandardOutput.BaseStream, stdout, call.StdoutLimit, token));
+            all.Add(BoundedIo.CopyAsync(process.StandardError.BaseStream, Stream.Null, 1024 * 1024, token));
+            all.Add(process.WaitForExitAsync(token));
+            var pending = new List<Task>(all);
+            // Observe a failed pump immediately instead of waiting for the child to
+            // finish writing into a full pipe. Both pumps are drained concurrently.
             while (pending.Count > 0)
             {
                 Task done = await Task.WhenAny(pending).WaitAsync(token);
@@ -77,13 +77,24 @@ public sealed class LocalDevelopmentProcessRunner : INativeProcessRunner
         }
         finally
         {
+            timeout.Cancel();
+            bool uncertain = false;
             if (!process.HasExited)
             {
                 try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
+                catch (InvalidOperationException) { if (!process.HasExited) uncertain = true; }
+                catch (System.ComponentModel.Win32Exception) { uncertain = true; }
                 try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
-                catch (TimeoutException) { throw new CompressionFailure("native_cleanup_failed"); }
+                catch (TimeoutException) { uncertain = true; }
             }
+            // Await every pump before disposing the process or returning control of the
+            // caller's output stream. A failed/cancelled pump is already observed here.
+            // If a child inherited a pipe and survived, classify cleanup as uncertain.
+            try { await Task.WhenAll(all).WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (Exception) when (all.All(t => t.IsCompleted)) { }
+            catch (TimeoutException) { uncertain = true; }
+            if (uncertain || !process.HasExited || all.Any(t => !t.IsCompleted))
+                throw new CompressionFailure("native_cleanup_failed");
         }
     }
 }
