@@ -23,7 +23,15 @@ public sealed class RealJellyfinTests
     };
     private sealed record Account(Guid UserId, string Token, Dictionary<Guid, ScopeKind> Libraries);
     private sealed record Configuration(string BaseUrl, Guid ServerId, Account A, Account B, string AdminToken,
-        string AdminDevice, Guid PrivateAFolder, Guid SharedFolder, string VideoPath, string VideoHash);
+        string AdminDevice, Guid PrivateAFolder, Guid SharedFolder, string VideoPath, string VideoHash,
+        string FixtureContainerId, string FixtureNetworkId);
+
+    private static bool IsFixtureAddress(IPAddress address)
+    {
+        var b = address.GetAddressBytes();
+        return address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+            (b[0] == 10 || b[0] == 172 && b[1] is >= 16 and <= 31 || b[0] == 192 && b[1] == 168);
+    }
 
     [Fact]
     public async Task RealProviderScopesRangeDownloadSubtitlesResumeAndRevocation()
@@ -38,7 +46,13 @@ public sealed class RealJellyfinTests
         var config = JsonSerializer.Deserialize<Configuration>(await File.ReadAllTextAsync(configPath!, ct), Json)
             ?? throw new InvalidOperationException("Fixture config missing.");
         var origin = new Uri(config.BaseUrl);
-        Assert.True(origin.IsLoopback && origin.Scheme == "http" && origin.AbsolutePath == "/");
+        // The owning Python harness verified an unpublished container on its
+        // single internal Linux bridge. No public origin or host port fallback.
+        Assert.True(origin.Scheme == "http" && origin.Port == 8096 && origin.AbsolutePath == "/" &&
+            origin.UserInfo.Length == 0 && origin.Query.Length == 0 && origin.Fragment.Length == 0 &&
+            IPAddress.TryParse(origin.Host, out var address) && IsFixtureAddress(address));
+        Assert.Matches("^[a-f0-9]{64}$",config.FixtureContainerId);
+        Assert.Matches("^[a-f0-9]{64}$",config.FixtureNetworkId);
         Assert.NotEqual(Guid.Empty, config.ServerId);
         var bytes = await File.ReadAllBytesAsync(config.VideoPath, ct);
         Assert.Equal(config.VideoHash, Convert.ToHexStringLower(SHA256.HashData(bytes)));

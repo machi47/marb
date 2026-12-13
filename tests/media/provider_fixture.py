@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Disposable, loopback-only Jellyfin v12.4 fixture and actual adapter qualification.
+"""Disposable, internal-network Jellyfin v12.4 fixture and actual gateway qualification.
 
 Never attach to an existing Jellyfin instance. No household data, no admin credentials
 in the repository/command line/output. Requires Docker, .NET and FFmpeg. The only
 persistent output is the sanitized test evidence chosen by the operator.
 """
 import hashlib
+import ipaddress
 import http.client
 import json
 import os
 import pathlib
 import re
 import secrets
-import socket
 import subprocess
 import sys
 import tempfile
@@ -98,13 +98,14 @@ def wait_for(action, seconds=120, phase="provider-readiness"):
 
 
 class Jellyfin:
-    def __init__(self, port):
-        self.port = port
+    def __init__(self, address):
+        self.address = str(ipaddress.IPv4Address(address))
+        self.port = 8096
 
     def request(self, path, *, method="GET", body=None, token=None, device="fixture-admin", statuses=(200,)):
         if not path.startswith("/") or path.startswith("//") or "\\" in path:
             raise ValueError("Invalid fixture request route")
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        connection = http.client.HTTPConnection(self.address, self.port, timeout=30)
         authorization = 'MediaBrowser Client="Marb Fixture", Device="Disposable", DeviceId="' + device + '", Version="0.1"'
         if token:
             if not re.fullmatch("[a-zA-Z0-9]+", token):
@@ -189,7 +190,7 @@ def initialize(client, server, root):
                                          else "HouseholdLibrary" for v in views}}
     manifest = json.loads((root / "fixtures" / "manifest.json").read_text())
     # Paths are fixture-owned. No token or password is returned in test evidence.
-    return {"baseUrl": "http://127.0.0.1:" + str(client.port) + "/", "serverId": server_id,
+    return {"baseUrl": "http://" + client.address + ":" + str(client.port) + "/", "serverId": server_id,
             "a": accounts["a"], "b": accounts["b"], "adminToken": admin_token,
             "adminDevice": "fixture-admin", "privateAFolder": folders[names["private-a"]],
             "sharedFolder": folders[names["shared"]],
@@ -216,6 +217,33 @@ def user_views_ready(client, token, device, expected):
     return items
 
 
+def internal_address(network_data, container_data, name, network, container_id):
+    """Prove this is our sole unpublished container on our private Linux bridge."""
+    if not isinstance(network_data, list) or len(network_data) != 1 or not isinstance(container_data, list) or len(container_data) != 1:
+        raise FixtureFailure("network-proof: unexpected inspect response")
+    n, c = network_data[0], container_data[0]
+    if (n.get("Name") != network or n.get("Driver") != "bridge" or n.get("Internal") is not True or
+        n.get("Labels", {}).get("marb.disposable.media") != name or
+        c.get("Id") != container_id or c.get("Config", {}).get("Labels", {}).get("marb.disposable.media") != name or
+        c.get("State", {}).get("Running") is not True):
+        raise FixtureFailure("network-proof: isolation or ownership mismatch")
+    members = n.get("Containers") or {}
+    attached = c.get("NetworkSettings", {}).get("Networks") or {}
+    ports = c.get("NetworkSettings", {}).get("Ports") or {}
+    bindings = c.get("HostConfig", {}).get("PortBindings") or {}
+    if set(members) != {container_id} or set(attached) != {network} or bindings or any(ports.values()):
+        raise FixtureFailure("network-proof: unexpected attachment or published port")
+    endpoint = attached[network]
+    addr = ipaddress.IPv4Address(endpoint["IPAddress"])
+    private = tuple(ipaddress.IPv4Network(v) for v in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    subnets = [ipaddress.ip_network(v["Subnet"], strict=False) for v in n.get("IPAM", {}).get("Config", []) if v.get("Subnet")]
+    if (not any(addr in net for net in private) or not any(addr in net for net in subnets if net.version == 4) or
+        ipaddress.IPv4Interface(members[container_id]["IPv4Address"]).ip != addr or
+        endpoint.get("NetworkID") != n.get("Id") or endpoint.get("Gateway")):
+        raise FixtureFailure("network-proof: address or default gateway mismatch")
+    return str(addr)
+
+
 def main():
     if os.environ.get("MARB_MEDIA_TEST_DISPOSABLE") != "1":
         raise SystemExit("BLOCKED: set MARB_MEDIA_TEST_DISPOSABLE=1 only on a disposable test host")
@@ -240,12 +268,13 @@ def main():
             print("Verified fixture image:", image, flush=True)
             run(["docker", "network", "create", "--internal", "--label", "marb.disposable.media=" + name, network],
                 phase="network-create")
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                port = sock.getsockname()[1]
+            # Docker does not publish ports on an internal-only network. The
+            # Linux Docker host can directly reach the default internal bridge.
+            # Preserve egress isolation and use the inspected private address;
+            # never attach a second network or switch to host networking.
             result = run(["docker", "create", "--name", name, "--pull", "never", "--platform", "linux/amd64",
                           "--label", "marb.disposable.media=" + name,
-                          "--network", network, "--publish", f"127.0.0.1:{port}:8096",
+                          "--network", network,
                           "--memory", "2g", "--cpus", "2", "--pids-limit", "256",
                           "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
                           "--user", str(os.getuid()) + ":" + str(os.getgid()),
@@ -257,10 +286,11 @@ def main():
             if not re.fullmatch("[a-f0-9]{64}", container_id):
                 raise FixtureFailure("container-create: invalid container identity")
             run(["docker", "start", container_id], phase="container-start")
-            published = run(["docker", "port", container_id, "8096/tcp"], phase="port-inspect").stdout.strip()
-            if published != f"127.0.0.1:{port}":
-                raise FixtureFailure("port-inspect: unexpected non-loopback binding")
-            client = Jellyfin(port)
+            network_data = json.loads(run(["docker", "network", "inspect", network], phase="network-inspect").stdout)
+            container_data = json.loads(run(["docker", "container", "inspect", container_id], phase="container-inspect").stdout)
+            address = internal_address(network_data, container_data, name, network, container_id)
+            print("PASS: single internal bridge; no published port or default gateway", flush=True)
+            client = Jellyfin(address)
             try:
                 server = wait_for(lambda: client.request("/System/Info/Public"), phase="provider-startup")
             except FixtureFailure:
@@ -272,6 +302,8 @@ def main():
                 raise
             print("PASS: provider-startup", flush=True)
             fixture = initialize(client, server, root)
+            fixture["fixtureContainerId"] = container_id
+            fixture["fixtureNetworkId"] = network_data[0]["Id"]
             config_file = root / "fixture.json"
             fd = os.open(config_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as out:
