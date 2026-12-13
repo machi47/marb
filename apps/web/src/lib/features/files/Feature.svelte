@@ -2,6 +2,7 @@
   import type { FeatureContext } from '$lib/api/types';
   import { loadFiles, type FileEntry, type FileOperations } from './client';
   import { onMount } from 'svelte';
+  import ManagementPanel from './ManagementPanel.svelte';
   export let context: FeatureContext;
   export let operations: FileOperations | undefined = undefined;
   let folders: FileEntry[] = [];
@@ -14,9 +15,10 @@
   let revision=0;
   let previousContext:FeatureContext|undefined;
   let renameEntry:FileEntry|null=null;
+  let managed:FileEntry|null=null;
   const message = ()=>'Files request failed. Refresh or check your session.';
   $: if(alive && context!==previousContext){
-    previousContext=context; request?.abort(); mutation?.abort(); actionBusy=false; folders=[]; items=[]; cursor=null; query=''; submitted=''; name=''; renameEntry=null; status=''; void refresh();
+    previousContext=context; request?.abort(); mutation?.abort(); actionBusy=false; folders=[]; items=[]; cursor=null; query=''; submitted=''; name=''; renameEntry=null; managed=null; status=''; void refresh();
   }
   onMount(()=>{alive=true;return()=>{alive=false;request?.abort();mutation?.abort();};});
   function folder(){return folders.at(-1)?.locator??null;}
@@ -33,9 +35,9 @@
     }catch{if(alive&&version===revision&&!own.signal.aborted&&!context.signal.aborted){error=message();cursor=null;}}
     finally{if(alive&&version===revision)busy=false;}
   }
-  function enter(entry:FileEntry){if(actionBusy)return;folders=[...folders,entry];submitted='';query='';renameEntry=null;name='';void refresh();}
-  function back(){if(actionBusy)return;folders=folders.slice(0,-1);submitted='';query='';renameEntry=null;name='';void refresh();}
-  function search(){if(actionBusy)return;submitted=query.trim();void refresh();}
+  function enter(entry:FileEntry){if(actionBusy)return;managed=null;folders=[...folders,entry];submitted='';query='';renameEntry=null;name='';void refresh();}
+  function back(){if(actionBusy)return;managed=null;folders=folders.slice(0,-1);submitted='';query='';renameEntry=null;name='';void refresh();}
+  function search(){if(actionBusy)return;managed=null;submitted=query.trim();void refresh();}
   async function action(work:(ops:FileOperations,signal:AbortSignal)=>Promise<void>){
     if(!operations||actionBusy||context.signal.aborted)return;
     const own=new AbortController(), session=context; mutation=own; actionBusy=true;error='';status='';
@@ -76,6 +78,7 @@
       <li>
         {#if item.directory}<button disabled={actionBusy} on:click={()=>enter(item)}>Folder: {item.name}</button>
         {:else}<span>{item.name} · {item.sizeBytes} bytes</span>
+          <button disabled={actionBusy||busy} on:click={()=>{managed=item;}}>Manage</button>
           {#if operations}
             <button disabled={actionBusy} on:click={()=>void action((ops,signal)=>ops.download(item,signal))}>Download</button>
             <button disabled={actionBusy||!!submitted} on:click={()=>{renameEntry=item;name=item.name;}}>Rename</button>
@@ -85,7 +88,7 @@
     {/each}
   </ul>
   {#if cursor}<button disabled={busy||actionBusy} on:click={()=>void refresh(true)}>Load more</button>{/if}
-  <p>Sharing, trash recovery and version history are not available in this build.</p>
+  <ManagementPanel {context} selected={managed} folder={folder()} changed={()=>{managed=null;void refresh();}}/>
 </section>
 <style>
   section{display:grid;gap:.75rem;max-width:100%} header h2,header p{margin:0}
