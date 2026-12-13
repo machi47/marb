@@ -32,7 +32,7 @@ public sealed class IngressTests
     {
         var clock = new ManualClock();
         var id = Guid.NewGuid();
-        using var cert = Ingress.CreateLocalCertificate("https://127.0.0.1:8443", clock);
+        using var cert = global::Marb.Networking.Ingress.CreateLocalCertificate("https://127.0.0.1:8443", clock);
         var canonical = new Canonical(id);
         using var services = new ServiceCollection()
             .AddSingleton(new GatewayTlsBinding(new Uri("https://127.0.0.1:8443"), cert, null))
@@ -68,7 +68,7 @@ public sealed class IngressTests
     [Fact]
     public void ExplicitPrivateIngressRejectsWildcardAndOtherListeners()
     {
-        using var cert = Ingress.CreateLocalCertificate("https://127.0.0.1:8443", TimeProvider.System);
+        using var cert = global::Marb.Networking.Ingress.CreateLocalCertificate("https://127.0.0.1:8443", TimeProvider.System);
         var builder = WebApplication.CreateBuilder();
         Assert.Throws<ArgumentException>((Action)(() => { builder.ConfigurePrivateMarbIngress(
             "https://127.0.0.1:8443", [IPAddress.Any], cert); }));
@@ -108,7 +108,7 @@ public sealed class IngressTests
     public async Task DirectKestrelServesExactLeafAndWrongPinSendsNoRequest()
     {
         var origin = LoopbackOrigin();
-        using var cert = Ingress.CreateLocalCertificate(origin, TimeProvider.System);
+        using var cert = global::Marb.Networking.Ingress.CreateLocalCertificate(origin, TimeProvider.System);
         var pin = Convert.ToHexString(cert.GetCertHash(HashAlgorithmName.SHA256));
         var builder = WebApplication.CreateBuilder();
         builder.ConfigurePrivateMarbIngress(origin, [IPAddress.Loopback], cert);
