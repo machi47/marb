@@ -110,12 +110,34 @@ public final class MarbPhotosPlugin implements FlutterPlugin, MethodChannel.Meth
                     }
                     result.success(null); return;
                 }
+                case "sourceBucket": sourceBucket(call,result); return;
                 case "exportOriginal": startExport(call, result); return;
                 default: result.notImplemented();
             }
         } catch (Exception e) {
             result.error("photo_platform", "Invalid or unavailable photo platform operation.", null);
         }
+    }
+    private Uri sourceUri(long id,String kind) {
+        return ContentUris.withAppendedId("image".equals(kind) ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI :
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,id);
+    }
+    private void sourceBucket(MethodCall call,MethodChannel.Result result) {
+        String raw=call.argument("assetId"),kind=call.argument("kind");
+        long id=Long.parseLong(raw);
+        if(id<=0||(!"image".equals(kind)&&!"video".equals(kind))||!originalPermission())
+            throw new IllegalArgumentException();
+        try {
+            executor.execute(()-> {
+                try(Cursor cursor=context.getContentResolver().query(sourceUri(id,kind),
+                    new String[]{"bucket_id"},null,null,null)) {
+                    if(cursor==null||!cursor.moveToFirst())throw new SecurityException();
+                    String bucket=cursor.getString(0);
+                    if(bucket==null||cursor.moveToNext())throw new IOException();
+                    main.post(()->result.success(bucket));
+                }catch(Exception e){main.post(()->result.error("photo_permission","Selected source is unavailable.",null));}
+            });
+        }catch(RejectedExecutionException e){result.error("photo_busy","Original export queue is full.",null);}
     }
     private void startExport(MethodCall call, MethodChannel.Result result) {
         String request = requestId(call);
@@ -147,9 +169,7 @@ public final class MarbPhotosPlugin implements FlutterPlugin, MethodChannel.Meth
         try {
             if (!originalPermission() || cancel.get()) throw new SecurityException();
             File dir = root(); reap(dir);
-            Uri collection = "image".equals(kind) ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI :
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
-            Uri source = ContentUris.withAppendedId(collection, id);
+            Uri source = sourceUri(id,kind);
             ContentResolver resolver = context.getContentResolver();
             List<String> columns = new ArrayList<>(Arrays.asList(MediaStore.MediaColumns.DISPLAY_NAME,
                 MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED));

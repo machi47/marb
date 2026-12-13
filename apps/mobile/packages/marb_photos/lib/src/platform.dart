@@ -21,6 +21,11 @@ class PhotoPlatform {
   }
   static Future<bool> hasOriginalAccess() async =>
       !Platform.isAndroid||await _channel.invokeMethod<bool>('hasOriginalPermission')==true;
+  static Future<String> androidSourceBucket(String assetId,{required bool video}) async {
+    final value=await _channel.invokeMethod<String>('sourceBucket',{'assetId':assetId,'kind':video?'video':'image'});
+    if(value==null||value.isEmpty)throw const FormatException('Original bucket unavailable');
+    return value;
+  }
   String? _active;
   Future<AndroidOriginal> export(String assetId,{required bool video,required int maxBytes})async{
     if(!Platform.isAndroid||_active!=null)throw StateError('Original export unavailable or busy');
@@ -47,5 +52,7 @@ class PhotoPlatform {
     final request=_active;
     if(request!=null)await _channel.invokeMethod<void>('cancelExport',{'requestId':request});
   }
-  Future<void> release(String requestId)=>_channel.invokeMethod<void>('releaseExport',{'requestId':requestId});
+  Future<void> release(String requestId)async{
+    await _channel.invokeMethod<void>('releaseExport',{'requestId':requestId});
+  }
 }
