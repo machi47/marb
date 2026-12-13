@@ -13,7 +13,7 @@ public static class Operations
     private static readonly HashSet<string> Reads=new(StringComparer.Ordinal)
     {
         "jobs.read","storage.read","photos.read","photos.download","files.read","files.list","files.download",
-        "media.read","media.list","media.playback","media.stream","imports.read","compression.read",
+        "media.read","media.list","media.playback","media.stream","media.download","imports.read","compression.read",
         "backups.read","backup.read","replication.read","shares.read","quotas.read"
     };
     private static readonly HashSet<string> Writes=new(StringComparer.Ordinal)
@@ -25,6 +25,13 @@ public static class Operations
         "backup.create","backup.write","backup.restore","replication.create","replication.write","replication.cancel",
         "shares.manage"
     };
+    // These are physical-server operations, not private asset permissions.
+    private static readonly HashSet<string> AdminOnly=new(StringComparer.Ordinal)
+    {
+        "host.read","host.manage","backups.admin.read","replication.admin.read"
+    };
+    public static bool IsAdminOnly(string? operation)=>operation is not null&&AdminOnly.Contains(operation);
+    public static bool IsKnown(string? operation)=>IsRead(operation)||IsWrite(operation)||IsAdminOnly(operation);
     private static readonly HashSet<string> Grantable=new(StringComparer.Ordinal)
     {
         "photos.read","photos.download","files.read","files.download","media.read","media.playback","media.stream"
@@ -49,17 +56,19 @@ public sealed class ResourceAuthorization(IdentityDb db,IdentityService identity
     public async ValueTask<bool> AuthorizeAsync(Principal principal,OwnerScope scope,string operation,Guid? resourceId,CancellationToken ct)
     {
         if(!principal.IsValid||!scope.IsValid||principal.HouseholdId!=scope.HouseholdId||
-           (!Operations.IsRead(operation)&&!Operations.IsWrite(operation))||resourceId==Guid.Empty)return false;
+           !Operations.IsKnown(operation)||resourceId==Guid.Empty)return false;
         await using var c=await db.OpenAsync(ct);
         return await AuthorizeWithinAsync(c,null,principal,scope,operation,resourceId,ct);
     }
     internal async Task<bool> AuthorizeWithinAsync(NpgsqlConnection c,NpgsqlTransaction? tx,Principal p,OwnerScope scope,string op,Guid? resource,CancellationToken ct)
     {
         if(!p.IsValid||!scope.IsValid||p.HouseholdId!=scope.HouseholdId||
-           (!Operations.IsRead(op)&&!Operations.IsWrite(op))||resource==Guid.Empty)return false;
+           !Operations.IsKnown(op)||resource==Guid.Empty)return false;
         string role;
-        try { role=await identity.RequireCurrentAsync(c,tx,p,false,ct,requireFreshAccess:false); }
+        try { role=await identity.RequireCurrentAsync(c,tx,p,false,ct,requireFreshAccess:Operations.IsAdminOnly(op)); }
         catch(MarbException e) when(e.Status is 401 or 403){return false;}
+        if(Operations.IsAdminOnly(op))
+            return role==IdentityRules.Admin&&scope.Kind==ScopeKind.HouseholdLibrary&&resource is null;
         // Reject known canonical resource IDs when the claimed scope differs.
         // Uncatalogued feature-local IDs still require a scoped provider lookup.
         if(resource is Guid knownId)
@@ -89,6 +98,27 @@ public sealed class ResourceAuthorization(IdentityDb db,IdentityService identity
             """,row=>new Existing(row.GetGuid(0)),ct,("h",scope.HouseholdId),("scope",scope.ScopeId),("resource",id),
             ("u",p.UserId),("op",op),("now",clock.GetUtcNow()));
         return grant is not null;
+    }
+    /// Trusted server participant for lane 01/07's existing publication transaction.
+    /// Actor must come from the authoritative stored job payload, never a client claim.
+    /// Hold current security state until caller commits or rolls back. No provider I/O.
+    /// The caller independently locks/verifies the original catalog version and the
+    /// current job lease. Recheck immediately before terminal completion (time expiry).
+    public async Task RequirePublicationAsync(NpgsqlConnection c,NpgsqlTransaction tx,Principal actor,
+        OwnerScope scope,string operation,Guid? originalAssetId,CancellationToken ct)
+    {
+        RequirePublicationTransaction(c,tx);
+        if(!Operations.IsWrite(operation)||Operations.IsAdminOnly(operation))
+            throw IdentityRules.Forbidden();
+        await LockSecurityStateAsync(c,tx,ct);
+        if(!await AuthorizeWithinAsync(c,tx,actor,scope,operation,originalAssetId,ct))
+            throw IdentityRules.Forbidden();
+        if(originalAssetId is Guid id&&await OneAsync(c,tx,"""
+            SELECT id FROM marb_core.assets WHERE id=@id AND household_id=@h
+                AND scope_kind=@kind AND scope_id=@scope
+            """,row=>new Existing(row.GetGuid(0)),ct,("id",id),("h",scope.HouseholdId),
+            ("kind",scope.Kind.ToString()),("scope",scope.ScopeId)) is null)
+            throw IdentityRules.Forbidden();
     }
     private sealed record Existing(Guid Id);
     private sealed record KnownScope(OwnerScope Scope);

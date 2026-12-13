@@ -94,6 +94,14 @@ public sealed class DatabaseSecurityTests
         Assert.False(await auth.AuthorizeAsync(ownerP,b,"files.read",null,ct));
         Assert.False(await auth.AuthorizeAsync(memberP,a,"files.read",asset.Id,ct));
         Assert.False(await auth.AuthorizeAsync(memberP,shared,"files.delete",null,ct));
+        foreach(var operation in new[]{"host.read","host.manage","backups.admin.read","replication.admin.read"})
+        {
+            Assert.True(await auth.AuthorizeAsync(ownerP,shared,operation,null,ct));
+            Assert.False(await auth.AuthorizeAsync(memberP,shared,operation,null,ct));
+            Assert.False(await auth.AuthorizeAsync(ownerP,a,operation,null,ct));
+            Assert.False(await auth.AuthorizeAsync(ownerP,shared,operation,asset.Id,ct));
+            Assert.False(Operations.IsGrantable(operation));
+        }
         Assert.True(await auth.AuthorizeAsync(memberP,shared,"files.read",null,ct));
         Assert.False(await auth.AuthorizeAsync(memberP,b,"files.superuser",null,ct));
         Assert.False(await auth.AuthorizeAsync(memberP,b with{HouseholdId=Guid.NewGuid()},"files.read",null,ct));
@@ -229,6 +237,8 @@ public sealed class DatabaseSecurityTests
         Assert.False((await restarted.GetUsageAsync(b,ct)).EnforcementAvailable);
         await Fails(503,()=>restarted.ReserveAsync(new(b,1,StorageClass.Original,"unverified",TimeSpan.FromMinutes(1)),ct));
 
+        await PublicationAndLookupAsync(source,identity,auth,restarted,ownerP,a,b,asset,clock,ct);
+
         // Pairing ID is consumed transactionally, then device revoke invalidates access and refresh.
         var pairId=Guid.NewGuid();
         var pair=await identity.EnrollApprovedDeviceAsync(ownerP,pairId,"paired fixture",ct);
@@ -280,6 +290,112 @@ public sealed class DatabaseSecurityTests
 
         await TlsHttpAsync(connection,clock,ct);
         await RuntimeRoleAsync(source,connection,serverId,clock,ct);
+    }
+    private static async Task PublicationAndLookupAsync(NpgsqlDataSource source,IdentityService identity,
+        ResourceAuthorization auth,QuotaLedger quota,Principal actor,OwnerScope scope,OwnerScope other,
+        Asset original,ManualClock clock,CancellationToken ct)
+    {
+        // A failed/ambiguous ReserveAsync receipt can be recovered without allocating.
+        var request=new ReservationRequest(scope,12,StorageClass.Derivative,"publication-fixture",TimeSpan.FromMinutes(2));
+        Assert.Null(await quota.FindAsync(scope,request.IdempotencyKey,ct));
+        Assert.Null(await quota.FindAsync(request,ct));
+        var before=await quota.GetUsageAsync(scope,ct);
+        Assert.Equal(0L,before.ReservedBytes);
+        var held=await quota.ReserveAsync(request,ct);
+        Assert.Equal(held.Id,(await quota.FindAsync(scope,request.IdempotencyKey,ct))!.Id);
+        Assert.Equal(held.Id,(await quota.FindAsync(request,ct))!.Reservation.Id);
+        Assert.Null(await quota.FindAsync(other,request.IdempotencyKey,ct));
+        Assert.Null(await quota.GetReceiptAsync(other,held.Id,ct));
+        await Fails(409,()=>quota.FindAsync(request with{Bytes=13},ct));
+        Assert.Equal(held.Id,(await quota.GetReceiptAsync(scope,held.Id,ct))!.Reservation.Id);
+
+        var queue=new PostgresJobQueue(source);
+        var catalog=new PostgresAssetCatalog(source);
+        const string type="fixture.security.publication";
+        var payload=JsonSerializer.SerializeToElement(new{actor.UserId,actor.DeviceId,actor.SessionId,
+            sourceId=original.Id,sourceVersion=original.Version,reservationId=held.Id});
+        var job=await queue.EnqueueAsync(new(type,scope,payload,"fixture-publication"),ct);
+        var lease=await queue.TryLeaseAsync(Guid.NewGuid(),new[]{type},TimeSpan.FromMinutes(2),ct);
+        Assert.NotNull(lease);
+        Assert.Equal(job.Id,lease!.Job.Id);
+        var registration=new AssetRegistration(scope,"derivative","compression","synthetic-publication-"+job.Id.ToString("N"),
+            6,"ready",new string('a',64));
+        Guid discarded;
+        // Actual core + actual security participants: rollback after all writes.
+        await using(var c=await source.OpenConnectionAsync(ct))
+        await using(var tx=await c.BeginTransactionAsync(ct))
+        {
+            var locked=await PostgresJobQueue.LockActiveForPublicationAsync(c,tx,lease,ct);
+            await auth.RequirePublicationAsync(c,tx,actor,scope,"compression.create",original.Id,ct);
+            var asset=await PostgresAssetCatalog.GetForUpdateAsync(c,tx,scope,original.Id,ct);
+            Assert.Equal(original.Version,asset!.Version);
+            // Verify serialization with the same identity lock used by revocation.
+            await using(var observer=await source.OpenConnectionAsync(ct))
+            await using(var observerTx=await observer.BeginTransactionAsync(ct))
+            {
+                await using var probe=new NpgsqlCommand("SELECT pg_try_advisory_xact_lock(742083190124)",observer,observerTx);
+                Assert.False((bool)(await probe.ExecuteScalarAsync(ct))!);
+            }
+            await quota.CommitForPublicationAsync(c,tx,held,6,ct);
+            discarded=(await PostgresAssetCatalog.RegisterWithinAsync(c,tx,registration,ct)).Id;
+            await auth.RequirePublicationAsync(c,tx,actor,scope,"compression.create",original.Id,ct);
+            await PostgresJobQueue.CompletePublicationAsync(c,tx,locked,ct);
+            Assert.Null(await catalog.GetAsync(scope,discarded,ct));
+            Assert.Equal(ReservationState.Pending,(await quota.GetReceiptAsync(scope,held.Id,ct))!.Reservation.State);
+            Assert.Equal(JobState.Running,(await queue.GetAsync(scope,job.Id,ct))!.State);
+            await tx.RollbackAsync(ct);
+        }
+        Assert.Null(await catalog.GetAsync(scope,discarded,ct));
+        Assert.Equal(before.DerivativeBytes,(await quota.GetUsageAsync(scope,ct)).DerivativeBytes);
+        Assert.Equal(12L,(await quota.GetUsageAsync(scope,ct)).ReservedBytes);
+        Guid published;
+        await using(var c=await source.OpenConnectionAsync(ct))
+        await using(var tx=await c.BeginTransactionAsync(ct))
+        {
+            var locked=await PostgresJobQueue.LockActiveForPublicationAsync(c,tx,lease,ct);
+            await auth.RequirePublicationAsync(c,tx,actor,scope,"compression.create",original.Id,ct);
+            Assert.NotNull(await PostgresAssetCatalog.GetForUpdateAsync(c,tx,scope,original.Id,ct));
+            await quota.CommitForPublicationAsync(c,tx,held,6,ct);
+            published=(await PostgresAssetCatalog.RegisterWithinAsync(c,tx,registration,ct)).Id;
+            await auth.RequirePublicationAsync(c,tx,actor,scope,"compression.create",original.Id,ct);
+            await PostgresJobQueue.CompletePublicationAsync(c,tx,locked,ct);
+            await tx.CommitAsync(ct);
+        }
+        Assert.Equal(JobState.Succeeded,(await queue.GetAsync(scope,job.Id,ct))!.State);
+        Assert.NotNull(await catalog.GetAsync(scope,published,ct));
+        Assert.Equal(before.DerivativeBytes+6,(await quota.GetUsageAsync(scope,ct)).DerivativeBytes);
+        Assert.Equal(0L,(await quota.GetUsageAsync(scope,ct)).ReservedBytes);
+        var committed=await quota.FindAsync(request,ct);
+        Assert.Equal(ReservationState.Committed,committed!.Reservation.State);
+        Assert.Equal(6L,committed.ActualBytes);
+        await using(var c=await source.OpenConnectionAsync(ct))
+        await using(var tx=await c.BeginTransactionAsync(ct))
+        {
+            await Fails(409,()=>quota.CommitForPublicationAsync(c,tx,held,6,ct));
+            await tx.RollbackAsync(ct);
+        }
+        // An elapsed reservation stays charged and cannot publish a fresh output.
+        var shortRequest=new ReservationRequest(scope,2,StorageClass.Derivative,"publication-expired",TimeSpan.FromSeconds(1));
+        var shortHold=await quota.ReserveAsync(shortRequest,ct);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(ReservationState.Expired,(await quota.FindAsync(shortRequest,ct))!.Reservation.State);
+        await using(var c=await source.OpenConnectionAsync(ct))
+        await using(var tx=await c.BeginTransactionAsync(ct))
+        {
+            await Fails(409,()=>quota.CommitForPublicationAsync(c,tx,shortHold,1,ct));
+            await tx.RollbackAsync(ct);
+        }
+        await quota.ReleaseAsync(scope,shortHold.Id,ct);
+        // Real revocation invalidates the actor, including trusted worker calls.
+        var device=await identity.EnrollApprovedDeviceAsync(actor,Guid.NewGuid(),"publication-revoked-fixture",ct);
+        var revoked=await Require(identity,device,ct);
+        await identity.RevokeDeviceAsync(actor,device.DeviceId,ct);
+        await using(var c=await source.OpenConnectionAsync(ct))
+        await using(var tx=await c.BeginTransactionAsync(ct))
+        {
+            await Fails(403,()=>auth.RequirePublicationAsync(c,tx,revoked,scope,"compression.create",original.Id,ct));
+            await tx.RollbackAsync(ct);
+        }
     }
     private static async Task RuntimeRoleAsync(NpgsqlDataSource migrationSource,string connection,Guid serverId,ManualClock clock,CancellationToken ct)
     {

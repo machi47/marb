@@ -18,10 +18,28 @@ public sealed class IdentityDb(NpgsqlDataSource source)
         await using var c = await source.OpenConnectionAsync(ct);
         await using var tx = await c.BeginTransactionAsync(ct);
         // One household per installation; serialize security state changes, not password hashing.
-        await ExecAsync(c, tx, "SELECT pg_advisory_xact_lock(742083190124)", ct);
+        await LockSecurityStateAsync(c,tx,ct);
         var value = await action(c, tx);
         await tx.CommitAsync(ct);
         return value;
+    }
+
+    /// Caller-owned publication transactions must use READ COMMITTED so a
+    /// lock wait cannot preserve an earlier security snapshot.
+    public static void RequirePublicationTransaction(NpgsqlConnection c,NpgsqlTransaction tx)
+    {
+        ArgumentNullException.ThrowIfNull(c);
+        ArgumentNullException.ThrowIfNull(tx);
+        if(c.State!=System.Data.ConnectionState.Open||!ReferenceEquals(tx.Connection,c)||
+           tx.IsolationLevel!=System.Data.IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("Active READ COMMITTED publication transaction required.");
+    }
+    /// All role/session/grant/provider mutations already take this same lock.
+    /// Call after module intent/job locks and before source/quota locks.
+    public static Task LockSecurityStateAsync(NpgsqlConnection c,NpgsqlTransaction tx,CancellationToken ct)
+    {
+        RequirePublicationTransaction(c,tx);
+        return ExecAsync(c,tx,"SELECT pg_advisory_xact_lock(742083190124)",ct);
     }
 
     public ValueTask<NpgsqlConnection> OpenAsync(CancellationToken ct) => source.OpenConnectionAsync(ct);
