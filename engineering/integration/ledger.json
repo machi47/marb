@@ -974,7 +974,7 @@
     "scope": "Repeated same-runner publish and zip; unsigned framework-dependent development packages, not installer. Dependency inventory not complete SBOM."
   },
   "focusedAcceptance": {
-    "status": "NOT_RUN",
+    "status": "IN_PROGRESS",
     "locks": {
       "schemaVersion": 1,
       "core": {
@@ -1081,6 +1081,17 @@
           }
         ]
       }
-    }
+    },
+    "runId": 49140319305,
+    "observations": [
+      "Provider diagnostic job failed early: missing FFmpeg tool on hosted Ubuntu runner. Artifact 16686544945; no actual provider attempted on this job. Added authenticated distro test-tool setup and separate real-provider workflow; no production codec claim."
+    ]
+  },
+  "localIntegrationVerification": {
+    "sourceArtifact": 16686619575,
+    "sourceFiles": 107,
+    "sha256Mismatches": 0,
+    "unitTestsPassed": 12,
+    "scope": "Extracted actual PR23 source ZIP, Python unittest suite executed locally"
   }
 }
