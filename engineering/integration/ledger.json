@@ -1,0 +1,861 @@
+{
+  "schemaVersion": 1,
+  "stableMain": "bab2e8a679e5b41adda58900e9521a31b8d61d56",
+  "integrationSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+  "milestones": [
+    {
+      "lane": "12",
+      "pr": 9,
+      "headSha": "e794429fd1c3dae68d031d956b11841260e21f9e",
+      "mergedSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+      "reviewedCandidateSha": "cdd3cab3095d86d865f6864346a05231103922ad",
+      "runId": 49002270630,
+      "runUrl": "https://github.com/machi47/marb/actions/runs/49002270630",
+      "status": "PASS_INFRASTRUCTURE_ONLY",
+      "observations": [
+        "all five hosted jobs success",
+        "preflight actual ownership and unit tests success",
+        "repeat source archive hash success",
+        "product projects absent, BLOCKED"
+      ]
+    },
+    {
+      "lane": "12",
+      "pr": 19,
+      "headSha": "c193205c796756a5a1eda6eb8de95fdde605e424",
+      "mergedSha": "b3dd16e45c81fd89b0f8e13ed7903f26dd68d29a",
+      "reviewedCandidateSha": "d1685201dc57da78dbdf9bec34b62998aad5a181",
+      "runId": 49003337458,
+      "status": "PASS_INFRASTRUCTURE_ONLY",
+      "observations": [
+        "Six hosted jobs passed; actual pinned PostgreSQL restart and persisted row test passed (artifact 16628802879)",
+        "Linux host candidate real Restic, race tests, vet and repeated builds pass; no physical installation"
+      ]
+    },
+    {
+      "lane": "01",
+      "pr": 6,
+      "headSha": "3934970ee698a984863f8fe2a83ce44f049758ae",
+      "mergedSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+      "reviewedCandidateSha": "810327c5391221707762d22dce89fd1f052cefea",
+      "runId": 49003612176,
+      "status": "PASS_ISOLATED_CORE_ONLY",
+      "integratedTree": "6437e2f10b4fff654605e8ccecf86fa2641a1f04",
+      "integratedRunId": 49003902037,
+      "integratedRunStatus": "SUCCESS_DEVELOPMENT_ONLY"
+    }
+  ],
+  "qualification": "BLOCKED",
+  "pendingCandidate": {
+    "lane": "01",
+    "pr": 6,
+    "baseSha": "b3dd16e45c81fd89b0f8e13ed7903f26dd68d29a",
+    "headSha": "3934970ee698a984863f8fe2a83ce44f049758ae",
+    "status": "PASS_ISOLATED_CORE",
+    "reason": "Peer fixed CS9342, corrected PostgreSQL fixture merged; independent retest required.",
+    "candidateSha": "810327c5391221707762d22dce89fd1f052cefea",
+    "candidateTree": "6437e2f10b4fff654605e8ccecf86fa2641a1f04",
+    "runId": 49003612176,
+    "artifacts": {
+      "linux": 16628799267,
+      "windows": 16629022271
+    },
+    "mergedSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+    "observations": [
+      "Five .NET projects restored/built both platforms; six actual PostgreSQL-backed xUnit tests passed on Linux; gateway process E2E including restart recovered",
+      "Windows DB test execution and NuGet locks blocked; security/quotas/providers remain unqualified"
+    ]
+  },
+  "releaseGates": "No product gate satisfied solely by infrastructure CI.",
+  "pendingHostCandidate": {
+    "baseSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+    "heads": [
+      {
+        "branch": "lane/02-windows",
+        "sha": "2912a394a9a69627a8a702834054ba1fa39b5fd2"
+      },
+      {
+        "branch": "lane/03-linux",
+        "sha": "274ca0ca887773d982d01fc63a551fc4295887a7"
+      },
+      {
+        "branch": "lane/10-backup",
+        "sha": "c11fb0847ec14e644be66b1573ad8efaeec6329a"
+      }
+    ],
+    "status": "PARTIAL_FAIL_WINDOWS",
+    "candidateSha": "dca44e25448053651db84192352681f1fcc5d293",
+    "candidateTree": "48f165ac37162a1e13f35fb8cf3fa7f284bb4c13",
+    "runId": 49003332528,
+    "linuxArtifact": 16629545736,
+    "observations": [
+      "20 Go tests passed with actual Restic recovery execution; race detection and vet passed; repeated binary hash equality for Linux and Windows cross-build",
+      "Shared .NET host production project builds on Linux; PowerShell and shell syntax, static isolation and image lock fields pass",
+      "Actual image pulls, clean install/rollback and physical disks/Windows/WSL remain blocked",
+      "Windows job not yet observed complete",
+      "Windows host projects built; 6 of 8 tests passed, 2 fail: NativeJobExitAndPolicyStop expected 23 actual 1; PowerShell module ambiguous FileStream ctor. PR #4 comment 7656458747. Backup lane notified PR #17 comment 7656459190."
+    ],
+    "windowsArtifact": 16629332081
+  },
+  "candidateHistory": [
+    {
+      "lane": "01",
+      "pr": 6,
+      "headSha": "6f7541ddb64dec6e5edf022e085bf6384ef88b5d",
+      "baseSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
+      "candidateSha": "03bed7f234630c5b1d760aa4c366c8267c0463e0",
+      "candidateTree": "0f62321e5744bc5affb8bdd06aab08b2d8b04e14",
+      "runId": 49002637109,
+      "artifacts": {
+        "windows": 16628288277,
+        "linux": 16629370624
+      },
+      "status": "FAIL",
+      "observations": [
+        "Both OS: restore/build/dependency enumeration passed for four production core projects",
+        "Both OS: core test project failed CS9342 GatewayTests.cs header comparison",
+        "Linux: real PostgreSQL and Kestrel startup, OpenAPI and anonymous denial passed",
+        "Linux: DB restart readiness failed; dynamic host-port fixture design is suspect, fixed in lane 12 but not yet reverified",
+        "No NuGet lockfiles",
+        "No merge"
+      ],
+      "localVerification": {
+        "sourceArchiveSha256": "def0039f18490bb4ab8894869ea125881b2aa41a598a8c2000a2c9b253d1cb47",
+        "sourceManifestHashMismatches": 0,
+        "pythonHarnessTestsPassed": 7
+      }
+    }
+  ],
+  "fullCandidate": {
+    "schemaVersion": 1,
+    "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+    "heads": [
+      {
+        "branch": "lane/08-identity",
+        "sha": "6b2edd9d5c8e59af936aba5c080c90732e79c076",
+        "pr": 8
+      },
+      {
+        "branch": "lane/09-networking",
+        "sha": "048d28bff75b8fb6b2120419c5c7ca8e1713c0aa",
+        "pr": 18
+      },
+      {
+        "branch": "lane/02-windows",
+        "sha": "43a5d9d9f3fdc799dc59adbfb70607723803bf9c",
+        "pr": 4
+      },
+      {
+        "branch": "lane/03-linux",
+        "sha": "1f27b03680c8294c7a1b17c0e6351afb08ddb295",
+        "pr": 22
+      },
+      {
+        "branch": "lane/04-photos",
+        "sha": "c3fc4c4f063dfb0bde03aae4740211ca5339e16c",
+        "pr": 7
+      },
+      {
+        "branch": "lane/05-files",
+        "sha": "ab7b4b13dda1538a1da14e5c64de17e5fb01c80e",
+        "pr": 13
+      },
+      {
+        "branch": "lane/06-media",
+        "sha": "518808cb0f6b45b24820bd6059908555e55c073e",
+        "pr": 11
+      },
+      {
+        "branch": "lane/07-compression",
+        "sha": "2a529fb9865e09e2723f8b36c265d027604f1977",
+        "pr": 14
+      },
+      {
+        "branch": "lane/10-backup",
+        "sha": "365d5ae54b4bc59aa39399c014a7870939fa6f1b",
+        "pr": 17
+      },
+      {
+        "branch": "lane/11-experience",
+        "sha": "e71c9222c811d1ef771b6ea8cea49c33ce63afe1",
+        "pr": 5
+      }
+    ],
+    "purpose": "Full cross-lane diagnostic assembly after isolated core acceptance; never a release or automatic merge authorization.",
+    "status": "FAIL",
+    "harnessSha": "4a693c12d8083bf345240b11702e93db66189f03",
+    "candidateSha": "1bad8dc848c1b66cf139073a5ac6dac06e230789",
+    "candidateTree": "1e2bfe6d83553660f734b1e0ea97d5cc6900dce1",
+    "runId": 49004017210,
+    "observations": [
+      "Previous full candidate preflight passed; Linux and Windows .NET builds failed in stale lane09 IdentityPairingAuthority IssuePairingAsync/ConsumePairingAsync; Android test directory absent and deleted v1 embedding; web lacked lockfile.",
+      "Linux: 95 xUnit tests passed across core, backup, compression, media, networking, photos and security; named real DB/TLS security test passed; core process E2E passed.",
+      "Windows: 88 unit tests passed outside Windows host test; host 8/9 passed, failure Get-FileHash unavailable in PowerShell module.",
+      "Host Linux: 22 actual Restic/race tests passed, vet/repeated Linux and Windows build hashes passed. Windows host tooling static/Go cross-build checks passed; physical installation not qualified."
+    ],
+    "artifacts": {
+      "linuxDotnet": 16629252686,
+      "windowsDotnet": 16628923400,
+      "android": 16628953131,
+      "web": 16629227434,
+      "linuxHost": 16629715816,
+      "windowsHost": 16629675431
+    }
+  },
+  "stageCandidate": {
+    "status": "PARTIAL_VERIFIED",
+    "locks": {
+      "schemaVersion": 1,
+      "security": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "e1058e8e924d23b616ff662fd109e0d37706194d",
+            "pr": 8
+          },
+          {
+            "branch": "lane/09-networking",
+            "sha": "ffcdc3bf7133acc64c54438c1b2ceec402b4465e",
+            "pr": 18
+          }
+        ]
+      },
+      "host": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/02-windows",
+            "sha": "2261106633118f7a7867ff747a306896dcc8e850",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "a649ebd21a743514868bfb4519495a8c88b4a453",
+            "pr": 22
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "365d5ae54b4bc59aa39399c014a7870939fa6f1b",
+            "pr": 17
+          }
+        ]
+      },
+      "full": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "e1058e8e924d23b616ff662fd109e0d37706194d",
+            "pr": 8
+          },
+          {
+            "branch": "lane/09-networking",
+            "sha": "ffcdc3bf7133acc64c54438c1b2ceec402b4465e",
+            "pr": 18
+          },
+          {
+            "branch": "lane/02-windows",
+            "sha": "2261106633118f7a7867ff747a306896dcc8e850",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "a649ebd21a743514868bfb4519495a8c88b4a453",
+            "pr": 22
+          },
+          {
+            "branch": "lane/04-photos",
+            "sha": "5a79fa3e8b7f7e9b302662129b00ee279387cc63",
+            "pr": 7
+          },
+          {
+            "branch": "lane/05-files",
+            "sha": "0f470eec8c3492204c23f2a3317dc599b9e652d6",
+            "pr": 13
+          },
+          {
+            "branch": "lane/06-media",
+            "sha": "9148db14028124b3f0a2f06a9169224283292d1d",
+            "pr": 11
+          },
+          {
+            "branch": "lane/07-compression",
+            "sha": "4c4cfd077adc84b53cee68815d4bbdae99ef8f80",
+            "pr": 14
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "365d5ae54b4bc59aa39399c014a7870939fa6f1b",
+            "pr": 17
+          },
+          {
+            "branch": "lane/11-experience",
+            "sha": "5e634209c34f0d688eb8cd5666185f0df71ba08a",
+            "pr": 5
+          }
+        ]
+      }
+    },
+    "observations": [
+      "Web actual npm lock + check/build/test PASS (artifact 16670812010, testedSha a287994277be6fdf9da040e98e151a99d14950f5).",
+      "Android generated scaffold/composition, pub solver refused exact crypto 3.0.7 photos vs 3.0.8 media/network (artifact 16671325678).",
+      "Linux host 17 root tests and 22 actual Restic tests passed; job failed after reports due root-owned __pycache__ cleanup in harness (artifact 16671480644).",
+      "Security stage: 14 actual NuGet locks byte-identical both OS; overlay 65f9fa0e60393a52684bcfd0d3e91c24aeb71171 tree 1264cfb75c156859ea9dfbb884ac219c01b977ee; 14 builds per OS, 20 Linux tests including real DB/TLS security/pairing, core E2E recovery passed. Windows DB tests intentionally blocked.",
+      "Windows host: overlay 07f45edf5938e660d0770c55e585e1c19328475c; 10 locked builds, 10 host and 3 backup tests passed. Linux host job failed during integration-owned cleanup after 17 root and 22 real Restic tests passed."
+    ],
+    "runId": 49101641578,
+    "artifacts": {
+      "linuxSecurity": 16669969985,
+      "windowsSecurity": 16670892010,
+      "windowsHost": 16671226781,
+      "linuxHost": 16671480644,
+      "web": 16670812010,
+      "android": 16671325678
+    }
+  },
+  "gatewayCandidate": {
+    "status": "FAIL_BOOTSTRAP",
+    "lock": {
+      "schemaVersion": 1,
+      "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+      "heads": [
+        {
+          "branch": "lane/08-identity",
+          "sha": "5b9348d212a278af634bedf5b6f9a807061745cf",
+          "pr": 8
+        },
+        {
+          "branch": "lane/09-networking",
+          "sha": "2da56d9596c6216cf0a9b694ae548e1d4e74df0d",
+          "pr": 18
+        },
+        {
+          "branch": "lane/02-windows",
+          "sha": "2261106633118f7a7867ff747a306896dcc8e850",
+          "pr": 4
+        },
+        {
+          "branch": "lane/03-linux",
+          "sha": "9036dcbef5e228ab0bf0a72bf3f4c4a03e814192",
+          "pr": 22
+        },
+        {
+          "branch": "lane/04-photos",
+          "sha": "c76b1528dfa30eb2dcab8fe7888a994ebe091c0d",
+          "pr": 7
+        },
+        {
+          "branch": "lane/05-files",
+          "sha": "c3410beb1d41e8110aa72d2b83b8505d1b14779d",
+          "pr": 13
+        },
+        {
+          "branch": "lane/06-media",
+          "sha": "ca956639ebee8cde46fc2b358b9c122d0d49967e",
+          "pr": 11
+        },
+        {
+          "branch": "lane/07-compression",
+          "sha": "125d918320def3b5336f76abdbdaebbee3afb5ba",
+          "pr": 14
+        },
+        {
+          "branch": "lane/10-backup",
+          "sha": "2a913581993643b41637bd15860e903fdbce7b02",
+          "pr": 17
+        },
+        {
+          "branch": "lane/11-experience",
+          "sha": "6f9ea8698f0518c5f0ace3be081a75c6072b263c",
+          "pr": 5
+        }
+      ]
+    },
+    "runId": 49102043201,
+    "artifact": 16670284581,
+    "observations": [
+      "All real module references restored/built; process bootstrap failed with sanitized PostgresException. No process route or login pass. Lane 01 now has canonical composition PR #24; lane12 will qualify owner entry points rather than duplicate them."
+    ]
+  },
+  "nextStage": {
+    "status": "FAIL",
+    "locks": {
+      "schemaVersion": 1,
+      "security": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "aa332c5e23d5a82a7fb929649daa4ed88440a011",
+            "pr": 8
+          },
+          {
+            "branch": "lane/09-networking",
+            "sha": "d7f2f9ed962db0ba0757116950caeb01f81ba752",
+            "pr": 18
+          }
+        ]
+      },
+      "host": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "aa332c5e23d5a82a7fb929649daa4ed88440a011",
+            "pr": 8
+          },
+          {
+            "branch": "lane/02-windows",
+            "sha": "8f38bb18a7e4523e78a927f145c14dc93cdfe1b9",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "01c617f15f27fabd9f26840d594dca876171dd4f",
+            "pr": 22
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "2a913581993643b41637bd15860e903fdbce7b02",
+            "pr": 17
+          }
+        ]
+      },
+      "full": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "aa332c5e23d5a82a7fb929649daa4ed88440a011",
+            "pr": 8
+          },
+          {
+            "branch": "lane/09-networking",
+            "sha": "d7f2f9ed962db0ba0757116950caeb01f81ba752",
+            "pr": 18
+          },
+          {
+            "branch": "lane/02-windows",
+            "sha": "8f38bb18a7e4523e78a927f145c14dc93cdfe1b9",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "01c617f15f27fabd9f26840d594dca876171dd4f",
+            "pr": 22
+          },
+          {
+            "branch": "lane/04-photos",
+            "sha": "b191b3b73060387bd2d603faceb1a3b690735d13",
+            "pr": 7
+          },
+          {
+            "branch": "lane/05-files",
+            "sha": "2fa75393a620ecdc1fcb008a26ec8366b2db4332",
+            "pr": 13
+          },
+          {
+            "branch": "lane/06-media",
+            "sha": "10ba66ea09ef6e72074a186c1a8d6b5ed00e5317",
+            "pr": 11
+          },
+          {
+            "branch": "lane/07-compression",
+            "sha": "4f84b45c61e0c5519c66bac5075160a9742b5ee5",
+            "pr": 14
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "2a913581993643b41637bd15860e903fdbce7b02",
+            "pr": 17
+          },
+          {
+            "branch": "lane/11-experience",
+            "sha": "50479f7accbcc8f8fc8e11d7c793a86fb2d4079e",
+            "pr": 5
+          },
+          {
+            "branch": "lane/01-core",
+            "sha": "27ef89a9cd39fb8f04c437b06ae6082ac2cd63f2",
+            "pr": 24
+          }
+        ]
+      }
+    },
+    "runId": 49102578916,
+    "jobs": [
+      {
+        "id": 151043855156,
+        "name": "qualify (ubuntu-24.04, host, linux-host)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "id": 151043855309,
+        "name": "qualify (windows-2025, security, dotnet)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "id": 151043855370,
+        "name": "qualify (ubuntu-24.04, full, web)",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "id": 151043855380,
+        "name": "qualify (ubuntu-24.04, full, android)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "id": 151043855407,
+        "name": "qualify (ubuntu-24.04, security, dotnet)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "id": 151043855420,
+        "name": "qualify (windows-2025, full, dotnet)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "id": 151043855433,
+        "name": "qualify (ubuntu-24.04, full, dotnet)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "id": 151043855565,
+        "name": "qualify (windows-2025, host, dotnet)",
+        "status": "completed",
+        "conclusion": "failure"
+      }
+    ],
+    "artifacts": [
+      {
+        "id": 16672025088,
+        "name": "stage-security-dotnet-ubuntu-24.04-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:87b4969efaddaab284f7cbcb5dec8b403a73f053d30ecd9d7cef1ef2e37c00e1"
+      },
+      {
+        "id": 16671840308,
+        "name": "stage-security-dotnet-windows-2025-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:5b0979da88b4691e10865bdb75230f9df1a657e2648a32b58b61a25e37e489e7"
+      },
+      {
+        "id": 16671602309,
+        "name": "stage-full-dotnet-windows-2025-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:f53ee347d29c76ac72296c43987a1bfa733b1fe5daad7079c8ee82b43ae9e785"
+      },
+      {
+        "id": 16671277255,
+        "name": "stage-full-android-ubuntu-24.04-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:4596d34bc1c981f57d94ad3f13b483380f3d8284a61e0ca9917ad1d9dbeb52a1"
+      },
+      {
+        "id": 16671067687,
+        "name": "stage-host-linux-host-ubuntu-24.04-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:e67fb8135b70b7dea3db0a32847d40607be534b2ba752a725cfd611a51851d9c"
+      },
+      {
+        "id": 16670954067,
+        "name": "stage-full-web-ubuntu-24.04-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:e5a8db773da57da6660ef020e2d34abb32151d181e4f5f3c3a7e8267f686aece"
+      },
+      {
+        "id": 16670728887,
+        "name": "stage-full-dotnet-ubuntu-24.04-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:27d5fb77843338bb2d2bf6f50d4752bb3d77f7c1cca45b464b3777ed266ec903"
+      },
+      {
+        "id": 16670679226,
+        "name": "stage-host-dotnet-windows-2025-2ed042363c366d564bc22b81472ec3e6d78d83aa",
+        "digest": "sha256:2af628798f5c35f452d2d8319542a2ffc45ef3792a4b7a6f0181fabb94224a61"
+      }
+    ],
+    "observations": [
+      "Latest Linux host 26/26 actual root tests passed, including synthetic offline filesystem clone/rollback; root bytecode cleanup fixed. Real pinned database role test failed in owner Docker exec with sanitized error; artifact 16671067687; PR #22 comment 7671185284.",
+      "Latest web job passed (artifact 16670954067). Android owner platform bootstrap passed, solver still rejects photo crypto 3.0.7 vs media 3.0.8; artifact 16671277255.",
+      "Remaining running jobs not accepted.",
+      "Full Linux: 3 backup, 8 compression engine, 5 compression module, 17 files, 86 media, 4 networking, 5 photo tests passed; API/host route build, ingress test namespace, downstream core/security test builds failed. Security Linux: 6 core, 1 real pairing and 4 networking tests passed, security real DB failed SQLSTATE 42601 in malformed 003_canonical_accounts.sql, core readiness failed. Windows-only gateway suite all skipped incorrectly reported FAIL; corrected harness. Earlier Windows host parser failure reproduced."
+    ]
+  },
+  "canonicalGateway": {
+    "status": "FAIL_BUILD",
+    "runId": 49102635890,
+    "artifact": 16670733630,
+    "harnessSha": "0148064274ebdd22d7d2c3f75ebeae281724969c",
+    "lock": {
+      "schemaVersion": 1,
+      "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+      "heads": [
+        {
+          "branch": "lane/08-identity",
+          "sha": "aa332c5e23d5a82a7fb929649daa4ed88440a011",
+          "pr": 8
+        },
+        {
+          "branch": "lane/09-networking",
+          "sha": "d7f2f9ed962db0ba0757116950caeb01f81ba752",
+          "pr": 18
+        },
+        {
+          "branch": "lane/02-windows",
+          "sha": "8f38bb18a7e4523e78a927f145c14dc93cdfe1b9",
+          "pr": 4
+        },
+        {
+          "branch": "lane/03-linux",
+          "sha": "01c617f15f27fabd9f26840d594dca876171dd4f",
+          "pr": 22
+        },
+        {
+          "branch": "lane/04-photos",
+          "sha": "b191b3b73060387bd2d603faceb1a3b690735d13",
+          "pr": 7
+        },
+        {
+          "branch": "lane/05-files",
+          "sha": "2fa75393a620ecdc1fcb008a26ec8366b2db4332",
+          "pr": 13
+        },
+        {
+          "branch": "lane/06-media",
+          "sha": "10ba66ea09ef6e72074a186c1a8d6b5ed00e5317",
+          "pr": 11
+        },
+        {
+          "branch": "lane/07-compression",
+          "sha": "4f84b45c61e0c5519c66bac5075160a9742b5ee5",
+          "pr": 14
+        },
+        {
+          "branch": "lane/10-backup",
+          "sha": "2a913581993643b41637bd15860e903fdbce7b02",
+          "pr": 17
+        },
+        {
+          "branch": "lane/11-experience",
+          "sha": "50479f7accbcc8f8fc8e11d7c793a86fb2d4079e",
+          "pr": 5
+        },
+        {
+          "branch": "lane/01-core",
+          "sha": "27ef89a9cd39fb8f04c437b06ae6082ac2cd63f2",
+          "pr": 24
+        }
+      ]
+    },
+    "observations": [
+      "Actual Marb.Api compilation against latest frozen all-lane refs failed at HostGatewayModule.cs(26,9) CS1929 and ASP0016 RequestDelegate overload. PR #24 comment 7671191275. No migration/bootstrap/serve result for owner executable."
+    ]
+  },
+  "verifiedLockEvidence": {
+    "runId": 49101641578,
+    "testedSha": "65f9fa0e60393a52684bcfd0d3e91c24aeb71171",
+    "artifacts": [
+      16669969985,
+      16670892010
+    ],
+    "identicalBothOS": true,
+    "files": {
+      "src/host/Marb.Networking/packages.lock.json": {
+        "bytes": 135,
+        "sha256": "aeedd9137f17505b771ab8abb91ac076c092a2aa6d653be71a5814efbba3de57"
+      },
+      "src/server/Marb.Api/packages.lock.json": {
+        "bytes": 1678,
+        "sha256": "f75d7675850febe94d1d5a518dfe9f6090b049fadf26e82fc39787176365029d"
+      },
+      "src/server/Marb.Contracts/packages.lock.json": {
+        "bytes": 61,
+        "sha256": "a29c6aa8cfb81874ff8bb78dc369d7416f28c9b8cc47e99592bfc019b20c41eb"
+      },
+      "src/server/Marb.Core/packages.lock.json": {
+        "bytes": 126,
+        "sha256": "a201c94d5d89f0202575c18d46327dd533220463ca34501c6cec469aa292d614"
+      },
+      "src/server/Marb.Modules.Authorization/packages.lock.json": {
+        "bytes": 817,
+        "sha256": "1833e73f66fde11bef7096f962bd92bbc00050bc3da9acb17d94efbacd52171e"
+      },
+      "src/server/Marb.Modules.Identity/packages.lock.json": {
+        "bytes": 634,
+        "sha256": "7778bb00c063059e6b05f4508b91f91ccd3bb61ee68324687e5e07f877e2e1d8"
+      },
+      "src/server/Marb.Modules.Networking/Gateway/packages.lock.json": {
+        "bytes": 1035,
+        "sha256": "3e8a5111f493054ddfef37e4f98ae1bdcc64680cb27c18dc467bd7ab1cfcf2fd"
+      },
+      "src/server/Marb.Modules.Networking/packages.lock.json": {
+        "bytes": 61,
+        "sha256": "a29c6aa8cfb81874ff8bb78dc369d7416f28c9b8cc47e99592bfc019b20c41eb"
+      },
+      "src/server/Marb.Modules.Quotas/packages.lock.json": {
+        "bytes": 817,
+        "sha256": "1833e73f66fde11bef7096f962bd92bbc00050bc3da9acb17d94efbacd52171e"
+      },
+      "src/server/Marb.Persistence/packages.lock.json": {
+        "bytes": 1056,
+        "sha256": "80bbc8915f256bfffa16f90a8c1155e9e01b07f03b3ff6a934ec8755efbd6fa1"
+      },
+      "tests/core/Marb.Core.Tests/packages.lock.json": {
+        "bytes": 6906,
+        "sha256": "7f1857d76d922bc0c3c3c170b6cb8b406b4765a588e5abf5e2fc3001413a7164"
+      },
+      "tests/networking/Marb.Networking.Gateway.Tests/packages.lock.json": {
+        "bytes": 7414,
+        "sha256": "6b44d8013d123108a0d0932de613921991f1a5b47d5f64ba6632022b3b67a649"
+      },
+      "tests/networking/Marb.Networking.Tests/packages.lock.json": {
+        "bytes": 5169,
+        "sha256": "103d269e4dbf7769c1c4a7c7747f8125d61f7ff8b97cb71d69e682a7ddadc60a"
+      },
+      "tests/security/Marb.Security.Tests/packages.lock.json": {
+        "bytes": 6906,
+        "sha256": "7f1857d76d922bc0c3c3c170b6cb8b406b4765a588e5abf5e2fc3001413a7164"
+      }
+    }
+  },
+  "recoveryStage": {
+    "status": "NOT_RUN",
+    "locks": {
+      "schemaVersion": 1,
+      "security": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "7acc45b87c572f07b4eafcacd6da7d14ba27b2d3",
+            "pr": 8
+          },
+          {
+            "branch": "lane/09-networking",
+            "sha": "7cafd0014f51183cdeb26f49cd68e8997987751a",
+            "pr": 18
+          }
+        ]
+      },
+      "host": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "7acc45b87c572f07b4eafcacd6da7d14ba27b2d3",
+            "pr": 8
+          },
+          {
+            "branch": "lane/02-windows",
+            "sha": "debe0a91a9a114af38714e90fe18ff3e1629b1a6",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "76f93e8620e47342e3cc67550a27d7b10f4e7838",
+            "pr": 22
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "ff518aaacbf91ade28ade30f18f8e63ef65e6030",
+            "pr": 17
+          }
+        ]
+      },
+      "full": {
+        "schemaVersion": 1,
+        "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
+        "heads": [
+          {
+            "branch": "lane/08-identity",
+            "sha": "7acc45b87c572f07b4eafcacd6da7d14ba27b2d3",
+            "pr": 8
+          },
+          {
+            "branch": "lane/09-networking",
+            "sha": "7cafd0014f51183cdeb26f49cd68e8997987751a",
+            "pr": 18
+          },
+          {
+            "branch": "lane/02-windows",
+            "sha": "debe0a91a9a114af38714e90fe18ff3e1629b1a6",
+            "pr": 4
+          },
+          {
+            "branch": "lane/03-linux",
+            "sha": "76f93e8620e47342e3cc67550a27d7b10f4e7838",
+            "pr": 22
+          },
+          {
+            "branch": "lane/04-photos",
+            "sha": "cc67101318fae70d8b45c1340a8ac8d143ad0e19",
+            "pr": 7
+          },
+          {
+            "branch": "lane/05-files",
+            "sha": "2fa75393a620ecdc1fcb008a26ec8366b2db4332",
+            "pr": 13
+          },
+          {
+            "branch": "lane/06-media",
+            "sha": "708c30ed207fc8d53d62be610257ee35d30b48de",
+            "pr": 11
+          },
+          {
+            "branch": "lane/07-compression",
+            "sha": "f4f8ddc1b05bb6ae5acc4d262aa9e370e37b5ee1",
+            "pr": 14
+          },
+          {
+            "branch": "lane/10-backup",
+            "sha": "ff518aaacbf91ade28ade30f18f8e63ef65e6030",
+            "pr": 17
+          },
+          {
+            "branch": "lane/11-experience",
+            "sha": "9e77a356d45335ae52faa08d1cd6c429c9a93fb5",
+            "pr": 5
+          },
+          {
+            "branch": "lane/01-core",
+            "sha": "348c9349ee1d1d5400aa95fc020250b0c6d0ac3b",
+            "pr": 24
+          }
+        ]
+      }
+    },
+    "proposals": [],
+    "ownerFixes": [
+      {
+        "pr": 8,
+        "path": "src/server/Marb.Modules.Authorization/Migrations/003_canonical_accounts.sql",
+        "sha": "b500ded8027482f86a247e46f6ed23a6662d0417"
+      },
+      {
+        "pr": 18,
+        "path": "tests/networking/Marb.Networking.Ingress.Tests/Marb.Networking.Ingress.Tests.csproj",
+        "sha": "dfb9ae4575ecd35e08c3732234adc583d07fcad3"
+      },
+      {
+        "pr": 24,
+        "path": "src/server/Marb.Api/HostGatewayModule.cs",
+        "sha": "3d3151d041d0a7f042c5b8b875f0a76d2dd049fe"
+      },
+      {
+        "pr": 11,
+        "path": "apps/mobile/packages/marb_media/pubspec.yaml",
+        "sha": "ceb7d805c6c4a4f9116f5a71be91d84071c6e10b"
+      }
+    ]
+  }
+}

@@ -1,0 +1,71 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <MarbEnableSecurityModules Condition="'$(MarbEnableSecurityModules)' == '' and Exists('../Marb.Modules.Identity/Marb.Modules.Identity.csproj') and Exists('../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj') and Exists('../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj')">true</MarbEnableSecurityModules>
+    <MarbEnableSecurityModules Condition="'$(MarbEnableSecurityModules)' == ''">false</MarbEnableSecurityModules>
+    <DefineConstants Condition="'$(MarbEnableSecurityModules)' == 'true'">$(DefineConstants);MARB_SECURITY_MODULES</DefineConstants>
+    <MarbEnablePhotosModule Condition="'$(MarbEnablePhotosModule)' == '' and '$(MarbEnableSecurityModules)' == 'true' and Exists('../Marb.Modules.Photos/Marb.Modules.Photos.csproj')">true</MarbEnablePhotosModule>
+    <MarbEnablePhotosModule Condition="'$(MarbEnablePhotosModule)' == ''">false</MarbEnablePhotosModule>
+    <DefineConstants Condition="'$(MarbEnablePhotosModule)' == 'true'">$(DefineConstants);MARB_PHOTOS_MODULE</DefineConstants>
+    <MarbEnableFilesModule Condition="'$(MarbEnableFilesModule)' == '' and '$(MarbEnableSecurityModules)' == 'true' and Exists('../Marb.Modules.Files/Marb.Modules.Files.csproj')">true</MarbEnableFilesModule>
+    <MarbEnableFilesModule Condition="'$(MarbEnableFilesModule)' == ''">false</MarbEnableFilesModule>
+    <DefineConstants Condition="'$(MarbEnableFilesModule)' == 'true'">$(DefineConstants);MARB_FILES_MODULE</DefineConstants>
+    <MarbEnableMediaModule Condition="'$(MarbEnableMediaModule)' == '' and '$(MarbEnableSecurityModules)' == 'true' and Exists('../Marb.Modules.Media/Marb.Modules.Media.csproj')">true</MarbEnableMediaModule>
+    <MarbEnableMediaModule Condition="'$(MarbEnableMediaModule)' == ''">false</MarbEnableMediaModule>
+    <DefineConstants Condition="'$(MarbEnableMediaModule)' == 'true'">$(DefineConstants);MARB_MEDIA_MODULE</DefineConstants>
+    <MarbEnableImportsModule Condition="'$(MarbEnableImportsModule)' == '' and '$(MarbEnableSecurityModules)' == 'true' and Exists('../Marb.Modules.Imports/Marb.Modules.Imports.csproj')">true</MarbEnableImportsModule>
+    <MarbEnableImportsModule Condition="'$(MarbEnableImportsModule)' == ''">false</MarbEnableImportsModule>
+    <DefineConstants Condition="'$(MarbEnableImportsModule)' == 'true'">$(DefineConstants);MARB_IMPORTS_MODULE</DefineConstants>
+    <MarbEnableCompressionModule Condition="'$(MarbEnableCompressionModule)' == '' and '$(MarbEnableSecurityModules)' == 'true' and Exists('../Marb.Modules.Compression/Marb.Modules.Compression.csproj')">true</MarbEnableCompressionModule>
+    <MarbEnableCompressionModule Condition="'$(MarbEnableCompressionModule)' == ''">false</MarbEnableCompressionModule>
+    <DefineConstants Condition="'$(MarbEnableCompressionModule)' == 'true'">$(DefineConstants);MARB_COMPRESSION_MODULE</DefineConstants>
+    <MarbEnableNetworkingModule Condition="'$(MarbEnableNetworkingModule)' == '' and '$(MarbEnableSecurityModules)' == 'true' and Exists('../Marb.Modules.Networking/Gateway/Marb.Modules.Networking.Gateway.csproj')">true</MarbEnableNetworkingModule>
+    <MarbEnableNetworkingModule Condition="'$(MarbEnableNetworkingModule)' == ''">false</MarbEnableNetworkingModule>
+    <DefineConstants Condition="'$(MarbEnableNetworkingModule)' == 'true'">$(DefineConstants);MARB_NETWORKING_MODULE</DefineConstants>
+    <MarbEnableProtectionModule Condition="'$(MarbEnableProtectionModule)' == '' and '$(MarbEnableSecurityModules)' == 'true' and Exists('../Marb.Modules.Backup/Marb.Modules.Backup.csproj')">true</MarbEnableProtectionModule>
+    <MarbEnableProtectionModule Condition="'$(MarbEnableProtectionModule)' == ''">false</MarbEnableProtectionModule>
+    <DefineConstants Condition="'$(MarbEnableProtectionModule)' == 'true'">$(DefineConstants);MARB_PROTECTION_MODULE</DefineConstants>
+    <MarbEnableHostModule Condition="'$(MarbEnableHostModule)' == '' and '$(MarbEnableSecurityModules)' == 'true' and Exists('../../host/Marb.Host.Shared/Marb.Host.Shared.csproj')">true</MarbEnableHostModule>
+    <MarbEnableHostModule Condition="'$(MarbEnableHostModule)' == ''">false</MarbEnableHostModule>
+    <DefineConstants Condition="'$(MarbEnableHostModule)' == 'true'">$(DefineConstants);MARB_HOST_MODULE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Marb.Core/Marb.Core.csproj" />
+    <ProjectReference Include="../Marb.Persistence/Marb.Persistence.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnableSecurityModules)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Identity/Marb.Modules.Identity.csproj" />
+    <ProjectReference Include="../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj" />
+    <ProjectReference Include="../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnablePhotosModule)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Photos/Marb.Modules.Photos.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnableFilesModule)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Files/Marb.Modules.Files.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnableMediaModule)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Media/Marb.Modules.Media.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnableImportsModule)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Imports/Marb.Modules.Imports.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnableCompressionModule)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Compression/Marb.Modules.Compression.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnableNetworkingModule)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Networking/Gateway/Marb.Modules.Networking.Gateway.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnableProtectionModule)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Backup/Marb.Modules.Backup.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnableHostModule)' == 'true'">
+    <ProjectReference Include="../../host/Marb.Host.Shared/Marb.Host.Shared.csproj" />
+  </ItemGroup>
+  <Target Name="RequireMarbSecurityForFeatures" BeforeTargets="PrepareForBuild" Condition="'$(MarbEnableSecurityModules)' != 'true'">
+    <Error Condition="'$(MarbEnablePhotosModule)' == 'true' or '$(MarbEnableFilesModule)' == 'true' or '$(MarbEnableMediaModule)' == 'true' or '$(MarbEnableImportsModule)' == 'true' or '$(MarbEnableCompressionModule)' == 'true' or '$(MarbEnableNetworkingModule)' == 'true' or '$(MarbEnableProtectionModule)' == 'true' or '$(MarbEnableHostModule)' == 'true'" Text="Feature modules require the real Marb security module trio." />
+  </Target>
+</Project>

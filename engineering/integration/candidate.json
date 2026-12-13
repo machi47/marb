@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "baseSha": "b3dd16e45c81fd89b0f8e13ed7903f26dd68d29a",
+  "heads": [
+    {
+      "branch": "lane/01-core",
+      "sha": "3934970ee698a984863f8fe2a83ce44f049758ae",
+      "pr": 6
+    }
+  ],
+  "purpose": "Requalify corrected core against merged fixed-port PostgreSQL fixture; not a release."
+}
