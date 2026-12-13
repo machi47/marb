@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Disposable, loopback-only Jellyfin v12.4 fixture and actual adapter qualification.
+
+Never attach to an existing Jellyfin instance. No household data, no admin credentials
+in the repository/command line/output. Requires Docker, .NET and FFmpeg. The only
+persistent output is the sanitized test evidence chosen by the operator.
+"""
+import hashlib
+import http.client
+import json
+import os
+import pathlib
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import uuid
+import xml.etree.ElementTree as ET
+
+IMAGE = "ghcr.io/jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771"
+REPO = pathlib.Path(__file__).resolve().parents[2]
+LIMIT = 8 * 1024 * 1024
+
+
+def run(args, *, timeout=120, env=None):
+    # Do not print subprocess output containing generated fixture credentials.
+    return subprocess.run(args, check=True, capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def wait_for(action, seconds=120):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        try:
+            result = action()
+            if result:
+                return result
+        except (OSError, http.client.HTTPException, RuntimeError):
+            pass
+        time.sleep(2)
+    raise RuntimeError("Disposable provider did not become ready before deadline")
+
+
+class Jellyfin:
+    def __init__(self, port):
+        self.port = port
+
+    def request(self, path, *, method="GET", body=None, token=None, device="fixture-admin", statuses=(200,)):
+        if not path.startswith("/") or path.startswith("//") or "\\" in path:
+            raise ValueError("Invalid fixture request route")
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        authorization = 'MediaBrowser Client="Marb Fixture", Device="Disposable", DeviceId="' + device + '", Version="0.1"'
+        if token:
+            if not re.fullmatch("[a-zA-Z0-9]+", token):
+                raise ValueError("Unexpected fixture token")
+            authorization += ', Token="' + token + '"'
+        headers = {"Authorization": authorization, "Accept": "application/json"}
+        encoded = None
+        if body is not None:
+            encoded = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        try:
+            connection.request(method, path, body=encoded, headers=headers)
+            response = connection.getresponse()
+            if response.status not in statuses:
+                raise RuntimeError("Provider fixture HTTP status " + str(response.status))
+            result = response.read(LIMIT + 1)
+            if len(result) > LIMIT:
+                raise RuntimeError("Provider fixture response exceeded limit")
+            return json.loads(result) if result else None
+        finally:
+            connection.close()
+
+    def login(self, name, password, device):
+        response = self.request("/Users/AuthenticateByName", method="POST",
+                                body={"Username": name, "Pw": password}, device=device)
+        return response["User"]["Id"], response["AccessToken"]
+
+
+def initialize(client, server, root):
+    # Refuse to touch a completed installation even if a port is accidentally reused.
+    if server.get("StartupWizardCompleted") is not False or server.get("Version") not in ("12.4", "12.4.0"):
+        raise RuntimeError("Expected fresh, pinned disposable Jellyfin")
+    server_id = str(uuid.UUID(server["Id"]))
+    admin_name, password = "marb-fixture-admin", secrets.token_hex(24)
+    client.request("/Startup/User")
+    client.request("/Startup/Configuration", method="POST", body={
+        "ServerName": "Marb disposable media", "UICulture": "en-US",
+        "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"}, statuses=(204,))
+    client.request("/Startup/User", method="POST", body={"Name": admin_name, "Password": password}, statuses=(204,))
+    client.request("/Startup/RemoteAccess", method="POST", body={"EnableRemoteAccess": False}, statuses=(204,))
+    client.request("/Startup/Complete", method="POST", statuses=(204,))
+    _, admin_token = client.login(admin_name, password, "fixture-admin")
+    names = {"private-a": "Marb Private A", "private-b": "Marb Private B", "shared": "Marb Shared"}
+    for directory, name in names.items():
+        query = urllib.parse.urlencode({"name": name, "collectionType": "music" if directory == "private-b" else "movies",
+                                       "paths": "/fixture/" + directory, "refreshLibrary": "false"})
+        client.request("/Library/VirtualFolders?" + query, method="POST", token=admin_token, body={
+            "LibraryOptions": {"EnableInternetProviders": False, "EnableRealtimeMonitor": False,
+                               "SaveLocalMetadata": False, "SaveSubtitlesWithMedia": False,
+                               "SaveLyricsWithMedia": False, "EnableChapterImageExtraction": False,
+                               "EnableTrickplayImageExtraction": False,
+                               "SaveTrickplayWithMedia": False}}, statuses=(204,))
+    client.request("/Library/Refresh", method="POST", token=admin_token, statuses=(204,))
+    folders = wait_for(lambda: folders_ready(client, admin_token, names))
+    accounts = {}
+    for label, private in (("a", "private-a"), ("b", "private-b")):
+        name, pw = "marb-fixture-" + label, secrets.token_hex(24)
+        user = client.request("/Users/New", method="POST", body={"Name": name, "Password": pw}, token=admin_token)
+        provider_user = str(uuid.UUID(user["Id"]))
+        policy = client.request("/Users/" + provider_user, token=admin_token)["Policy"]
+        policy.update({"IsAdministrator": False, "IsDisabled": False, "EnableAllFolders": False,
+                       "EnabledFolders": [folders[names[private]], folders[names["shared"]]],
+                       "EnableContentDeletion": False, "EnableContentDeletionFromFolders": [],
+                       "EnableContentDownloading": True, "EnableMediaPlayback": True,
+                       "EnableVideoPlaybackTranscoding": True, "EnableAudioPlaybackTranscoding": True,
+                       "EnableLiveTvAccess": False, "EnableLiveTvManagement": False,
+                       "EnablePublicSharing": False, "EnableCollectionManagement": False,
+                       "EnableSubtitleManagement": False, "EnableMediaConversion": False,
+                       "EnableRemoteControlOfOtherUsers": False, "EnableSharedDeviceControl": False})
+        client.request("/Users/" + provider_user + "/Policy", method="POST", body=policy,
+                       token=admin_token, statuses=(204,))
+        confirmed_user, token = client.login(name, pw, "fixture-" + label)
+        if uuid.UUID(confirmed_user) != uuid.UUID(provider_user):
+            raise RuntimeError("Fixture account identity mismatch")
+        views = wait_for(lambda: user_views_ready(client, token, "fixture-" + label,
+                                                  {names[private], names["shared"]}))
+        accounts[label] = {"userId": provider_user, "token": token,
+                           "libraries": {str(uuid.UUID(v["Id"])): "PrivateUser" if v["Name"] == names[private]
+                                         else "HouseholdLibrary" for v in views}}
+    manifest = json.loads((root / "fixtures" / "manifest.json").read_text())
+    # Paths are fixture-owned. No token or password is returned in test evidence.
+    return {"baseUrl": "http://127.0.0.1:" + str(client.port) + "/", "serverId": server_id,
+            "a": accounts["a"], "b": accounts["b"], "adminToken": admin_token,
+            "adminDevice": "fixture-admin", "privateAFolder": folders[names["private-a"]],
+            "sharedFolder": folders[names["shared"]],
+            "videoPath": str(root / "fixtures" / "private-a" / "Marb Synthetic.mp4"),
+            "videoHash": manifest["private-a/Marb Synthetic.mp4"]["sha256"]}
+
+
+def folders_ready(client, token, names):
+    rows = client.request("/Library/VirtualFolders", token=token)
+    result = {v["Name"]: str(uuid.UUID(v["ItemId"])) for v in rows if v.get("ItemId")}
+    return result if all(n in result for n in names.values()) else None
+
+
+def user_views_ready(client, token, device, expected):
+    items = client.request("/UserViews?includeExternalContent=false", token=token, device=device)["Items"]
+    if {v["Name"] for v in items} != expected:
+        return None
+    for view in items:
+        query = urllib.parse.urlencode({"parentId": view["Id"], "recursive": "true", "limit": 10,
+                                       "includeItemTypes": "Movie,Video,Audio,Episode"})
+        found = client.request("/Items?" + query, token=token, device=device)["Items"]
+        if not found:
+            return None
+    return items
+
+
+def main():
+    if os.environ.get("MARB_MEDIA_TEST_DISPOSABLE") != "1":
+        raise SystemExit("BLOCKED: set MARB_MEDIA_TEST_DISPOSABLE=1 only on a disposable test host")
+    if sys.platform != "linux":
+        raise SystemExit("BLOCKED: the pinned fixture image requires a Linux Docker runner")
+    name = "marb-media-fixture-" + uuid.uuid4().hex[:16]
+    network = name + "-net"
+    created_network = False
+    container_id = None
+    with tempfile.TemporaryDirectory(prefix="marb-real-media-") as temporary:
+        root = pathlib.Path(temporary)
+        try:
+            run([sys.executable, str(REPO / "tests/media/fixtures.py"), str(root / "fixtures")])
+            (root / "config").mkdir(mode=0o700)
+            (root / "cache").mkdir(mode=0o700)
+            run(["docker", "pull", IMAGE], timeout=600)
+            run(["docker", "network", "create", "--internal", "--label", "marb.disposable.media=" + name, network])
+            created_network = True
+            result = run(["docker", "run", "--detach", "--rm", "--name", name,
+                          "--label", "marb.disposable.media=" + name,
+                          "--network", network, "--publish", "127.0.0.1::8096",
+                          "--memory", "2g", "--cpus", "2", "--pids-limit", "256",
+                          "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+                          "--user", str(os.getuid()) + ":" + str(os.getgid()),
+                          "--mount", "type=bind,src=" + str(root / "config") + ",dst=/config",
+                          "--mount", "type=bind,src=" + str(root / "cache") + ",dst=/cache",
+                          "--mount", "type=bind,src=" + str(root / "fixtures") + ",dst=/fixture,readonly",
+                          IMAGE])
+            container_id = result.stdout.strip()
+            if not re.fullmatch("[a-f0-9]{64}", container_id):
+                raise RuntimeError("Unexpected disposable container ID")
+            published = run(["docker", "port", container_id, "8096/tcp"]).stdout.strip()
+            match = re.fullmatch(r"127\.0\.0\.1:(\d+)", published)
+            if not match:
+                raise RuntimeError("Fixture port is not loopback-only")
+            client = Jellyfin(int(match.group(1)))
+            server = wait_for(lambda: client.request("/System/Info/Public"))
+            fixture = initialize(client, server, root)
+            config_file = root / "fixture.json"
+            fd = os.open(config_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                json.dump(fixture, out)
+            xml = root / "results.xml"
+            env = dict(os.environ, MARB_MEDIA_PROVIDER_FIXTURE=str(config_file))
+            run(["dotnet", "run", "--project", str(REPO / "tests/media/Marb.Media.Tests/Marb.Media.Tests.csproj"),
+                 "--", "-class", "Marb.Media.Tests.RealJellyfinTests", "-xml", str(xml)],
+                timeout=600, env=env)
+            report = ET.parse(xml)
+            tests = [t for t in report.iter("test") if "RealJellyfinTests" in t.attrib.get("type", "")]
+            if not tests or any(t.attrib.get("result") != "Pass" for t in tests):
+                raise RuntimeError("Real-provider qualification was not executed or did not pass")
+            print(json.dumps({"status": "PASS", "image": IMAGE, "version": server["Version"],
+                              "actualProviderTests": len(tests), "scope": "real Jellyfin / test-only Marb identity adapter"}))
+        except subprocess.CalledProcessError as exc:
+            # Child stdout/stderr may contain private fixture connection details. Do not echo them.
+            raise SystemExit("FAIL: fixture command failed (" + pathlib.Path(exc.cmd[0]).name + ")") from None
+        finally:
+            if container_id and re.fullmatch("[a-f0-9]{64}", container_id):
+                subprocess.run(["docker", "rm", "-f", container_id], capture_output=True, timeout=60)
+            if created_network:
+                subprocess.run(["docker", "network", "rm", network], capture_output=True, timeout=60)
+
+
+if __name__ == "__main__":
+    main()
