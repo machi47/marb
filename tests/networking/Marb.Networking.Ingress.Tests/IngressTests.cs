@@ -70,15 +70,15 @@ public sealed class IngressTests
     {
         using var cert = Ingress.CreateLocalCertificate("https://127.0.0.1:8443", TimeProvider.System);
         var builder = WebApplication.CreateBuilder();
-        Assert.Throws<ArgumentException>(() => builder.ConfigurePrivateMarbIngress(
-            "https://127.0.0.1:8443", [IPAddress.Any], cert));
-        Assert.Throws<ArgumentException>(() => builder.ConfigurePrivateMarbIngress(
-            "https://127.0.0.1:0", [IPAddress.Loopback], cert));
-        Assert.Throws<ArgumentException>(() => builder.ConfigurePrivateMarbIngress(
-            "https://127.0.0.1:8443", [IPAddress.Parse("192.0.2.1")], cert));
+        Assert.Throws<ArgumentException>((Action)(() => { builder.ConfigurePrivateMarbIngress(
+            "https://127.0.0.1:8443", [IPAddress.Any], cert); }));
+        Assert.Throws<ArgumentException>((Action)(() => { builder.ConfigurePrivateMarbIngress(
+            "https://127.0.0.1:0", [IPAddress.Loopback], cert); }));
+        Assert.Throws<ArgumentException>((Action)(() => { builder.ConfigurePrivateMarbIngress(
+            "https://127.0.0.1:8443", [IPAddress.Parse("192.0.2.1")], cert); }));
         builder.Configuration["Kestrel:Endpoints:Unexpected:Url"] = "http://127.0.0.1:9000";
-        Assert.Throws<InvalidOperationException>(() => builder.ConfigurePrivateMarbIngress(
-            "https://127.0.0.1:8443", [IPAddress.Loopback], cert));
+        Assert.Throws<InvalidOperationException>((Action)(() => { builder.ConfigurePrivateMarbIngress(
+            "https://127.0.0.1:8443", [IPAddress.Loopback], cert); }));
     }
 
     private static string LoopbackOrigin()
