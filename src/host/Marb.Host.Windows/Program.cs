@@ -7,6 +7,15 @@ using Microsoft.Extensions.Hosting;
 if (!OperatingSystem.IsWindows()) return 1;
 try
 {
+    if (args.Length == 1 && args[0] == "validate-gateway-runtime-service")
+    {
+        var deployment = WindowsGatewayDeployment.ReadForService();
+        var ingress = WindowsIngressBinding.Read(WindowsIngressBinding.DefaultPath);
+        using var leaf = WindowsIngressCertificateStore.LoadForService(ingress, TimeProvider.System);
+        using var encryption = deployment.LoadKeyEncryptionCertificate(ingress, leaf, TimeProvider.System);
+        Console.WriteLine("Gateway service runtime identity valid.");
+        return 0;
+    }
     if (args.Length == 2 && args[0] == "validate-gateway-runtime")
     {
         var deployment = WindowsGatewayDeployment.Read(args[1]);

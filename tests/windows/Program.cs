@@ -368,10 +368,22 @@ public sealed class HostTests
         var script = Path.Combine(root!.FullName, "tests", "windows", "Test-MarbScmLifecycle.ps1");
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         var build = Path.Combine(root.FullName, "src", "host", "Marb.Host.Windows", "bin", configuration, "net10.0-windows");
+        var credentialFixture = Path.Combine(Path.GetTempPath(), "marb-scm-key-fixture-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(credentialFixture);
+        try
+        {
+            string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            using var rsa = RSA.Create(2048);
+            var request = new CertificateRequest("CN=Marb synthetic SCM key", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyEncipherment, true));
+            using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+            File.WriteAllBytes(Path.Combine(credentialFixture, "key.pfx"), certificate.Export(X509ContentType.Pkcs12, password));
+            File.WriteAllText(Path.Combine(credentialFixture, "password.txt"), password);
+            File.WriteAllText(Path.Combine(credentialFixture, "runtime.txt"), "synthetic fixture only, never a database login");
         var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
         { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         psi.Environment["PSModulePath"] = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "Modules");
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-HostBuildDirectory", build })
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-HostBuildDirectory", build, "-GatewayFixtureCredentialsDirectory", credentialFixture })
             psi.ArgumentList.Add(arg);
         using var process = Process.Start(psi)!;
         var stdout = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
@@ -383,6 +395,9 @@ public sealed class HostTests
         var output = await stdout;
         Assert.True(process.ExitCode == 0, output + "\n" + await stderr);
         Assert.Contains("ACTUAL_MARB_SCM_LIFECYCLE_PASS", output);
+        Assert.Contains("ACTUAL_MARB_GATEWAY_ACCOUNT_PASS", output);
+        }
+        finally { Directory.Delete(credentialFixture, recursive: true); }
     }
 
     private sealed class FakeTime : TimeProvider
