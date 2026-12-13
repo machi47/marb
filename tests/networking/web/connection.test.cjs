@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {decodeNetwork, decodeOffer, decodeView, probe, ConnectionMonitor, PairingAdmin, qrPayload} = require('./out/connection.js');
+const {decodeNetwork, decodeOffer, decodeView, probe, ConnectionMonitor, PairingAdmin, qrPayload, decodePath, inspectConnection} = require('./out/connection.js');
 const serverId = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
 const pairingId = '33333333-3333-4333-8333-333333333333';
@@ -47,4 +47,35 @@ test('pairing admin only uses fixed routes and explicit code', async () => {
   assert.equal(requests.length,2);
   assert.equal(requests[0][0],'/api/v1/pairing/offers');
   assert.equal(requests[1][0],'/api/v1/pairing/offers/'+pairingId+'/decision');
+});
+
+test('path diagnostics validate schema and measure only authenticated response time', async () => {
+  const observedAt='2026-12-13T10:00:00.1234567+00:00';
+  assert.deepEqual(decodePath({path:'derp_relay',state:'running',observedAt,privateName:'not rendered'}),
+    {path:'derp_relay',observedAt});
+  for (const raw of [{path:'lan',observedAt},{path:'direct',observedAt:'nope'},
+    {path:'direct',observedAt:'2026-12-13T10:00:00'}]) assert.throws(()=>decodePath(raw));
+  const calls=[];
+  const ticks=[100,137];
+  const result=await inspectConnection({get:async path=>{
+    calls.push(path);return path.endsWith('/path')?{path:'peer_relay',observedAt}:identity;
+  }},serverId,undefined,()=>ticks.shift());
+  assert.deepEqual(result,{state:'online',responseMs:37,path:{path:'peer_relay',observedAt}});
+  assert.deepEqual(calls,['/api/v1/network','/api/v1/network/path']);
+});
+test('path diagnostics stop on identity mismatch, distinguish optional failure and revocation', async()=>{
+  let calls=0;
+  const alien=await inspectConnection({get:async()=>{calls++;return identity}},other);
+  assert.equal(alien.state,'identityMismatch'); assert.equal(alien.path,null); assert.equal(calls,1);
+  const reader=status=>({get:async path=>{if(path.endsWith('/path'))throw {status};return identity}});
+  const missing=await inspectConnection(reader(503),serverId);
+  assert.equal(missing.state,'online');assert.equal(missing.path,null);
+  const revoked=await inspectConnection(reader(401),serverId);
+  assert.deepEqual(revoked,{state:'unauthorized',responseMs:null,path:null});
+  const stop=new AbortController();
+  const aborted=await inspectConnection({get:async path=>{
+    if(path.endsWith('/path')){stop.abort();return {path:'direct',observedAt:'2026-12-13T10:00:00Z'};}
+    return identity;
+  }},serverId,stop.signal);
+  assert.deepEqual(aborted,{state:'offline',responseMs:null,path:null});
 });

@@ -47,6 +47,48 @@ export async function probe(reader: Reader, expectedServer: string, signal?: Abo
     return 'unavailable';
   }
 }
+
+export type NetworkPathKind = 'direct' | 'derp_relay' | 'peer_relay' | 'unknown';
+export interface PathObservation {
+  path: NetworkPathKind;
+  observedAt: string;
+}
+export interface ConnectionInspection {
+  state: ConnectionState;
+  responseMs: number | null;
+  path: PathObservation | null;
+}
+export function decodePath(raw: unknown): PathObservation {
+  const v = object(raw), path = string(v.path), observedAt = string(v.observedAt);
+  if (!['direct','derp_relay','peer_relay','unknown'].includes(path) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(observedAt) ||
+      !Number.isFinite(Date.parse(observedAt))) throw new Error('Invalid path observation');
+  // Never display raw provider fields. Unknown is not proof of a LAN path.
+  return { path: path as NetworkPathKind, observedAt };
+}
+// Explicit on-demand read only; do not run the optional host CLI path probe on
+// every heartbeat. Response time includes DNS, TLS, server processing and network,
+// and is neither RTT alone nor a throughput measurement.
+export async function inspectConnection(reader: Reader, expectedServer: string,
+  signal?: AbortSignal, monotonicNow: () => number = () => performance.now()): Promise<ConnectionInspection> {
+  const start = monotonicNow();
+  const state = await probe(reader, expectedServer, signal);
+  const responseMs = Math.max(0, Math.round(monotonicNow() - start));
+  if (state !== 'online' || signal?.aborted) {
+    return { state: signal?.aborted ? 'offline' : state, responseMs: null, path: null };
+  }
+  let path: PathObservation | null = null;
+  try {
+    path = decodePath(await reader.get('/api/v1/network/path', signal));
+  } catch (error) {
+    const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+    if (status === 401 || status === 403) return { state: 'unauthorized', responseMs: null, path: null };
+    // Optional diagnostic failure does not establish loss of connectivity.
+  }
+  return signal?.aborted ? { state: 'offline', responseMs: null, path: null } :
+    { state: 'online', responseMs: Number.isFinite(responseMs) ? responseMs : null, path };
+}
+
 // Non-mutating monitor. Explicit session selection invalidates older work.
 export class ConnectionMonitor {
   private generation = 0;
