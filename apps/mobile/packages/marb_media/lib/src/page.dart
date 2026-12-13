@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:marb_ui/marb_ui.dart';
 import 'package:marb_api/marb_api.dart' show MarbFeatureContext;
 import 'package:video_player/video_player.dart';
 import 'contracts.dart';
@@ -37,6 +38,8 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
   Timer? _timer;
   final _url=TextEditingController();
   final _search=TextEditingController();
+  final _scroll=ScrollController();
+  bool _pageQueued=false;
   final _limit=TextEditingController(text:'256');
   final _hash=TextEditingController();
   ImportJob? _job;
@@ -45,6 +48,7 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
 
   @override void initState(){
     super.initState();
+    _scroll.addListener(_nearEnd);
     _client=MarbMediaClient(widget.context);
     _staging=widget.staging??MediaStageStore();
     WidgetsBinding.instance.addObserver(this);
@@ -90,13 +94,29 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
     }catch(_){if(_live(generation))setState(()=>_error='Media libraries unavailable. Check provider setup and access.');}
   }
   Future<void> _loadItems(String id,{bool more=false})=>_run((generation)=>_fetchItems(generation,id,more:more));
+  void _nearEnd(){
+    if(_pageQueued||_section!=0||_busy||_closed||_cursor==null||_library==null||
+      !_scroll.hasClients||_scroll.position.extentAfter>460)return;
+    _pageQueued=true;
+    scheduleMicrotask((){
+      _pageQueued=false;
+      if(mounted&&_section==0&&!_busy&&!_closed&&_cursor!=null&&_library!=null){
+        unawaited(_loadItems(_library!,more:true));
+      }
+    });
+  }
   Future<void> _fetchItems(int generation,String id,{bool more=false})async{
     final path=libraryPath(id)+(more&&_cursor!=null?'?cursor='+Uri.encodeQueryComponent(_cursor!):'');
     final page=object(await widget.context.api.get(path)),raw=page['items'];
     if(raw is! List||raw.length>100)throw const FormatException('Invalid library page');
     final items=raw.map((v)=>MediaItem.fromJson(object(v))).toList();
     final cursor=page['nextCursor']==null?null:reference(page['nextCursor']);
-    if(_live(generation))setState((){
+    if(!_live(generation))return;
+    if(more&&(cursor==_cursor||items.any((item)=>_items.any((existing)=>existing.id==item.id)))){
+      setState(()=>_cursor=null);
+      throw const FormatException('Media listing changed');
+    }
+    setState((){
       _library=id;_items=more?[..._items,...items]:items;_cursor=cursor;
     });
   }
@@ -311,7 +331,7 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
   });
   @override void dispose(){
     _closed=true;++_epoch;_timer?.cancel();WidgetsBinding.instance.removeObserver(this);
-    unawaited(_releasePlayer());_url.dispose();_limit.dispose();_hash.dispose();_search.dispose();super.dispose();
+    unawaited(_releasePlayer());_url.dispose();_limit.dispose();_hash.dispose();_search.dispose();_scroll.removeListener(_nearEnd);_scroll.dispose();super.dispose();
   }
   String _duration(MediaItem item){
     final ticks=item.durationTicks;if(ticks==null||ticks<=0)return '';
@@ -375,7 +395,7 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
     final resume=needle.isEmpty?_items.where(_resumable).firstOrNull:null;
     final largeText=MediaQuery.textScalerOf(context).scale(1)>=1.4;
     return RefreshIndicator(onRefresh:()=>_run((g)async{await _loadLibraries(g);await _loadImports(g);await _refreshOffline(g);}),
-      child:CustomScrollView(physics:const AlwaysScrollableScrollPhysics(),slivers:[
+      child:CustomScrollView(controller:_scroll,cacheExtent:460,physics:const AlwaysScrollableScrollPhysics(),slivers:[
         SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.fromLTRB(16,6,16,12),child:Column(
           crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             Wrap(spacing:8,runSpacing:6,children:[
@@ -429,6 +449,8 @@ final class _MarbMediaPageState extends State<MarbMediaPage> with WidgetsBinding
               const SizedBox(height:18),
               Text(_libraries.where((l)=>l.id==_library).firstOrNull?.name??'Your collection',style:theme.textTheme.titleLarge),
             ]))),
+          if(_busy&&_items.isEmpty)const SliverToBoxAdapter(child:Padding(
+            padding:EdgeInsets.symmetric(horizontal:16),child:MarbSkeleton(grid:true,label:'Loading your media library'))),
           if(_libraries.isEmpty&&!_busy&&_error==null)SliverToBoxAdapter(child:_empty(Icons.video_library_outlined,
             'Your own entertainment library','Ask the person who manages your home computer to add a media library.')),
           if(_libraries.isNotEmpty&&filtered.isEmpty&&!_busy&&_error==null)SliverToBoxAdapter(child:_empty(Icons.movie_outlined,

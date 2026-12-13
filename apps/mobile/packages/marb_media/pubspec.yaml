@@ -10,6 +10,8 @@ dependencies:
     sdk: flutter
   marb_api:
     path: ../marb_api
+  marb_ui:
+    path: ../marb_ui
   video_player: 2.11.1
   cryptography: 2.9.0
   crypto: 3.0.7
