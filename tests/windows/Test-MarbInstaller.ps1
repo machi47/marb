@@ -190,6 +190,41 @@ try {
                 throw 'Disabled task did not become quiescent.'
             }
             Write-Output 'Actual temporary Windows Task Scheduler and delegated ACL fixtures passed.'
+        # Exact lane12 package evidence shape, synthetic file contents only.
+        # Actual published archive verification remains a separate release gate.
+        Import-Module (Join-Path $deployment 'Marb.Package.psm1') -Force
+        $packageZip=Join-Path $fixture 'gateway-ci.zip'
+        $inventory=[Collections.Generic.List[object]]::new()
+        $archive=[IO.Compression.ZipFile]::Open($packageZip,[IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($name in @('Marb.Api.exe','Marb.Api.dll','Marb.Api.runtimeconfig.json','Marb.Api.deps.json',
+                'Marb.Host.Shared.dll','Marb.Modules.Networking.Gateway.dll','Marb.Modules.Identity.dll','Microsoft.Extensions.Hosting.WindowsServices.dll')) {
+                $entry=$archive.CreateEntry($name)
+                $stream=$entry.Open()
+                try { $stream.Write([byte[]]@(1,2,3),0,3) } finally { $stream.Dispose() }
+                $inventory.Add(@{path=$name;bytes=3;mode='0644';sha256='039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81'})
+            }
+        } finally { $archive.Dispose() }
+        $packageHash=Get-MarbSha $packageZip
+        $evidencePath=Join-Path $fixture 'package-manifest.json'
+        $report=@{schemaVersion=1;runnerOs='Windows';state='PASS_DEVELOPMENT_PACKAGE_ONLY'
+            qualification='UNSIGNED DEVELOPMENT BUILD; not a qualified installer';testedSha=('a'*40);candidateSha=('b'*40);harnessSha=('c'*40)
+            heads=@(@('lane/01-core','lane/02-windows','lane/08-identity','lane/09-networking') | ForEach-Object { @{branch=$_;sha=('d'*40)} })
+            packages=@(@{name='gateway';state='PASS';repeatArchiveSha256=$packageHash;artifact=@{
+                name='marb-gateway-development-win32.zip';bytes=(Get-Item -LiteralPath $packageZip).Length;sha256=$packageHash;files=$inventory.ToArray()}})}
+        Write-MarbJson $evidencePath $report
+        $stage=Join-Path $fixture 'package-stage'
+        Initialize-MarbDirectory $stage
+        $converted=Convert-MarbGatewayDevelopmentEvidence $evidencePath (Get-MarbSha $evidencePath) $packageZip ('a'*40) 'fixture-1' $stage
+        if (-not $converted.archiveVerified -or $converted.activated -or $converted.sourceCommit -ne ('a'*40)) { throw 'Package conversion misstated qualification.' }
+        $verified=Get-MarbManifest $converted.packageDirectory $converted.manifestSha256 Gateway
+        if (@($verified.files).Count -ne 8 -or $verified.developmentEvidence.qualification -ne 'unsigned-development-only') { throw 'Converted package inventory mismatch.' }
+        $stage=Join-Path $fixture 'package-reject'
+        Initialize-MarbDirectory $stage
+        $rejected=$false
+        try { [void](Convert-MarbGatewayDevelopmentEvidence $evidencePath ('0'*64) $packageZip ('a'*40) 'fixture-1' $stage) } catch { $rejected=$true }
+        if (-not $rejected) { throw 'Unauthenticated package evidence accepted.' }
+        Write-Output 'Lane12 package evidence conversion and trust-anchor rejection fixture passed.'
         } finally {
             if ($created) {
                 Stop-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
