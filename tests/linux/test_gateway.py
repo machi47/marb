@@ -1,10 +1,13 @@
 """Local deployment boundary tests; real Docker and .NET remain qualification gates."""
 import argparse
 import hashlib
+import http.server
 import json
 import os
 from pathlib import Path
 import stat
+import ssl
+import threading
 import sys
 import tempfile
 import unittest
@@ -94,6 +97,27 @@ class GatewayFilesystemTests(unittest.TestCase):
         with self.assertRaises(g.h.HostError): self.g.stage(self.args)
         (root/'app/Marb.Api.dll').write_bytes(b'tampered')
         with self.assertRaises(g.h.HostError): self.g.config()
+
+    def test_real_tls_readiness_requires_exact_leaf(self):
+        self.g.stage(self.args); c=self.g.config(); root=self.g.root
+        key=self.root/'fixture-key.pem'
+        g.h.run(['openssl','pkcs12','-in',str(root/'runtime-secret/ingress.pfx'),'-nocerts','-nodes',
+                 '-passin','file:'+str(root/'runtime-secret/ingress-password'),'-out',str(key)],timeout=10)
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path=='/health/ready' else 404); self.end_headers()
+            def log_message(self,*args): pass
+        server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(root/'runtime-secret/ingress.pem'),str(key))
+        server.socket=context.wrap_socket(server.socket,server_side=True)
+        worker=threading.Thread(target=server.serve_forever,daemon=True); worker.start()
+        try:
+            c['binding']['port']=server.server_port
+            self.assertTrue(g.probe(root,c))
+            with self.assertRaises(g.h.HostError): g.probe(root,{**c,'pin':'0'*64})
+        finally:
+            server.shutdown(); server.server_close(); worker.join(timeout=3); key.unlink()
 
     def test_migration_journal_survives_grant_failure(self):
         self.g.stage(self.args)

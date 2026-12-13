@@ -34,3 +34,14 @@ WSL seed tests exercise interrupted/resumed setup, completed identity mismatch, 
 The role qualifier now verifies a genuinely fresh core schema, applies current peer SQL as non-superuser migrator, and proves runtime schema/table denial before the canonical grant operator. It does NOT grant arbitrary DML or substitute for canonical operator qualification. The engine-only VM smoke uses a separate migrator-owned synthetic schema (not marb_core); engine persistence is not product readiness. Actual integrated split-role operator and gateway deployment require separate real qualification.
 
 Gateway staging tests use real OpenSSL PFX generation, protected filesystem ownership/modes, archive digest/traversal checks, module/credential separation, canonical UUID journal recovery, and gateway quiescence fencing; Docker calls and operator outputs are mocked in these local tests. Actual downloaded lane12 Linux development ZIPs were independently hashed and extracted (48 gateway files, 16 operator files), not executed locally. Real Docker gateway/role/HTTPS qualification is required against exact assembled packages; use an isolated disposable host with a pinned ASP.NET runtime image, no household data, loopback ingress, and a synthetic admin. No device/physical host claim.
+
+## Actual launcher qualification on disposable Docker host
+Use the same reviewed, assembled gateway/operator ZIPs and pinned ASP.NET runtime as the deployment. On a fresh disposable Linux Docker >=28 runner, choose an unused private subnet and address:
+```sh
+sudo python3 tests/linux/qualify_gateway.py --disposable-container \
+  --gateway-zip /path/to/gateway.zip --gateway-sha256 APPROVED_SHA256 \
+  --operator-zip /path/to/operator.zip --operator-sha256 APPROVED_SHA256 \
+  --runtime-image mcr.microsoft.com/dotnet/aspnet@sha256:APPROVED_DIGEST \
+  --subnet 172.31.250.0/28 --address 172.31.250.2
+```
+Unlike the raw role test, this invokes actual Gateway.stage/provision/start/stop against the real pinned core database with exact init script, separate non-superuser roles, actual assembled executables, and actual Docker networks. It verifies fresh absence, migration/grant UUID replay, no UPDATE on identity/audit or DELETE on jobs, real HTTPS with correct leaf, anonymous denial, published loopback-only port, exact networks and no migration mount/secret, database outage/recovery and gateway restart. It creates only unique labeled disposable objects and cleans up only those. API provider networks are empty; no provider payload, interactive household bootstrap, physical-host or WSL acceptance. The separate canonical gateway-process fixture already exercises interactive bootstrap; full integrated host+bootstrap/device test remains required. Local syntax and explicit-opt-in refusal checked; Docker execution not performed locally.
