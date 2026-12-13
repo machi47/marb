@@ -88,6 +88,7 @@ public sealed class GatewayState(IServiceProvider services, ICanonicalServerIden
                 snapshot is not null && snapshot.Identity.ServerId != id)
             {
                 identityMismatch = true;
+                snapshot?.Store.Invalidate();
                 snapshot = null;
                 return null;
             }

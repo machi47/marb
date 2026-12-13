@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'connection.dart' as marb;
+import 'discovery.dart';
 
 /// Inviter supplies the server-generated payload; render locally only.
 class MarbPairingQr extends StatelessWidget {
@@ -42,7 +43,8 @@ class _ScanPageState extends State<_ScanPage> {
 /// Shell remains router and secure-session owner; no silent trust decisions.
 class MarbPairingOnboarding extends StatefulWidget {
   final Future<void> Function(marb.ServerTrust trust, marb.EnrolledSession session) onEnrolled;
-  const MarbPairingOnboarding({super.key, required this.onEnrolled});
+  final LanDiscovery? discovery;
+  const MarbPairingOnboarding({super.key, required this.onEnrolled, this.discovery});
   @override State<MarbPairingOnboarding> createState() => _OnboardingState();
 }
 class _OnboardingState extends State<MarbPairingOnboarding> {
@@ -52,10 +54,12 @@ class _OnboardingState extends State<MarbPairingOnboarding> {
   marb.PairingClient? _client;
   bool _busy = false, _confirmed = false, _approved = false, _complete = false;
   String? _message;
+  late final LanDiscovery _discovery = widget.discovery ?? LanDiscovery();
+  List<Uri> _candidates = const [];
   @override void dispose() { _client?.transport.close(); _payload.dispose(); _name.dispose(); _manual.dispose(); super.dispose(); }
   void _reset() {
     _client?.transport.close(); _payload.clear(); _manual.clear(); _offer = null; _claim = null; _client = null;
-    _confirmed = false; _approved = false;
+    _confirmed = false; _approved = false; _candidates = const [];
   }
   void _parse(String payload) {
     try {
@@ -89,6 +93,14 @@ class _OnboardingState extends State<MarbPairingOnboarding> {
       if (mounted) setState(() => _busy = false);
     }
   }
+  Future<void> _findLan() => _run(() async {
+    final candidates = await _discovery.discover();
+    if (!mounted) return;
+    setState(() {
+      _candidates = candidates;
+      if (candidates.isEmpty) _message = 'No LAN hints found. Use the invitation address or enter an alternate address manually.';
+    });
+  });
   Future<void> _claimDevice() => _run(() async {
     if (_manual.text.trim().isNotEmpty) {
       final offer = _offer!.withConfirmedAddress(_manual.text.trim());
@@ -134,6 +146,13 @@ class _OnboardingState extends State<MarbPairingOnboarding> {
           title: const Text('I verified the server and fingerprint with my trusted inviter.')),
         TextField(controller: _manual, enabled: !_busy, autocorrect: false,
           decoration: const InputDecoration(labelText: 'Alternate trusted HTTPS address (optional)', helperText: 'The same server ID and certificate pin are required.')),
+        OutlinedButton(onPressed: _busy ? null : _findLan, child: const Text('Find addresses on this LAN')),
+        if (_candidates.isNotEmpty) ...[
+          const Text('Unverified local addresses. Select only an address you recognize; the invitation certificate pin must still match.'),
+          for (final candidate in _candidates)
+            ListTile(title: Text(candidate.toString()), enabled: !_busy,
+              onTap: _busy ? null : () => setState(() { _manual.text = candidate.toString(); })),
+        ],
         TextField(controller: _name, enabled: !_busy, maxLength: 80, decoration: const InputDecoration(labelText: 'Device name')),
         FilledButton(onPressed: !_confirmed || _busy ? null : _claimDevice, child: const Text('Request device approval')),
       ],

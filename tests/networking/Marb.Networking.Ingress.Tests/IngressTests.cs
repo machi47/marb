@@ -11,7 +11,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
-namespace Marb.Networking.Ingress.Tests;
+namespace Marb.Networking.Tests.IngressQualification;
 
 public sealed class IngressTests
 {
@@ -50,8 +50,12 @@ public sealed class IngressTests
         canonical.Current = id;
         Assert.Same(first.Store, (await state.ResolveAsync(ct))!.Store);
         // Definite different UUID is irreversible for the running instance.
+        var owner = new PairOwner(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var offer = first.Store.Create(owner, "old-offer");
         canonical.Current = Guid.NewGuid();
         Assert.Null(await state.ResolveAsync(ct));
+        Assert.Equal("pairing_identity_changed", Assert.Throws<PairingFault>(() => first.Store.Inspect(owner, offer.PairingId)).Code);
+        Assert.Equal("pairing_identity_changed", Assert.Throws<PairingFault>(() => first.Store.Create(owner, "stale-caller")).Code);
         canonical.Current = id;
         Assert.Null(await state.ResolveAsync(ct));
         // Explicit controlled restart creates a fresh store; expiry still fails.

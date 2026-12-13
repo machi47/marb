@@ -43,6 +43,7 @@ public sealed class PairingStore(GatewayIdentity identity, TimeProvider clock)
     private readonly object gate = new();
     private readonly Dictionary<Guid, Entry> entries = new();
     private readonly byte[] offerKey = RandomNumberGenerator.GetBytes(32);
+    private bool invalidated;
     private sealed class Entry
     {
         public required Guid Id;
@@ -73,9 +74,28 @@ public sealed class PairingStore(GatewayIdentity identity, TimeProvider clock)
         foreach (var id in entries.Where(x => x.Value.Expires <= now).Select(x => x.Key).ToArray())
             entries.Remove(id);
     }
+    /// Permanently invalidate this process's offers, including callers holding
+    /// a previously resolved GatewayStateSnapshot. No new offers after this.
+    public void Invalidate()
+    {
+        lock (gate)
+        {
+            if (invalidated) return;
+            invalidated = true;
+            CryptographicOperations.ZeroMemory(offerKey);
+            foreach (var entry in entries.Values)
+                if (entry.ClaimHash is not null) CryptographicOperations.ZeroMemory(entry.ClaimHash);
+            entries.Clear();
+        }
+    }
+    private void EnsureAvailable(DateTimeOffset now)
+    {
+        if (invalidated) throw new PairingFault("pairing_identity_changed", 503);
+        if (identity.ValidUntil <= now) throw new PairingFault("ingress_certificate_expired", 503);
+    }
     private Entry Find(Guid id, DateTimeOffset now)
     {
-        if (identity.ValidUntil <= now) throw new PairingFault("ingress_certificate_expired", 503);
+        EnsureAvailable(now);
         Prune(now);
         return entries.TryGetValue(id, out var e) ? e : throw Invalid();
     }
@@ -95,7 +115,7 @@ public sealed class PairingStore(GatewayIdentity identity, TimeProvider clock)
         lock (gate)
         {
             var now = clock.GetUtcNow();
-            if (identity.ValidUntil <= now) throw new PairingFault("ingress_certificate_expired", 503);
+            EnsureAvailable(now);
             Prune(now);
             var prior = entries.Values.FirstOrDefault(e => e.Owner == owner && e.IdempotencyKey == idempotencyKey);
             if (prior is not null)
