@@ -23,7 +23,7 @@ public sealed class HostGatewayModule:IMarbModule
     }
     public void MapEndpoints(RouteGroupBuilder routes)
     {
-        routes.MapGet("/host/status",GetAsync).WithName("GetHostStatus")
+        routes.MapGet("/host/status",(Func<HttpContext,Task<HostPublicStatus>>)GetAsync).WithName("GetHostStatus")
             .Produces<HostPublicStatus>(200).Produces<Problem>(401,"application/problem+json")
             .Produces<Problem>(403,"application/problem+json").Produces<Problem>(503,"application/problem+json");
         routes.MapPut("/host/profile",SetAsync).WithName("SetHostProfile")

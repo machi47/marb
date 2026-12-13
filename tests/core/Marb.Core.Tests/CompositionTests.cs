@@ -97,4 +97,16 @@ public sealed class CompositionTests
             }));
         Assert.Contains("networking module",error.Message,StringComparison.OrdinalIgnoreCase);
     }
+    [Fact]
+    public void Shared_operator_keyring_is_not_silently_used_as_gateway_locator_ring()
+    {
+        var config=Config(("Marb:Security:KeyRing:Enabled","true"));
+        var error=Assert.Throws<InvalidOperationException>(()=>Program.Build(
+            ["--environment","Development"],configure:b=>
+            {
+                b.Configuration.AddConfiguration(config);
+                b.Configuration["ConnectionStrings:Marb"]="Host=127.0.0.1;Database=marb_core_test_config;Username=synthetic";
+            }));
+        Assert.Contains("separate protected",error.Message,StringComparison.OrdinalIgnoreCase);
+    }
 }

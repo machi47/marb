@@ -46,7 +46,10 @@ internal sealed class HostBindings : IDisposable
         if(!section.GetChildren().Any()) return;
         // Unrelated settings may exist; partial key material is always rejected.
         var names=new[]{"ProviderKeyRingPath","LocatorKeyRingPath","KeyEncryptionCertificatePath","KeyEncryptionPasswordFile"};
-        if(!names.Any(n=>section[n] is not null)) return;
+        var split=names.Any(n=>section[n] is not null);
+        if(section.GetValue<bool>("KeyRing:Enabled"))
+            throw new InvalidOperationException("Gateway requires separate protected provider and locator key rings; configure the explicit split-ring settings, not the shared operator ring.");
+        if(!split) return;
         if(!HasKeyConfiguration(builder.Configuration))
             throw new InvalidOperationException("All protected key ring settings are required.");
 #if MARB_SECURITY_MODULES
@@ -66,10 +69,13 @@ internal sealed class HostBindings : IDisposable
         if(cert.NotBefore.ToUniversalTime()>now || cert.NotAfter.ToUniversalTime()<=now || cert.GetRSAPrivateKey() is not { } key)
             throw new InvalidOperationException("A current RSA key-encryption certificate is required.");
         key.Dispose();
-        builder.Services.AddDataProtection().SetApplicationName("Marb.Gateway.v1")
-            .PersistKeysToFileSystem(new DirectoryInfo(locator)).ProtectKeysWithCertificate(cert);
-        builder.Services.TryAddSingleton<Marb.Modules.Authorization.IProviderCredentialCipher>(_=>
-            Marb.Modules.Authorization.DataProtectionCredentialCipher.WithCertificate(provider,cert));
+        // Use the security owner's checked factory for BOTH rings; eager validation
+        // rejects existing unwrapped XML and verifies persisted encryption before serving.
+        var locatorProvider=Marb.Modules.Authorization.ProtectedKeyRing.CreateCertificateProvider(
+            locator,cert,applicationName:"Marb.Gateway.v1");
+        var credentialCipher=Marb.Modules.Authorization.DataProtectionCredentialCipher.WithCertificate(provider,cert);
+        builder.Services.AddSingleton<IDataProtectionProvider>(locatorProvider);
+        builder.Services.AddSingleton<Marb.Modules.Authorization.IProviderCredentialCipher>(credentialCipher);
 #else
         throw new InvalidOperationException("Protected provider keys require the security modules.");
 #endif
