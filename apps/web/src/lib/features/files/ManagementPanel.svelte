@@ -88,7 +88,7 @@
   {#if mode==='trash'}
     <h3>Recycle bin</h3>
     <p>Restoring uses the original folder and will not overwrite an existing name.</p>
-    {#each deleted as entry(entry.id)}
+    {#each deleted as entry (entry.id)}
       <div class="item"><span>{entry.name} · {entry.sizeBytes} bytes · {entry.deletedAt} · {entry.state}</span>
         <button disabled={busy||entry.state==='moving'} on:click={()=>restore(entry)}>Restore</button></div>
     {/each}
@@ -97,7 +97,7 @@
   {:else if mode==='history'}
     <h3>Historical versions</h3>
     <p>Recovery creates a new verified file in the current folder; it does not replace the current version.</p>
-    {#each versions as v(v.locator)}
+    {#each versions as v (v.locator)}
       <div class="item"><span>{v.modifiedAt??'Time unavailable'} · {v.sizeBytes} bytes</span>
         <button disabled={busy} on:click={()=>{chosen=v;recoveryName=(selected?.name??'file')+' (recovered)';}}>Recover as copy</button></div>
     {/each}
@@ -117,7 +117,7 @@
         <button disabled={busy||!grantee.trim()}>Grant</button>
       </form>
     {:else}<p>Select a catalogued file to issue a grant.</p>{/if}
-    {#each grants as g(g.id)}
+    {#each grants as g (g.id)}
       <div class="item">
         <span>{g.ownerId===context.userId.toLowerCase()?'Issued':'Received'} · {g.operation} · {g.assetId} · expires {g.expiresAt}</span>
         {#if g.ownerId===context.userId.toLowerCase()}

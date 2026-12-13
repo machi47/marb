@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,rm,mkdir,copyFile,access} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createRequire} from 'node:module';
+import {spawnSync} from 'node:child_process';
+const root=resolve(fileURLToPath(new URL('../../',import.meta.url)));
+const temp=await mkdtemp(join(tmpdir(),'marb-management-'));
+let passed=0;
+try{
+  const lib=join(root,'apps/web/src/lib'),out=join(temp,'out'),config=join(temp,'tsconfig.json');
+  await writeFile(config,JSON.stringify({compilerOptions:{strict:true,target:'ES2022',module:'commonjs',moduleResolution:'node',baseUrl:root,paths:{'$lib/*':['apps/web/src/lib/*']},rootDir:lib,outDir:out,lib:['ES2023','DOM','DOM.Iterable']},files:[join(lib,'features/files/client.ts'),join(lib,'features/files/management.ts')]}));
+  const compiler=join(root,'apps/web/node_modules/typescript/bin/tsc');
+  const local=await access(compiler).then(()=>true,()=>false);
+  const result=spawnSync(local?process.execPath:'tsc',[...(local?[compiler]:[]),'-p',config],{stdio:'inherit'});
+  assert.equal(result.status,0,'Strict TypeScript compilation failed');
+  const aliases=join(out,'node_modules','$lib','api');await mkdir(aliases,{recursive:true});
+  await copyFile(join(out,'api/types.js'),join(aliases,'types.js'));
+  const require=createRequire(import.meta.url),{DriveManagement}=require(join(out,'features/files/management.js')),{decodeEntry}=require(join(out,'features/files/client.js'));
+  const uid='10000000-0000-4000-8000-000000000001',other='10000000-0000-4000-8000-000000000002',asset='10000000-0000-4000-8000-000000000003',rid='10000000-0000-4000-8000-000000000004',gid='10000000-0000-4000-8000-000000000005',key='10000000-0000-4000-8000-000000000006';
+  const entry={id:rid,assetId:asset,locator:'opaque_locator',name:'a.bin',directory:false,sizeBytes:3,etag:'"v1"',modifiedAt:null};
+  const trashed={id:rid,name:'a.bin',deletedAt:'2026-12-13T00:00:00Z',sizeBytes:3,state:'trashed'};
+  const version={locator:'historical',modifiedAt:null,sizeBytes:3};
+  const grant=(owner,recipient,operation)=>({id:gid,ownerScope:{kind:'PrivateUser',scopeId:owner},resourceId:asset,granteeId:recipient,operation,expiresAt:'2027-01-01T00:00:00Z',revokedAt:null});
+  let get=async()=>{throw Error('unexpected GET');},mutate=async()=>{throw Error('unexpected mutation');},bytes=async()=>{throw Error('unexpected download');},deleted=async()=>{throw Error('unexpected revoke');};
+  const session=new AbortController(),transport={get:(...a)=>get(...a),mutate:(...a)=>mutate(...a),bytes:(...a)=>bytes(...a),deleteNoContent:(...a)=>deleted(...a)};
+  const api=new DriveManagement(transport,session.signal,uid,decodeEntry,()=>key);
+  async function check(name,fn){await fn();passed++;console.log('PASS '+name);}
+  await check('recycle cursor and duplicate rejection',async()=>{get=async(path)=>{assert.equal(path,'/api/v1/files/trash?cursor=next&limit=100');return {items:[trashed],nextCursor:null};};assert.equal((await api.listTrash('next')).items[0].id,rid);get=async()=>({items:[trashed,trashed]});await assert.rejects(api.listTrash(null));});
+  await check('recycle lost reply reuses request key',async()=>{let n=0;mutate=async(method,path,body,signal,k)=>{assert.equal(method,'POST');assert.equal(path,'/api/v1/files/trash');assert.equal(k,key);assert.deepEqual(body,{locator:entry.locator,etag:entry.etag});if(n++===0)throw Error('lost acknowledgement');return trashed;};await assert.rejects(api.recycle(entry));assert.equal((await api.recycle(entry)).state,'trashed');assert.equal(n,2);});
+  await check('reject stale restored receipt and weak ETag',async()=>{mutate=async()=>({...trashed,state:'restored'});await assert.rejects(api.recycle(entry));await assert.rejects(api.recycle({...entry,etag:'W/"v1"'}));});
+  await check('restore validates returned file identity fields',async()=>{mutate=async(method,path)=>{assert.equal(path,'/api/v1/files/trash/'+rid+'/restore');return entry;};assert.equal((await api.restore(trashed)).name,'a.bin');mutate=async()=>({...entry,name:'wrong.bin'});await assert.rejects(api.restore(trashed));});
+  await check('native history list and recovery as distinct file',async()=>{get=async(path)=>{assert.equal(path,'/api/v1/files/versions?locator=opaque_locator');return [version];};assert.equal((await api.versions(entry)).length,1);mutate=async(method,path,body,s,k)=>{assert.equal(path,'/api/v1/files/versions/recover');assert.equal(k,key);assert.deepEqual(body,{locator:'historical',folder:null,name:'old.bin'});return {id:rid,sizeBytes:3,receivedBytes:3,state:'complete',file:{...entry,name:'old.bin'}};};assert.equal((await api.recover(version,null,'old.bin')).state,'complete');});
+  await check('reject forged verified recovery',async()=>{mutate=async()=>({id:rid,sizeBytes:3,receivedBytes:2,state:'complete',file:entry});await assert.rejects(api.recover(version,null,'a.bin'));await assert.rejects(api.recover(version,null,'../evil'));});
+  await check('grant issues canonical asset and exact permission',async()=>{mutate=async(method,path,body,s,k)=>{assert.equal(path,'/api/v1/shares');assert.equal(k,key);assert.deepEqual(body,{resourceId:asset,granteeId:other,operation:'files.read',lifetimeMinutes:10});return grant(uid,other,'files.read');};const g=await api.share(entry,other,'files.read',10);assert.equal(g.assetId,asset);await assert.rejects(api.share({...entry,assetId:null},other,'files.read',10));await assert.rejects(api.share(entry,uid,'files.read',10));});
+  await check('reject foreign scope and outgoing-only revoke',async()=>{get=async()=>[grant(other,asset,'files.read')];await assert.rejects(api.grants());get=async()=>[grant(other,uid,'files.read')];const g=(await api.grants())[0];await assert.rejects(api.revoke(g));get=async()=>[grant(uid,other,'files.read')];deleted=async(path)=>assert.equal(path,'/api/v1/shares/'+gid);await api.revoke((await api.grants())[0]);});
+  await check('received metadata and download permissions separate',async()=>{get=async(path)=>{if(path==='/api/v1/shares')return [grant(other,uid,'files.read'),{...grant(other,uid,'files.download'),id:rid}];assert.equal(path,'/api/v1/files/shared/'+other+'/'+asset);return {ownerId:other,assetId:asset,name:'a.bin',sizeBytes:3,etag:'"v1"',modifiedAt:null};};const gs=await api.grants(),item=await api.shared(gs[0]);await assert.rejects(api.downloadShared(item,[gs[0]]));bytes=async(path,max,s,timeout,tag)=>{assert.equal(path,'/api/v1/files/shared/'+other+'/'+asset+'/content');assert.equal(max,3);assert.equal(tag,'"v1"');return new Response(new Uint8Array([1,2,3]));};assert.equal((await api.downloadShared(item,gs)).type,'application/octet-stream');bytes=async()=>new Response(new Uint8Array([1,2]));await assert.rejects(api.downloadShared(item,gs));});
+  await check('session cancellation blocks further requests',async()=>{session.abort();get=async()=>{assert.fail('cancelled session used transport');};await assert.rejects(api.grants());await assert.rejects(api.listTrash(null));});
+  api.close();console.log(`${passed} web management scenarios passed`);
+}finally{await rm(temp,{recursive:true,force:true});}

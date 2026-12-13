@@ -88,7 +88,7 @@
     {/each}
   </ul>
   {#if cursor}<button disabled={busy||actionBusy} on:click={()=>void refresh(true)}>Load more</button>{/if}
-  <ManagementPanel {context} selected={managed} folder={folder()} changed={()=>{managed=null;void refresh();}}/>
+  <ManagementPanel {context} selected={managed} folder={folders.at(-1)?.locator??null} changed={()=>{managed=null;void refresh();}}/>
 </section>
 <style>
   section{display:grid;gap:.75rem;max-width:100%} header h2,header p{margin:0}
