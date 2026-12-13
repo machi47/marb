@@ -3,11 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:marb_api/marb_api.dart';
 
 class MarbFileEntry {
-  const MarbFileEntry(this.id,this.locator,this.name,this.directory,this.sizeBytes,this.etag,this.modifiedAt);
+  const MarbFileEntry(this.id,this.locator,this.name,this.directory,this.sizeBytes,this.etag,this.modifiedAt,{this.assetId});
   final String id,locator,name;
   final bool directory;
   final int? sizeBytes;
-  final String? etag;
+  final String? etag,assetId;
   final DateTime? modifiedAt;
   factory MarbFileEntry.fromJson(Object? raw){
     final v=jsonObject(raw),dir=boolField(v['directory']),size=optionalCount(v['sizeBytes']);
@@ -15,7 +15,9 @@ class MarbFileEntry {
     if(name.length>255||name.contains('/')||name.contains('\\')||locator.length>16384||(!dir&&size==null)){
       throw const FormatException('Invalid file entry');
     }
-    return MarbFileEntry(canonicalUuid(v['id']),locator,name,dir,size,optionalString(v['etag']),v['modifiedAt']==null?null:wireTime(v['modifiedAt']));
+    final assetId=v['assetId']==null?null:canonicalUuid(v['assetId']);
+    if(dir&&assetId!=null)throw const FormatException('Invalid canonical file asset');
+    return MarbFileEntry(canonicalUuid(v['id']),locator,name,dir,size,optionalString(v['etag']),v['modifiedAt']==null?null:wireTime(v['modifiedAt']),assetId:assetId);
   }
 }
 class MarbFilePage {

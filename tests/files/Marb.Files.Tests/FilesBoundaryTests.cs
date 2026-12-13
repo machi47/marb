@@ -16,6 +16,8 @@ public sealed class FilesBoundaryTests
     [InlineData("x.")]
     [InlineData("e\u0301")]
     [InlineData(".marb-staging")]
+    [InlineData(".marb-trash")]
+    [InlineData(".MARB-TRASH")]
     [InlineData(".MARB-SYNC-test")]
     [InlineData("x\u202ey")]
     public void UnsafeNamesRejected(string name)=>Assert.Throws<MarbException>(()=>DrivePath.Name(name));
@@ -58,6 +60,36 @@ public sealed class FilesBoundaryTests
         Assert.Single(files);Assert.Equal("a.txt",files[0].Path);Assert.Equal(5L,files[0].Size);
         using var hostile=new HttpClient(new Handler(xml.Replace("/files/synthetic/a.txt","/files/other/a.txt")));
         await Assert.ThrowsAsync<MarbException>(()=>new NextcloudDav(hostile).ListAsync(account,"",CancellationToken.None));
+    }
+    [Fact]
+    public void HistoricalRevisionUsesRawNumericTag()
+    {
+        using var response=new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(new byte[5])};
+        response.Headers.TryAddWithoutValidation("ETag","1234567890");
+        VersionService.ValidateVersionDownload(response,null,"1234567890",5);
+        Assert.Throws<MarbException>(()=>VersionService.ValidateVersionDownload(response,null,"1234567891",5));
+        Assert.Throws<MarbException>(()=>VersionService.ValidateVersionDownload(response,null,"\"1234567890\"",5));
+        response.StatusCode=HttpStatusCode.PartialContent;
+        response.Content=new ByteArrayContent(new byte[3]);
+        response.Content.Headers.ContentRange=new ContentRangeHeaderValue(2,4,5);
+        VersionService.ValidateVersionDownload(response,new RangeHeaderValue(2,null),"1234567890",5);
+        Assert.Throws<MarbException>(()=>VersionService.ValidateVersionDownload(response,new RangeHeaderValue(1,null),"1234567890",5));
+    }
+    [Fact]
+    public async Task HiddenProviderCollectionsNeverAppearInListing()
+    {
+        var account=new NextcloudAccount(new Uri("https://fixture.invalid/"),"synthetic","not-a-real-password");
+        const string xml="""
+        <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+          <d:response><d:href>/remote.php/dav/files/synthetic/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>1</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+          <d:response><d:href>/remote.php/dav/files/synthetic/.marb-trash/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>2</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+          <d:response><d:href>/remote.php/dav/files/synthetic/.marb-staging/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><oc:fileid>3</oc:fileid></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+          <d:response><d:href>/remote.php/dav/files/synthetic/visible.txt</d:href><d:propstat><d:prop><d:resourcetype/><oc:fileid>4</oc:fileid><d:getcontentlength>5</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+        </d:multistatus>
+        """;
+        using var client=new HttpClient(new Handler(xml));
+        var files=await new NextcloudDav(client).ListAsync(account,"",CancellationToken.None);
+        Assert.Equal("visible.txt",Assert.Single(files).Path);
     }
     private sealed class Handler(string xml):HttpMessageHandler
     {

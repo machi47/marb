@@ -2,7 +2,7 @@ import { record, type FeatureContext, type Page } from '$lib/api/types';
 
 export interface FileEntry {
   id: string; locator: string; name: string; directory: boolean;
-  sizeBytes: number | null; etag: string | null; modifiedAt: string | null;
+  sizeBytes: number | null; etag: string | null; modifiedAt: string | null; assetId?: string | null;
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function bounded(v: unknown, max: number): string {
@@ -18,7 +18,9 @@ export function decodeEntry(raw: unknown): FileEntry {
   const etag=v.etag==null?null:bounded(v.etag,512);
   const modifiedAt=v.modifiedAt==null?null:bounded(v.modifiedAt,64);
   if(modifiedAt!==null && !Number.isFinite(Date.parse(modifiedAt))) throw new Error('Invalid file timestamp');
-  return {id,locator,name,directory:v.directory,sizeBytes:size==null?null:size as number,etag,modifiedAt};
+  const assetId=v.assetId==null?null:bounded(v.assetId,36);
+  if(assetId!==null&&(!uuid.test(assetId)||v.directory))throw new Error('Invalid canonical file asset');
+  return {id,locator,name,directory:v.directory,sizeBytes:size==null?null:size as number,etag,modifiedAt,assetId};
 }
 export function decodePage(raw: unknown): Page<FileEntry> {
   const v=record(raw);
