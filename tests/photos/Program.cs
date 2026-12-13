@@ -28,7 +28,7 @@ var client = new ImmichClient(http,options,new TestAccounts(scope,provider),Null
 var id = Guid.NewGuid();
 try
 {
-    using (var journal = new PhotoJournal(options))
+    using (var journal = new PhotoJournal(options,new TestPhotoMetadata(dir)))
     {
         var service = new PhotoService(options,journal,client,q,catalog,catalog);
         var start = await service.StartAsync(scope,id,input,ct);
@@ -40,7 +40,7 @@ try
         await Fails(409,()=>service.AppendAsync(scope,id,0,4,new MemoryStream(fixture[..4]),ct));
         Check((await service.StatusAsync(scope,id,ct)).Offset==4,"replay does not append");
     }
-    using (var journal = new PhotoJournal(options))
+    using (var journal = new PhotoJournal(options,new TestPhotoMetadata(dir)))
     {
         var service = new PhotoService(options,journal,client,q,catalog,catalog);
         Check((await service.StatusAsync(scope,id,ct)).Offset==4,"offset survives restart");
@@ -126,7 +126,7 @@ public async Task MotionPairRequiresTwoVerifiedOwnedAssetsAndReplays()
     try
     {
         Guid still,video,other;
-        using(var journal=new PhotoJournal(opts))
+        using(var journal=new PhotoJournal(opts,new TestPhotoMetadata(root)))
         {
             var service=new PhotoService(opts,journal,client,quotas,catalog,catalog);
             async Task<Guid> Upload(string name,string mime,byte[] bytes)
@@ -146,7 +146,7 @@ public async Task MotionPairRequiresTwoVerifiedOwnedAssetsAndReplays()
             Check((await service.GetAsync(scope,still,ct)).MotionVideoAssetId is null,"unknown provider link is not reported committed");
             await Fails(409,()=>service.LinkMotionAsync(scope,still,other,ct));
         }
-        using(var journal=new PhotoJournal(opts))
+        using(var journal=new PhotoJournal(opts,new TestPhotoMetadata(root)))
         {
             var service=new PhotoService(opts,journal,client,quotas,catalog,catalog);
             var result=await service.LinkMotionAsync(scope,still,video,ct);

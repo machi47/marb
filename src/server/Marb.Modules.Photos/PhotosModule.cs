@@ -15,6 +15,8 @@ public sealed class PhotosModule : IMarbModule
     {
         var options = configuration.GetSection("Photos").Get<PhotoOptions>() ?? new();
         services.AddSingleton(options);
+        services.AddSingleton(PostgresPhotoMetadata.Migration());
+        services.AddSingleton<IPhotoMetadata,PostgresPhotoMetadata>();
         services.AddSingleton<PhotoJournal>();
         services.AddScoped<IPhotoAccountResolver,ProtectedPhotoAccountResolver>();
         services.AddHttpClient<ImmichClient>(client => client.Timeout = TimeSpan.FromMinutes(10))
