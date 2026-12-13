@@ -31,6 +31,10 @@ public sealed class CatalogCompressionSource : ICompressionSource
             ["marb-import"] = "media.read"
         };
 
+    internal static string SourceReadOperation(string provider) =>
+        SourceOperations.TryGetValue(provider, out var operation) ? operation :
+            throw new MarbException(503, "compression_source_unavailable", "This provider cannot supply a verified original.");
+
     public CatalogCompressionSource(IAssetCatalog catalog, IProviderAssetResolver resolver,
         IResourceAuthorizer authorizer, IEnumerable<ICompressionProviderSource> readers)
     {

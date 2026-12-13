@@ -104,3 +104,30 @@ transaction. Do not wire sequential calls to the public quota/catalog/queue APIs
 a pretend transaction. ICompressionWorkspaceFence must prevent stale workers/native
 children from reopening or modifying an attempt before abandonment. No default
 implementation for either boundary. Module activation is fail-closed without both.
+
+## Integrated core transaction APIs
+
+As of integrated core/identity tree 1cdfc59918359a8ca47eb63851f9d778cd4ebcc2,
+the coordinator uses IJobRequestLookup for exact non-creating enqueue recovery.
+An existing terminal job can be bound even before any worker lease, releasing
+its reservations only after terminal/attempt reconciliation. Negative lookup
+still retains ambiguous holds: it is not proof an interrupted RPC could not
+complete.
+
+PostgresCompressionPublisher now orchestrates a real caller-owned PostgreSQL
+transaction using core's LockActiveForPublicationAsync, GetForUpdateAsync,
+RegisterWithinAsync and CompletePublicationAsync. It requires an
+ICompressionPublicationSecurity participant supplied by lane 08 (transactional
+authorization and derivative quota conversion; same connection/transaction).
+The journal, quota charge, catalog/outbox, and terminal success must commit
+together. Do not register a participant that calls the independently committed
+public quota API. Exact replay checks attempt/reference/receipt/result identity.
+Lock order: compression admission/attempt -> identity -> quota -> job -> source
+asset -> derivative; no provider I/O under these locks. Issue #10 tracks approval.
+
+Host-local db-grants must call CompressionDatabasePrivileges.GrantAsync with the
+migration source, expected server UUID and runtime login when compression is
+enabled. Runtime readiness should call VerifyRuntimeAsync with the actual runtime
+source. Grants are limited to schema USAGE, SELECT/INSERT/UPDATE admissions and
+attempts, SELECT/INSERT immutable publications; no DELETE/DDL/role creation.
+Core owner must wire these hooks. No production database mutation from this lane.

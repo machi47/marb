@@ -203,6 +203,28 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
         if(attempt.State is not ("Active" or "Committed" or "CommittedCleaned"))throw Fault();
     }
 
+    /// Exact transaction-local replay of a prior publication. Call after locking
+    /// the intent; a different receipt/reference/attempt is never replayed.
+    internal static async Task<CompressionResult?> ReplayWithinAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+        CompressionPublicationContext context,CancellationToken ct)
+    {
+        var row=await LockAsync(c,tx,context.Payload.AdmissionId,ct)??throw Fault();
+        var attempt=await AttemptAsync(c,tx,context.Budget.AttemptId,ct)??throw Fault();
+        ValidateContext(row,attempt,context);
+        var existing=await PublicationAsync(c,tx,row.Id,ct);
+        if(existing is null)
+        {
+            if(attempt.State!="Active"||row.Phase!="Queued")throw Fault();
+            return null;
+        }
+        if(existing.AttemptId!=attempt.Id||existing.Reference!=context.ProviderReference||
+            existing.AccountedBytes!=context.AccountedBytes||existing.Result.Receipt!=context.Receipt||
+            existing.Result.JobId!=context.Lease.Job.Id||existing.Result.OriginalAssetId!=context.Payload.AssetId||
+            existing.Result.DerivativeAssetId==Guid.Empty||!existing.Result.OriginalRetained||
+            attempt.State is not ("Committed" or "CommittedCleaned"))throw Fault();
+        return existing.Result;
+    }
+
     public static async Task<CompressionResult> RecordAsync(NpgsqlConnection c,NpgsqlTransaction tx,
         CompressionPublicationContext context,Guid derivativeAssetId,CancellationToken ct)
     {
@@ -219,7 +241,7 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
                 attempt.State is not ("Committed" or "CommittedCleaned"))throw Fault();
             return existing.Result;
         }
-        if(attempt.State!="Active")throw Fault();
+        if(attempt.State!="Active"||row.Phase!="Queued")throw Fault();
         await ExecuteAsync(c,tx,"""
             INSERT INTO marb_compression.publications(admission_id,attempt_id,job_id,provider_reference,derivative_id,accounted_bytes,result)
             VALUES(@admission,@attempt,@job,@reference,@derivative,@bytes,CAST(@result AS jsonb))
@@ -233,12 +255,15 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
     {
         var lease=context.Lease;var payload=context.Payload;var budget=context.Budget;var receipt=context.Receipt;
         if(row.Id!=payload.AdmissionId||row.Scope!=lease.Job.OwnerScope||row.Payload!=payload||
-            row.JobId!=lease.Job.Id||row.Phase!="Queued"||attempt.AdmissionId!=row.Id||
+            row.JobId!=lease.Job.Id||row.Phase is not ("Queued" or "Closed")||attempt.AdmissionId!=row.Id||
             attempt.JobId!=lease.Job.Id||attempt.WorkerId!=lease.WorkerId||attempt.Fence!=lease.Fence||
             attempt.Number!=lease.Job.Attempt||attempt.Id!=budget.AttemptId||
             row.TemporaryId!=budget.Temporary.Id||row.DerivativeId!=budget.Derivative.Id||
             budget.Temporary.Scope!=row.Scope||budget.Derivative.Scope!=row.Scope||
             budget.Temporary.Class!=StorageClass.Temporary||budget.Derivative.Class!=StorageClass.Derivative||
+            budget.Temporary.Bytes!=row.TemporaryBytes||budget.Derivative.Bytes!=row.DerivativeBytes||
+            budget.Temporary.IdempotencyKey!="compression:"+row.Id.ToString("N")+":temp"||
+            budget.Derivative.IdempotencyKey!="compression:"+row.Id.ToString("N")+":derived"||
             receipt.Mode!=payload.Policy.Mode||receipt.Mode==CompressionMode.PreserveOriginal||
             receipt.InputBytes!=payload.SourceBytes||!BoundedIo.SameHash(receipt.InputSha256,payload.SourceSha256)||
             receipt.OutputBytes<=0||receipt.OutputBytes>payload.Policy.MaxOutputBytes||!BoundedIo.IsSha256(receipt.OutputSha256)||
@@ -258,13 +283,16 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
 public sealed class DurableCompressionCoordinator(CompressionPublicationJournal journal,
     IJobQueue queue,IQuotaReservations quota,IAssetCatalog catalog,IResourceAuthorizer authorizer,
     ICompressionPublicationTransaction publisher,ICompressionWorkspaceFence workspaceFence,
-    ProcessingLimits limits, TimeProvider clock) : ICompressionCoordinator,ICompressionMaintenance
+    ProcessingLimits limits, TimeProvider clock, IJobRequestLookup? requestLookup = null) : ICompressionCoordinator,ICompressionMaintenance
 {
     private static readonly TimeSpan ReservationLifetime=TimeSpan.FromDays(1);
     private static readonly TimeSpan ReconcileAge=TimeSpan.FromHours(24);
     private static string ReservationKey(Guid admission,StorageClass kind)=>
         "compression:"+admission.ToString("N")+":"+(kind==StorageClass.Temporary?"temp":"derived");
     private static string JobKey(Guid admission)=>"compression."+admission.ToString("N");
+    private IJobRequestLookup? Lookup => requestLookup ?? queue as IJobRequestLookup;
+    private static JobRequest RequestFor(AdmissionRow a)=>new(CompressionOperations.JobType,a.Scope,
+        JsonSerializer.SerializeToElement(a.Payload,CompressionPublicationJournal.Json),JobKey(a.Id),MaxAttempts:3);
 
     private async Task ReauthorizeAsync(Principal actor,OwnerScope scope,CompressionJobPayload payload,CancellationToken ct)
     {
@@ -341,13 +369,21 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
                 VerifyJob(a,replay);return replay;
             }
             if(a.Phase!="EnqueueRequested")throw CompressionPublicationJournal.Conflict();
+            // A prior queue call may have committed but lost its reply. Lookup never
+            // enqueues or extends holds; bind even if the original session or hold
+            // expired. A worker/terminal reconciler handles the actual job state.
+            if(Lookup is { } lookup && await lookup.FindAsync(RequestFor(a),ct) is { } found)
+            {
+                VerifyJob(a,found);
+                await BindJobAsync(c,tx,a,found.Id,ct);
+                return found;
+            }
             // Never create a new unreserved job after the original admission expired.
             var minimum=TimeSpan.FromSeconds(limits.TimeoutSeconds+300);
             CheckReservation(a,await ReserveAsync(a,StorageClass.Temporary,ct),StorageClass.Temporary,minimum);
             CheckReservation(a,await ReserveAsync(a,StorageClass.Derivative,ct),StorageClass.Derivative,minimum);
             await ReauthorizeAsync(Actor(a),a.Scope,a.Payload,ct);
-            var job=await queue.EnqueueAsync(new(CompressionOperations.JobType,a.Scope,
-                JsonSerializer.SerializeToElement(a.Payload,CompressionPublicationJournal.Json),JobKey(a.Id),MaxAttempts:3),ct);
+            var job=await queue.EnqueueAsync(RequestFor(a),ct);
             VerifyJob(a,job);
             await BindJobAsync(c,tx,a,job.Id,ct);
             return job;
@@ -533,6 +569,21 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
                 var recovery=await journal.WithLockAsync<AttemptIntent?>(id,async(c,tx,a)=>
                 {
                     if(a.Phase=="Closed")return null;
+                    if(a.Phase=="EnqueueRequested" && a.JobId is null && Lookup is { } lookup)
+                    {
+                        // Bind the existing exact job even if no worker has ever
+                        // leased it. A cancelled queued job can now release holds.
+                        // A negative lookup is not proof an interrupted enqueue RPC
+                        // could never complete; retain ambiguous holds, never enqueue
+                        // from maintenance and never release solely on absence.
+                        var found=await lookup.FindAsync(RequestFor(a),ct);
+                        if(found is not null)
+                        {
+                            VerifyJob(a,found);
+                            await BindJobAsync(c,tx,a,found.Id,ct);
+                            a=a with { JobId=found.Id, Phase="Queued" };
+                        }
+                    }
                     if(a.JobId is Guid jobId)
                     {
                         var job=await queue.GetAsync(a.Scope,jobId,ct);
@@ -580,9 +631,8 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
                         }
                         await CloseAsync(c,tx,a.Id,ct);return null;
                     }
-                    // Rotate bounded scan fairly. EnqueueRequested without JobId is
-                    // ambiguous; do NOT release capacity without non-creating queue
-                    // lookup or a leased job binding itself. A current caller can replay.
+                    // Rotate bounded scan fairly. An EnqueueRequested row with no
+                    // positive lookup is ambiguous; no unattended creation/release.
                     await TouchAsync(c,tx,a.Id,ct);
                     return null;
                 },ct);

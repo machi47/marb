@@ -36,6 +36,8 @@ public sealed class CompressionModule : IMarbModule
         // Factory avoids ValidateOnBuild eagerly resolving optional peer adapters.
         services.TryAddScoped<DurableCompressionCoordinator>(sp =>
             ActivatorUtilities.CreateInstance<DurableCompressionCoordinator>(sp));
+        services.TryAddScoped<PostgresCompressionPublisher>(sp =>
+            ActivatorUtilities.CreateInstance<PostgresCompressionPublisher>(sp));
         // No default native runner. Host supplies isolated INativeProcessRunner and
         // optionally ISeekableNativeProcessRunner on the same service instance.
         services.AddHostedService<CompressionWorker>();
@@ -67,13 +69,25 @@ public sealed class CompressionModule : IMarbModule
     {
         var external = sp.GetService<ICompressionCoordinator>();
         if (external is not null) return external;
-        if (sp.GetService<ICompressionPublicationTransaction>() is null ||
+        if (ResolvePublisher(sp) is null ||
             sp.GetService<ICompressionWorkspaceFence>() is null ||
             sp.GetService<Npgsql.NpgsqlDataSource>() is null ||
             sp.GetService<IJobQueue>() is null || sp.GetService<IQuotaReservations>() is null ||
             sp.GetService<IAssetCatalog>() is null || sp.GetService<IResourceAuthorizer>() is null)
             return null;
-        return sp.GetRequiredService<DurableCompressionCoordinator>();
+        // Pass the actual selected publisher, avoiding a null fallback or requiring
+        // an unregistered ICompressionPublicationTransaction interface.
+        return ActivatorUtilities.CreateInstance<DurableCompressionCoordinator>(sp, ResolvePublisher(sp)!);
+    }
+
+    internal static ICompressionPublicationTransaction? ResolvePublisher(IServiceProvider sp)
+    {
+        var external = sp.GetService<ICompressionPublicationTransaction>();
+        if (external is not null) return external;
+        return sp.GetService<ICompressionPublicationSecurity>() is null ||
+               sp.GetService<Npgsql.NpgsqlDataSource>() is null ||
+               sp.GetService<IAssetCatalog>() is null || sp.GetService<IJobQueue>() is null
+            ? null : sp.GetRequiredService<PostgresCompressionPublisher>();
     }
 
     // Source providers are optional; no default path-based reader is registered.
