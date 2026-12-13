@@ -14,6 +14,7 @@ internal sealed class ImportReconciler(IServiceScopeFactory scopes, IOptions<Imp
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         IEnumerator<string>? scan = null;
+        IEnumerator<string>? admissions = null;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -22,6 +23,26 @@ internal sealed class ImportReconciler(IServiceScopeFactory scopes, IOptions<Imp
                 {
                     if (options.Value.Ready)
                     {
+                        admissions ??= ImportAdmission.Enumerate(options.Value.Root).GetEnumerator();
+                        for (int i = 0; i < 16 && !stoppingToken.IsCancellationRequested; i++)
+                        {
+                            if (!admissions.MoveNext()) { admissions.Dispose(); admissions = null; break; }
+                            try
+                            {
+                                var admission = await ImportAdmission.ReadAsync(admissions.Current, stoppingToken);
+                                if (admission.Job is Guid jobId)
+                                {
+                                    await using var scope = scopes.CreateAsyncScope();
+                                    var queue = scope.ServiceProvider.GetRequiredService<IJobQueue>();
+                                    var job = await queue.GetAsync(admission.Scope, jobId, stoppingToken);
+                                    if (job?.Type == ImportModule.JobType)
+                                        await ImportAdmission.LinkJobAsync(options.Value.Root, admission, stoppingToken);
+                                }
+                            }
+                            catch (IOException) { }
+                            catch (Exception e) when (e is not OperationCanceledException)
+                            { log.LogWarning("Import admission linking deferred ({Type}).", e.GetType().Name); }
+                        }
                         scan ??= ImportState.EnumerateIntents(options.Value.Root).GetEnumerator();
                         for (int i = 0; i < 32 && !stoppingToken.IsCancellationRequested; i++)
                         {
@@ -42,12 +63,13 @@ internal sealed class ImportReconciler(IServiceScopeFactory scopes, IOptions<Imp
                 catch (Exception e)
                 {
                     scan?.Dispose(); scan = null;
+                    admissions?.Dispose(); admissions = null;
                     log.LogWarning("Import reconciliation scan deferred ({Type}).", e.GetType().Name);
                 }
                 await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
             }
         }
-        finally { scan?.Dispose(); }
+        finally { scan?.Dispose(); admissions?.Dispose(); }
     }
 
     internal static async Task ReconcileAsync(IServiceProvider services, string root, ImportIntent intent,

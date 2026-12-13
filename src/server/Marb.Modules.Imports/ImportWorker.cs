@@ -26,6 +26,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
                     await using var scope = scopes.CreateAsyncScope();
                     var sp = scope.ServiceProvider;
                     if (sp.GetRequiredService<IImportReservationGuard>().IsConfigured &&
+                        sp.GetRequiredService<IImportSourceProtector>().IsConfigured &&
                         sp.GetService<IWorkloadPolicy>() is { } policy)
                     {
                         await using var permit = await policy.TryAcquireAsync("media.url_import", 10, stoppingToken);
@@ -66,14 +67,17 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
             input = lease.Payload.Deserialize<ImportPayload>() ??
                 throw new MarbException(400, "import_invalid_payload", "Invalid import request.");
             if (owner.Kind != ScopeKind.PrivateUser || owner.ScopeId != input.UserId ||
-                input.MaxBytes < 16 || input.MaxBytes > config.MaxBytes)
+                input.MaxBytes < 16 || input.MaxBytes > config.MaxBytes ||
+                !ImportAdmission.ValidDigest(input.AdmissionDigest) ||
+                input.ProtectedUrl is not { Length: > 0 and <= 16384 } ||
+                input.ReservationId == Guid.Empty ||
+                (input.ExpectedSha256 is not null && !ImportAdmission.ValidDigest(input.ExpectedSha256)))
                 throw new MarbException(403, "import_scope", "Import scope is invalid.");
             var principal = new Principal(input.UserId, owner.HouseholdId, input.DeviceId, [], input.SessionId);
-            await RequireCurrentAsync();
             var intent = new ImportIntent(owner.HouseholdId, owner.ScopeId, lease.Job.Id,
                 input.ReservationId, input.MaxBytes, input.ExpectedSha256);
             state = await ImportState.OpenAsync(config.Root, intent, ct);
-            await CheckLeaseAsync();
+            await CheckLeaseAsync(); await RequireCurrentAsync();
             if (state.Reconciled) throw new MarbException(409, "import_state_conflict", "Import was reconciled.");
             Receipt receipt;
             if (state.HasFinal)
@@ -85,7 +89,9 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, IOptions<ImportOpt
                 if (state.ChargeStarted)
                     throw new MarbException(409, "import_state_conflict", "Charged output is missing.");
                 await guard.EnsurePendingAsync(owner, input.ReservationId, ct);
-                var uri = PublicNetwork.Parse(input.Url, config.AllowHttp);
+                var protectedSource = sp.GetRequiredService<IImportSourceProtector>();
+                var uri = PublicNetwork.Parse(protectedSource.Unprotect(owner, input.AdmissionDigest,
+                    input.ProtectedUrl), config.AllowHttp);
                 var stage = state.PrepareStage();
                 var temporary = Path.Combine(stage, "payload.tmp");
                 var sinceQuota = System.Diagnostics.Stopwatch.StartNew();

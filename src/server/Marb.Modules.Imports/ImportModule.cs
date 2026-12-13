@@ -1,6 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using Marb.Contracts;
 using Marb.Core;
 using Microsoft.AspNetCore.Builder;
@@ -32,8 +29,11 @@ public sealed class ImportOptions
 }
 public sealed record ImportRequest(string Url, long MaxBytes, string Format, string Destination,
     string? ExpectedSha256, bool AuthorizedSource);
-public sealed record ImportPayload(string Url, long MaxBytes, string? ExpectedSha256,
-    Guid ReservationId, Guid UserId, Guid DeviceId, Guid SessionId);
+public sealed record ImportPayload(string ProtectedUrl, string AdmissionDigest, long MaxBytes,
+    string? ExpectedSha256, Guid ReservationId, Guid UserId, Guid DeviceId, Guid SessionId)
+{
+    public override string ToString() => "[REDACTED import payload]";
+}
 public sealed class ImportModule : IMarbModule
 {
     public const string JobType = "media.url_import";
@@ -44,6 +44,7 @@ public sealed class ImportModule : IMarbModule
         services.AddSingleton<BoundedDownload>();
         services.AddSingleton<ImportProbe>();
         services.AddScoped<IImportReservationGuard, ImportReservationGuard>();
+        services.AddScoped<IImportSourceProtector, ImportSourceProtector>();
         services.AddHostedService<ImportReconciler>();
         services.AddScoped<IProviderHealth, ImportHealth>();
         services.AddHostedService<ImportWorker>();
@@ -69,14 +70,17 @@ public sealed class ImportModule : IMarbModule
         return scope;
     }
     private static async Task<IResult> SubmitAsync(HttpContext http, ImportRequest input,
-        IOptions<ImportOptions> options, IQuotaReservations quota, IJobQueue jobs)
+        IOptions<ImportOptions> options, IJobQueue jobs)
     {
         var ct = http.RequestAborted;
         var scope = await ScopeAsync(http, "imports.write");
         var p = (await http.RequestServices.GetRequiredService<ICurrentPrincipal>().GetAsync(ct))!;
         var config = options.Value;
-        if (!config.Ready || !http.RequestServices.GetRequiredService<IImportReservationGuard>().IsConfigured ||
-            http.RequestServices.GetService<IWorkloadPolicy>() is null)
+        var guard = http.RequestServices.GetRequiredService<IImportReservationGuard>();
+        var protection = http.RequestServices.GetRequiredService<IImportSourceProtector>();
+        if (!config.Ready || !guard.IsConfigured || !protection.IsConfigured ||
+            http.RequestServices.GetService<IWorkloadPolicy>() is null ||
+            http.RequestServices.GetService<IQuotaReservations>() is not { } quota)
             throw new MarbException(503, "imports_unavailable", "Import storage, quota or workload policy is not configured.");
         if (!input.AuthorizedSource || input.Format != "original" || input.Destination != "personal-media")
             throw new MarbException(400, "import_unsupported_request",
@@ -88,31 +92,9 @@ public sealed class ImportModule : IMarbModule
         var key = http.Request.Headers["Idempotency-Key"].ToString();
         if (key.Length is < 8 or > 128 || !key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
             throw new MarbException(400, "invalid_idempotency_key", "A valid Idempotency-Key is required.");
-        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
-        var reservation = await quota.ReserveAsync(new ReservationRequest(scope, input.MaxBytes,
-            StorageClass.Original, "import-" + digest, TimeSpan.FromHours(24)), ct);
-        // Do not release here on an ambiguous enqueue error: a concurrent identical
-        // request may already own the reservation. The quota lease expires/reconciles.
-        var payload = new ImportPayload(uri.AbsoluteUri, input.MaxBytes, input.ExpectedSha256?.ToLowerInvariant(),
-            reservation.Id, p.UserId, p.DeviceId, p.SessionId);
-        var job = await jobs.EnqueueAsync(new JobRequest(JobType, scope, JsonSerializer.SerializeToElement(payload),
-            digest, 3), ct);
-        // Record the reservation-to-job association before acknowledging admission.
-        // A worker can also establish this journal from its durable job payload.
-        var intent = new ImportIntent(scope.HouseholdId, scope.ScopeId, job.Id, reservation.Id,
-            input.MaxBytes, payload.ExpectedSha256);
-        if (job.State == JobState.Queued)
-        {
-            // If a worker won the race and holds the lock, its durable journal is
-            // already established. An ambiguous I/O failure is not acknowledged.
-            try { await using var journal = await ImportState.OpenAsync(config.Root, intent, ct); }
-            catch (IOException)
-            {
-                var path = Path.Combine(config.Root, ".marb-import-state", intent.Household.ToString("N"),
-                    intent.User.ToString("N"), intent.Job.ToString("N"), "intent.json");
-                if (await ImportState.ReadAsync(path, ct) != intent) throw;
-            }
-        }
+        var digest = ImportAdmission.Digest(key);
+        var job = await ImportAdmission.SubmitAsync(config.Root, scope, p, digest, uri, input.MaxBytes,
+            input.ExpectedSha256?.ToLowerInvariant(), protection, quota, guard, jobs, ct);
         return Results.Accepted("/api/v1/imports/" + job.Id, job);
     }
     private static async Task<IResult> ListAsync(HttpContext http, IJobQueue jobs, string? cursor, int? limit)
@@ -165,13 +147,13 @@ public sealed class ImportModule : IMarbModule
     }
 }
 internal sealed class ImportHealth(IOptions<ImportOptions> options, IImportReservationGuard guard,
-    IServiceProvider services) : IProviderHealth
+    IImportSourceProtector protection, IServiceProvider services) : IProviderHealth
 {
     public string CapabilityId => "imports";
     public ValueTask<Capability> CheckAsync(CancellationToken ct) =>
         ValueTask.FromResult(new Capability(CapabilityId,
-            options.Value.Ready && guard.IsConfigured && services.GetService<IWorkloadPolicy>() is not null
+            options.Value.Ready && guard.IsConfigured && protection.IsConfigured && services.GetService<IWorkloadPolicy>() is not null
                 ? CapabilityState.Degraded : CapabilityState.Unavailable,
-            options.Value.Ready && guard.IsConfigured && services.GetService<IWorkloadPolicy>() is not null
-                ? "original_media_only_pending_integrated_qualification" : "import_storage_quota_or_policy_unavailable", "0.1"));
+            options.Value.Ready && guard.IsConfigured && protection.IsConfigured && services.GetService<IWorkloadPolicy>() is not null
+                ? "original_media_only_pending_integrated_qualification" : "import_storage_quota_protection_or_policy_unavailable", "0.1"));
 }
