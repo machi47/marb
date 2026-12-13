@@ -66,18 +66,19 @@ class _MarbFilesPageState extends State<MarbFilesPage>{
   String? _cursor,_error;
   String _query='',_status='';
   int _revision=0;
-  bool _loading=false,_mutating=false;
+  bool _loading=false,_mutating=false,_grid=false;
+  MarbFileEntry? _selected;
   String? get _folder=>_folders.isEmpty?null:_folders.last.locator;
   @override void initState(){super.initState();_refresh();}
   @override void didUpdateWidget(covariant MarbFilesPage old){
     super.didUpdateWidget(old);
-    if(old.context!=widget.context){_revision++;_folders=[];_items=[];_cursor=null;_query='';_search.clear();_status='';_mutating=false;_refresh();}
+    if(old.context!=widget.context){_revision++;_folders=[];_items=[];_selected=null;_cursor=null;_query='';_search.clear();_status='';_mutating=false;_refresh();}
   }
   @override void dispose(){_revision++;_search.dispose();super.dispose();}
   Future<void> _refresh({bool append=false})async{
     if(append&&(_cursor==null||_loading))return;
     final version=++_revision,ctx=widget.context,cursor=append?_cursor:null;
-    setState((){_loading=true;_error=null;if(!append){_items=[];_cursor=null;}});
+    setState((){_loading=true;_error=null;if(!append){_items=[];_selected=null;_cursor=null;}});
     try{
       final page=await MarbFilesClient(ctx).list(folder:_folder,query:_query,cursor:cursor);
       if(!mounted||version!=_revision)return;
@@ -87,7 +88,7 @@ class _MarbFilesPageState extends State<MarbFilesPage>{
     finally{if(mounted&&version==_revision)setState(()=>_loading=false);}
   }
   void _enter(MarbFileEntry e){if(_mutating)return;_folders=[..._folders,e];_query='';_search.clear();_refresh();}
-  void _back(){if(_mutating)return;_folders=_folders.sublist(0,_folders.length-1);_query='';_search.clear();_refresh();}
+  void _goTo(int depth){if(_mutating||depth<0||depth>_folders.length)return;_folders=_folders.sublist(0,depth);_query='';_search.clear();_refresh();}
   Future<void> _act(Future<void> Function(MarbFileOperations) work)async{
     final ops=widget.operations,ctx=widget.context;
     if(ops==null||_mutating)return;
@@ -108,33 +109,163 @@ class _MarbFilesPageState extends State<MarbFilesPage>{
     final value=name,folder=_folder;
     await _act((ops)=>entry==null?ops.mkdir(folder,value):ops.rename(entry,folder,value));
   }
-  @override Widget build(BuildContext context){
-    final ops=widget.operations,enabled=!_mutating;
-    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Row(children:[if(_folders.isNotEmpty)IconButton(onPressed:enabled?_back:null,icon:const Icon(Icons.arrow_back),tooltip:'Back'),
-        Expanded(child:Text('My files${_folders.map((x)=>' / ${x.name}').join()}',maxLines:2,overflow:TextOverflow.ellipsis)),
-        IconButton(onPressed:enabled?()=>_refresh():null,icon:const Icon(Icons.refresh),tooltip:'Refresh')]),
-      TextField(controller:_search,maxLength:256,enabled:enabled,decoration:const InputDecoration(labelText:'Search this folder',suffixIcon:Icon(Icons.search)),
-        onSubmitted:(value){_query=value.trim();_refresh();}),
-      if(ops!=null) Wrap(spacing:8,children:[
-        OutlinedButton(onPressed:enabled?()=>_name():null,child:const Text('New folder')),
-        OutlinedButton(onPressed:enabled?(){final ctx=widget.context;_act((o)=>o.pickAndUpload(_folder,(n,total){if(mounted&&widget.context==ctx)setState(()=>_status='Uploading $n / $total bytes');}));}:null,child:const Text('Upload'))]),
-      if(ops==null)const Text('File transfers and changes require the authenticated streaming connection.'),
-      if(_loading||_mutating)const LinearProgressIndicator(),
-      if(_status.isNotEmpty)Text(_status),
-      if(_error!=null)Text(_error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
-      if(!_loading&&_error==null&&_items.isEmpty)const Text('No files found.'),
-      Expanded(child:ListView.builder(itemCount:_items.length+( _cursor==null?0:1),itemBuilder:(context,i){
-        if(i==_items.length)return TextButton(onPressed:_loading||!enabled?null:()=>_refresh(append:true),child:const Text('Load more'));
-        final item=_items[i];
-        return ListTile(leading:Icon(item.directory?Icons.folder_outlined:Icons.insert_drive_file_outlined),
-          title:Text(item.name),subtitle:item.directory?null:Text('${item.sizeBytes} bytes'),
-          onTap:item.directory&&enabled?()=>_enter(item):null,
-          trailing:!item.directory&&ops!=null?Row(mainAxisSize:MainAxisSize.min,children:[
-            IconButton(onPressed:enabled?()=>_act((o)=>o.download(item)):null,icon:const Icon(Icons.download),tooltip:'Download'),
-            IconButton(onPressed:enabled&&_query.isEmpty?()=>_name(item):null,icon:const Icon(Icons.edit),tooltip:'Rename')]):null);
-      })),
-      const Text('Sharing, trash recovery and version history are not available in this build.')
+  void _upload(){
+    final ctx=widget.context,folder=_folder;
+    _act((o)=>o.pickAndUpload(folder,(n,total){
+      if(mounted&&widget.context==ctx)setState(()=>_status='Uploading ${_fileSize(n)} of ${_fileSize(total)}');
+    }));
+  }
+  String _fileSize(int bytes){
+    var n=bytes.toDouble(),i=0;const units=['B','KB','MB','GB','TB'];
+    while(n>=1000&&i<units.length-1){n/=1000;i++;}
+    return '${n.toStringAsFixed(i==0?0:1)} ${units[i]}';
+  }
+  String _description(MarbFileEntry item){
+    if(item.directory)return 'Folder';
+    final modified=item.modifiedAt;
+    return '${_fileSize(item.sizeBytes!)}${modified==null?'':' · ${MaterialLocalizations.of(context).formatShortDate(modified.toLocal())}'}';
+  }
+  IconData _fileIcon(MarbFileEntry item){
+    if(item.directory)return Icons.folder_rounded;
+    final extension=item.name.split('.').last.toLowerCase();
+    return switch(extension){
+      'jpg'||'jpeg'||'png'||'webp'||'heic'||'gif'||'avif'=>Icons.image_outlined,
+      'mp4'||'mkv'||'mov'||'webm'=>Icons.movie_outlined,
+      'mp3'||'wav'||'flac'||'m4a'||'ogg'=>Icons.audio_file_outlined,
+      'pdf'=>Icons.picture_as_pdf_outlined,
+      'zip'||'7z'||'tar'||'gz'=>Icons.inventory_2_outlined,
+      'doc'||'docx'||'txt'||'rtf'||'odt'=>Icons.description_outlined,
+      'xls'||'xlsx'||'csv'||'ods'=>Icons.table_chart_outlined,
+      'ppt'||'pptx'||'odp'=>Icons.slideshow_outlined,
+      _=>Icons.insert_drive_file_outlined,
+    };
+  }
+  Widget _icon(MarbFileEntry item,{double size=28}){
+    final scheme=Theme.of(context).colorScheme;
+    return Container(width:size+20,height:size+20,
+      decoration:BoxDecoration(color:scheme.surfaceContainerHigh,borderRadius:BorderRadius.circular(12)),
+      alignment:Alignment.center,child:Icon(_fileIcon(item),size:size,
+        color:item.directory?scheme.secondary:scheme.onSurfaceVariant));
+  }
+  void _open(MarbFileEntry item){
+    if(_mutating)return;
+    if(item.directory)_enter(item);else setState(()=>_selected=item);
+  }
+  Widget _breadcrumbs(){
+    final theme=Theme.of(context);
+    return SingleChildScrollView(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:12),
+      child:Row(children:[
+        TextButton.icon(onPressed:_mutating||_folders.isEmpty?null:()=>_goTo(0),
+          icon:const Icon(Icons.folder_outlined,size:18),label:Text('My Drive',style:theme.textTheme.titleMedium)),
+        for(var depth=1;depth<=_folders.length;depth++)...[
+          const Icon(Icons.chevron_right,size:18),
+          TextButton(onPressed:_mutating||depth==_folders.length?null:()=>_goTo(depth),
+            child:Text(_folders[depth-1].name,maxLines:1)),
+        ],
+      ]));
+  }
+  Widget _actions(MarbFileEntry item){
+    if(widget.operations==null||item.directory)return const SizedBox.shrink();
+    return PopupMenuButton<String>(tooltip:'File actions',enabled:!_mutating,
+      onSelected:(value){
+        if(!mounted||_mutating)return;
+        if(value=='download')_act((ops)=>ops.download(item));
+        if(value=='rename'&&_query.isEmpty)_name(item);
+      },
+      itemBuilder:(_)=>[
+        const PopupMenuItem(value:'download',child:ListTile(contentPadding:EdgeInsets.zero,
+          leading:Icon(Icons.download_outlined),title:Text('Save to device'))),
+        if(_query.isEmpty)const PopupMenuItem(value:'rename',child:ListTile(contentPadding:EdgeInsets.zero,
+          leading:Icon(Icons.edit_outlined),title:Text('Rename'))),
+      ]);
+  }
+  Widget _listItem(MarbFileEntry item)=>ListTile(
+    key:ValueKey('file:${item.id}'),contentPadding:const EdgeInsets.symmetric(horizontal:18,vertical:5),
+    leading:_icon(item),title:Text(item.name,maxLines:2,overflow:TextOverflow.ellipsis),
+    subtitle:Text(_description(item)),onTap:_mutating?null:()=>_open(item),
+    trailing:item.directory?const Icon(Icons.chevron_right):_actions(item));
+  Widget _gridItem(MarbFileEntry item){
+    final theme=Theme.of(context);
+    return Material(key:ValueKey('file:${item.id}'),color:theme.colorScheme.surfaceContainerLow,
+      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16),
+        side:BorderSide(color:theme.colorScheme.outlineVariant)),
+      clipBehavior:Clip.antiAlias,child:InkWell(onTap:_mutating?null:()=>_open(item),child:Padding(
+        padding:const EdgeInsets.all(10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Row(children:[_icon(item,size:24),const Spacer(),if(!item.directory&&widget.operations!=null)_actions(item)]),
+          const Spacer(),
+          Text(item.name,maxLines:2,overflow:TextOverflow.ellipsis,style:theme.textTheme.titleSmall),
+          const SizedBox(height:4),Text(_description(item),maxLines:1,overflow:TextOverflow.ellipsis,style:theme.textTheme.bodySmall),
+        ]))));
+  }
+  Widget _detail(MarbFileEntry item){
+    final theme=Theme.of(context);
+    return ListView(padding:const EdgeInsets.fromLTRB(20,8,20,24),children:[
+      Align(alignment:Alignment.centerLeft,child:TextButton.icon(onPressed:()=>setState(()=>_selected=null),
+        icon:const Icon(Icons.arrow_back),label:const Text('Back to files'))),
+      const SizedBox(height:24),Center(child:_icon(item,size:64)),const SizedBox(height:24),
+      Text(item.name,textAlign:TextAlign.center,style:theme.textTheme.headlineSmall),
+      const SizedBox(height:8),Text(_description(item),textAlign:TextAlign.center,style:theme.textTheme.bodyMedium),
+      const SizedBox(height:24),
+      if(widget.operations!=null)...[
+        FilledButton.icon(onPressed:_mutating?null:()=>_act((o)=>o.download(item)),
+          icon:const Icon(Icons.download_outlined),label:const Text('Save to device')),
+        if(_query.isEmpty)OutlinedButton.icon(onPressed:_mutating?null:()=>_name(item),
+          icon:const Icon(Icons.edit_outlined),label:const Text('Rename')),
+      ],
+      const SizedBox(height:10),
+      const Text('File previews are not available for this item in this build.',textAlign:TextAlign.center),
+      if(_error!=null)Text(_error!,style:TextStyle(color:theme.colorScheme.error)),
+      if(_mutating)const LinearProgressIndicator(),
     ]);
+  }
+  @override Widget build(BuildContext context){
+    final selected=_selected;
+    if(selected!=null)return _detail(selected);
+    final theme=Theme.of(context),ops=widget.operations,enabled=!_mutating;
+    final grid=_grid&&MediaQuery.textScalerOf(context).scale(1)<1.35;
+    return RefreshIndicator(onRefresh:()=>_refresh(),child:CustomScrollView(
+      physics:const AlwaysScrollableScrollPhysics(),slivers:[
+        SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.fromLTRB(16,8,16,12),child:TextField(
+          controller:_search,maxLength:256,enabled:enabled,textInputAction:TextInputAction.search,
+          decoration:InputDecoration(hintText:'Search your files',counterText:'',prefixIcon:const Icon(Icons.search),
+            suffixIcon:IconButton(tooltip:'Clear search',onPressed:enabled?(){_search.clear();_query='';_refresh();}:null,icon:const Icon(Icons.close))),
+          onSubmitted:(value){_query=value.trim();_refresh();}))),
+        SliverToBoxAdapter(child:_breadcrumbs()),
+        SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.fromLTRB(16,4,16,12),child:Wrap(
+          spacing:10,runSpacing:8,crossAxisAlignment:WrapCrossAlignment.center,children:[
+            if(ops!=null)...[
+              FilledButton.icon(onPressed:enabled?_upload:null,icon:const Icon(Icons.upload_outlined),label:const Text('Upload')),
+              OutlinedButton.icon(onPressed:enabled?()=>_name():null,icon:const Icon(Icons.create_new_folder_outlined),label:const Text('New folder')),
+            ],
+            IconButton(tooltip:'Refresh files',onPressed:enabled?()=>_refresh():null,icon:const Icon(Icons.refresh)),
+            if(MediaQuery.textScalerOf(context).scale(1)<1.35)IconButton(
+              tooltip:grid?'List view':'Grid view',onPressed:()=>setState(()=>_grid=!_grid),
+              icon:Icon(grid?Icons.view_list_outlined:Icons.grid_view_outlined)),
+          ]))),
+        if(ops==null)const SliverToBoxAdapter(child:Padding(padding:EdgeInsets.symmetric(horizontal:18,vertical:8),
+          child:Text('Browsing only. File changes need an active transfer connection.'))),
+        if(_loading||_mutating)const SliverToBoxAdapter(child:LinearProgressIndicator()),
+        if(_status.isNotEmpty)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),child:Text(_status))),
+        if(_error!=null)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(18),
+          child:Text(_error!,style:TextStyle(color:theme.colorScheme.error)))),
+        if(!_loading&&_error==null&&_items.isEmpty)SliverToBoxAdapter(child:Padding(
+          padding:const EdgeInsets.fromLTRB(28,56,28,24),child:Column(children:[
+            Icon(_query.isEmpty?Icons.folder_open_outlined:Icons.search_off,size:64,color:theme.colorScheme.onSurfaceVariant),
+            const SizedBox(height:16),Text(_query.isEmpty?'Nothing here yet':'No matching files',
+              textAlign:TextAlign.center,style:theme.textTheme.headlineSmall),
+            const SizedBox(height:8),Text(_query.isEmpty?'Add a file or create a folder to get organized.':
+              'Try a different filename or return to your files.',textAlign:TextAlign.center),
+            if(ops!=null&&_query.isEmpty)...[const SizedBox(height:18),OutlinedButton(onPressed:enabled?_upload:null,child:const Text('Add your first file'))],
+          ]))),
+        if(grid)SliverPadding(padding:const EdgeInsets.symmetric(horizontal:16),sliver:SliverGrid(
+          gridDelegate:const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent:240,
+            mainAxisExtent:154,crossAxisSpacing:10,mainAxisSpacing:10),
+          delegate:SliverChildBuilderDelegate((_,i)=>_gridItem(_items[i]),childCount:_items.length)))
+        else SliverList(delegate:SliverChildBuilderDelegate((_,i)=>_listItem(_items[i]),childCount:_items.length)),
+        if(_cursor!=null)SliverToBoxAdapter(child:Padding(padding:const EdgeInsets.all(16),
+          child:OutlinedButton(onPressed:_loading||!enabled?null:()=>_refresh(append:true),child:const Text('Load more files')))),
+        const SliverToBoxAdapter(child:SizedBox(height:24)),
+      ],
+    ));
   }
 }
