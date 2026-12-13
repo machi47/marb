@@ -19,6 +19,69 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
     }
 
     [Fact]
+    public async Task Runtime_role_has_exact_dml_and_read_only_migration_verification()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct=timeout.Token;
+        var manifest=new[]{MigrationRunner.CoreMigration(),MigrationRunner.IdempotencyMigration(),
+            new DatabaseMigration("fixture.z-parent","CREATE TABLE marb_core.fixture_parent(id integer PRIMARY KEY)",["core.001"]),
+            new DatabaseMigration("fixture.a-child","CREATE TABLE marb_core.fixture_child(parent_id integer REFERENCES marb_core.fixture_parent(id))",["fixture.z-parent"])};
+        var runner=new MigrationRunner(fixture.Db);
+        await runner.ApplyAsync(manifest,ct);
+        Guid id;
+        await using(var cmd=fixture.Db.CreateCommand("SELECT id FROM marb_core.server_identity WHERE singleton=true"))
+            id=(Guid)(await cmd.ExecuteScalarAsync(ct))!;
+        Assert.Equal(id,await runner.ApplyVerifiedAsync(manifest,false,id,ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>runner.ApplyVerifiedAsync(manifest,true,null,ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>runner.ApplyVerifiedAsync(manifest,false,Guid.NewGuid(),ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>runner.VerifyRuntimeAsync(manifest.Take(2),id,ct));
+        var role="marb_core_test_"+Guid.NewGuid().ToString("N");
+        var password=Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
+        // Only on the explicitly disposable fixture; identifiers/secret are synthetic hex.
+        await using(var create=fixture.Db.CreateCommand($"CREATE ROLE {role} LOGIN PASSWORD '{password}'"))
+            await create.ExecuteNonQueryAsync(ct);
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>CoreDatabasePrivileges.GrantAsync(fixture.Db,Guid.NewGuid(),role,ct));
+            await CoreDatabasePrivileges.GrantAsync(fixture.Db,id,role,ct);
+            await CoreDatabasePrivileges.GrantAsync(fixture.Db,id,role,ct);
+            var config=new Npgsql.NpgsqlConnectionStringBuilder(fixture.Connection){Username=role,Password=password,Pooling=false};
+            await using(var runtime=Npgsql.NpgsqlDataSource.Create(config.ConnectionString))
+            {
+                await CoreDatabasePrivileges.VerifyRuntimeAsync(runtime,id,ct);
+                Assert.Equal(id,await new MigrationRunner(runtime).VerifyRuntimeAsync(manifest,id,ct));
+                var scope=Scope();
+                var queue=new PostgresJobQueue(runtime);
+                var type="fixture.runtime."+Guid.NewGuid().ToString("N");
+                var job=await queue.EnqueueAsync(Request(scope,type),ct);
+                var lease=await queue.TryLeaseAsync(Guid.NewGuid(),[type],TimeSpan.FromMinutes(1),ct);
+                Assert.NotNull(lease);Assert.Equal(job.Id,lease.Job.Id);
+                Assert.True(await queue.CompleteAsync(lease,new(LeaseOutcome.Succeeded),ct));
+                var catalog=new PostgresAssetCatalog(runtime);
+                await catalog.RegisterAsync(new(scope,"photo","fixture","runtime-reference",10,"ready"),ct);
+                var ledger=new PostgresIdempotencyStore(runtime);
+                var claim=await ledger.BeginAsync(new(scope,Guid.NewGuid(),"fixture.runtime","request",new string('A',64)),TimeSpan.FromMinutes(1),ct);
+                Assert.Equal(IdempotencyState.Acquired,claim.State);
+                Assert.True(await ledger.CompleteAsync(claim.Lease!,new(200,"{}"),ct));
+                foreach(var sql in new[]{"CREATE TABLE marb_core.must_not_exist(id integer)",
+                    "UPDATE marb_core.server_identity SET id=id","DELETE FROM marb_core.jobs WHERE false",
+                    "UPDATE marb_core.schema_migrations SET sha256=sha256"})
+                {
+                    await using var denied=runtime.CreateCommand(sql);
+                    var error=await Assert.ThrowsAsync<Npgsql.PostgresException>(()=>denied.ExecuteNonQueryAsync(ct));
+                    Assert.Equal("42501",error.SqlState);
+                }
+            }
+        }
+        finally
+        {
+            using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await using var drop=fixture.Db.CreateCommand($"DROP OWNED BY {role}; DROP ROLE {role}");
+            await drop.ExecuteNonQueryAsync(cleanup.Token);
+        }
+    }
+
+    [Fact]
     public async Task Migration_dependencies_and_checksum_rejection()
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));

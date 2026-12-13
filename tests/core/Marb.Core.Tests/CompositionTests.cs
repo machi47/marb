@@ -10,6 +10,17 @@ public sealed class CompositionTests
         new ConfigurationBuilder().AddInMemoryCollection(entries.ToDictionary(e=>e.Key,e=>(string?)e.Value)).Build();
 
     [Fact]
+    public void Runtime_only_mode_refuses_missing_uuid_and_migration_credentials()
+    {
+        Assert.Throws<InvalidOperationException>(()=>DatabaseRuntimeMode.Read(Config(("Marb:Database:RuntimeOnly","true"))));
+        var id=Guid.NewGuid().ToString("D");
+        Assert.Throws<InvalidOperationException>(()=>DatabaseRuntimeMode.Read(Config(
+            ("Marb:Database:RuntimeOnly","true"),("Marb:Database:ExpectedServerId",id),("ConnectionStrings:MarbMigrations","synthetic"))));
+        var valid=DatabaseRuntimeMode.Read(Config(("Marb:Database:RuntimeOnly","true"),("Marb:Database:ExpectedServerId",id)));
+        Assert.True(valid.RuntimeOnly);Assert.Equal(Guid.Parse(id),valid.ExpectedServerId);
+    }
+
+    [Fact]
     public void Unknown_module_setting_fails_closed() =>
         Assert.Throws<InvalidOperationException>(()=>BuiltInModules.Create(Config(("Marb:Modules:typo","true"))));
 

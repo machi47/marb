@@ -8,8 +8,11 @@ using Microsoft.OpenApi;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 
+if(args.Length>0 && args[0] is "db-migrate" or "db-grants")
+    return await CoreDatabaseOperator.RunAsync(args);
 var app = Program.Build(args);
 await app.RunAsync();
+return 0;
 
 public partial class Program
 {
@@ -35,6 +38,8 @@ public partial class Program
         var connection = builder.Configuration.GetConnectionString("Marb");
         if (string.IsNullOrWhiteSpace(connection))
             throw new InvalidOperationException("ConnectionStrings:Marb is required.");
+        var databaseMode=DatabaseRuntimeMode.Read(builder.Configuration);
+        builder.Services.AddSingleton(databaseMode);
         builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connection));
         builder.Services.AddSingleton<CoreRuntime>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<CoreRuntime>());
@@ -111,7 +116,7 @@ public partial class Program
         {
             if(ctx.GetEndpoint()?.Metadata.GetMetadata<MarbApiRouteMetadata>() is not null)
             {
-                if(!ctx.RequestServices.GetRequiredService<CoreRuntime>().Ready)
+                if(!await ctx.RequestServices.GetRequiredService<CoreRuntime>().ProbeAsync(ctx.RequestAborted))
                     throw new MarbException(503,"core_not_ready","Core persistence is not ready.");
                 await ModuleComposition.CheckIdentityAsync(ctx);
             }

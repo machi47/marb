@@ -1,3 +1,4 @@
+using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using Npgsql;
@@ -20,7 +21,7 @@ public sealed class MigrationRunner(NpgsqlDataSource dataSource)
         return new(id, reader.ReadToEnd());
     }
 
-    public async Task ApplyAsync(IEnumerable<DatabaseMigration> migrations, CancellationToken ct)
+    private static IReadOnlyList<DatabaseMigration> Order(IEnumerable<DatabaseMigration> migrations)
     {
         var manifest=new Dictionary<string,DatabaseMigration>(StringComparer.Ordinal);
         foreach(var migration in migrations)
@@ -48,10 +49,41 @@ public sealed class MigrationRunner(NpgsqlDataSource dataSource)
             if(next is null) throw new InvalidOperationException("Missing or cyclic migration dependency.");
             ordered.Add(next);complete.Add(next.Id);
         }
+        return ordered;
+    }
+    private static string Hash(DatabaseMigration migration)=>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(migration.Sql)));
+
+    // Backward-compatible managed development mode.
+    public async Task ApplyAsync(IEnumerable<DatabaseMigration> migrations,CancellationToken ct)=>
+        _=await ApplyCoreAsync(migrations,false,null,false,ct);
+
+    // Host-local operator: explicit fresh database or exact existing server UUID.
+    // Validate under the SAME transaction advisory lock before any DDL.
+    public Task<Guid> ApplyVerifiedAsync(IEnumerable<DatabaseMigration> migrations,bool requireFresh,
+        Guid? expectedServerId,CancellationToken ct)
+    {
+        if(requireFresh==expectedServerId.HasValue || expectedServerId==Guid.Empty)
+            throw new ArgumentException("Select a fresh database or an exact server identity.");
+        return ApplyCoreAsync(migrations,requireFresh,expectedServerId,true,ct);
+    }
+    private async Task<Guid> ApplyCoreAsync(IEnumerable<DatabaseMigration> migrations,bool requireFresh,
+        Guid? expectedServerId,bool strict,CancellationToken ct)
+    {
+        var ordered=Order(migrations);
         await using var conn = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
+        await using(var gate=new NpgsqlCommand("SELECT pg_advisory_xact_lock(742083190123)",conn,tx){CommandTimeout=60})
+            await gate.ExecuteNonQueryAsync(ct);
+        if(requireFresh)
+        {
+            await using var absent=new NpgsqlCommand("SELECT to_regnamespace('marb_core') IS NULL",conn,tx);
+            if(await absent.ExecuteScalarAsync(ct) is not true)
+                throw new InvalidOperationException("Fresh database already contains Marb core schema.");
+        }
+        if(expectedServerId.HasValue && await ReadIdentityAsync(conn,tx,ct)!=expectedServerId.Value)
+            throw new InvalidOperationException("Database server identity does not match.");
         await using (var setup = new NpgsqlCommand("""
-            SELECT pg_advisory_xact_lock(742083190123);
             CREATE SCHEMA IF NOT EXISTS marb_core;
             CREATE TABLE IF NOT EXISTS marb_core.schema_migrations (
                 id text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -59,9 +91,16 @@ public sealed class MigrationRunner(NpgsqlDataSource dataSource)
             """, conn, tx) { CommandTimeout = 60 })
             await setup.ExecuteNonQueryAsync(ct);
 
+        if(strict)
+        {
+            var applied=await ReadAppliedAsync(conn,tx,ct);
+            var known=ordered.ToDictionary(x=>x.Id,StringComparer.Ordinal);
+            if(applied.Any(x=>!known.TryGetValue(x.Key,out var script)||Hash(script)!=x.Value))
+                throw new InvalidOperationException("Database contains an unknown or changed migration.");
+        }
         foreach (var migration in ordered)
         {
-            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(migration.Sql)));
+            var hash = Hash(migration);
             await using var existing = new NpgsqlCommand(
                 "SELECT sha256 FROM marb_core.schema_migrations WHERE id=@id", conn, tx);
             existing.Parameters.AddWithValue("id", migration.Id);
@@ -87,6 +126,45 @@ public sealed class MigrationRunner(NpgsqlDataSource dataSource)
             identity.Parameters.AddWithValue("id", Guid.NewGuid());
             await identity.ExecuteNonQueryAsync(ct);
         }
+        var id=await ReadIdentityAsync(conn,tx,ct);
         await tx.CommitAsync(ct);
+        return id;
+    }
+
+    /// Runtime-only startup: exact checksum manifest, read-only transaction and
+    /// stable server identity. No DDL, INSERT, or migration credential required.
+    public async Task<Guid> VerifyRuntimeAsync(IEnumerable<DatabaseMigration> migrations,Guid expectedServerId,CancellationToken ct)
+    {
+        if(expectedServerId==Guid.Empty) throw new ArgumentException("Expected server identity is required.");
+        var expected=Order(migrations).ToDictionary(x=>x.Id,Hash,StringComparer.Ordinal);
+        await using var conn=await dataSource.OpenConnectionAsync(ct);
+        await using var tx=await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
+        await using(var readOnly=new NpgsqlCommand("SET TRANSACTION READ ONLY",conn,tx))
+            await readOnly.ExecuteNonQueryAsync(ct);
+        var applied=await ReadAppliedAsync(conn,tx,ct);
+        if(applied.Count!=expected.Count || applied.Any(x=>!expected.TryGetValue(x.Key,out var hash)||hash!=x.Value))
+            throw new InvalidOperationException("Database migration manifest does not match the executable.");
+        var id=await ReadIdentityAsync(conn,tx,ct);
+        if(id!=expectedServerId) throw new InvalidOperationException("Database server identity does not match.");
+        await tx.CommitAsync(ct);
+        return id;
+    }
+    internal static async Task<Guid> ReadIdentityAsync(NpgsqlConnection conn,NpgsqlTransaction? tx,CancellationToken ct)
+    {
+        await using var cmd=new NpgsqlCommand("SELECT id FROM marb_core.server_identity WHERE singleton=true",conn,tx);
+        return await cmd.ExecuteScalarAsync(ct) is Guid id && id!=Guid.Empty?id:
+            throw new InvalidOperationException("Core server identity is missing.");
+    }
+    private static async Task<Dictionary<string,string>> ReadAppliedAsync(NpgsqlConnection conn,NpgsqlTransaction tx,CancellationToken ct)
+    {
+        await using var cmd=new NpgsqlCommand("SELECT id,sha256 FROM marb_core.schema_migrations",conn,tx);
+        await using var rows=await cmd.ExecuteReaderAsync(ct);
+        var applied=new Dictionary<string,string>(StringComparer.Ordinal);
+        while(await rows.ReadAsync(ct))
+        {
+            if(applied.Count>=10000) throw new InvalidOperationException("Migration manifest exceeds its safety limit.");
+            applied.Add(rows.GetString(0),rows.GetString(1));
+        }
+        return applied;
     }
 }
