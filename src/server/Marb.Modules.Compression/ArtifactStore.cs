@@ -143,7 +143,7 @@ public sealed class CompressionArtifactStore
     /// Internal provider read; caller MUST already have authorized the exact asset/scope and
     /// verified that the catalog committed this reference. It is not an HTTP path.
     public async Task<Stream> OpenCommittedAsync(string reference, OwnerScope scope, Guid jobId,
-        string expectedHash, long expectedBytes, CancellationToken ct)
+        string expectedHash, long expectedBytes, CancellationToken ct, Guid? expectedOriginalId = null)
     {
         const string prefix = "compression:v1:";
         if (!reference.StartsWith(prefix, StringComparison.Ordinal) ||
@@ -153,15 +153,21 @@ public sealed class CompressionArtifactStore
         if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
             throw new CompressionFailure("artifact_validation_failed");
         string meta = Path.Combine(dir, "manifest.json");
+        if ((File.GetAttributes(meta) & FileAttributes.ReparsePoint) != 0)
+            throw new CompressionFailure("artifact_validation_failed");
         await using var input = BoundedIo.OpenRead(meta);
         using var memory = new MemoryStream();
         await BoundedIo.CopyAsync(input, memory, MetadataBudget, ct);
         var manifest = JsonSerializer.Deserialize<StoredManifest>(memory.ToArray(), Json);
         if (manifest is null || manifest.ObjectId != objectId || manifest.Scope != scope || manifest.JobId != jobId ||
-            manifest.Receipt.OutputBytes != expectedBytes ||
+            (expectedOriginalId.HasValue && manifest.OriginalAssetId != expectedOriginalId.Value) ||
+            manifest.Receipt is null || manifest.Receipt.OutputBytes != expectedBytes ||
             !BoundedIo.SameHash(manifest.Receipt.OutputSha256, expectedHash))
             throw new CompressionFailure("artifact_validation_failed");
-        var payload = BoundedIo.OpenRead(Path.Combine(dir, FileName(manifest.Receipt.Mode)));
+        string payloadPath = Path.Combine(dir, FileName(manifest.Receipt.Mode));
+        if ((File.GetAttributes(payloadPath) & FileAttributes.ReparsePoint) != 0)
+            throw new CompressionFailure("artifact_validation_failed");
+        var payload = BoundedIo.OpenRead(payloadPath);
         try
         {
             if (payload.Length != expectedBytes ||

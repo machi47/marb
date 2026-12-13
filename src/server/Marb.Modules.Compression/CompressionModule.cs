@@ -41,6 +41,7 @@ public sealed class CompressionModule : IMarbModule
         group.MapGet("/capabilities", (HttpContext http) => Results.Ok(ReadCapabilities(http.RequestServices)));
         group.MapPost("/jobs", AdmitAsync);
         group.MapGet("/jobs/{jobId:guid}/result", ResultAsync);
+        group.MapGet("/jobs/{jobId:guid}/artifact", DownloadAsync);
         // Shared /api/v1/jobs handles scoped status and cancellation, not a rival job API.
     }
 
@@ -53,13 +54,27 @@ public sealed class CompressionModule : IMarbModule
             ? null : new NativeCodec(new(runner, pins, limits), limits);
     }
 
+    // Source providers are optional; no default path-based reader is registered.
+    // Composition may register a full ICompressionSource or individual owned readers.
+    internal static ICompressionSource? ResolveSource(IServiceProvider sp)
+    {
+        var source = sp.GetService<ICompressionSource>();
+        if (source is not null) return source;
+        var readers = sp.GetServices<ICompressionProviderSource>().ToArray();
+        var catalog = sp.GetService<IAssetCatalog>();
+        var resolver = sp.GetService<IProviderAssetResolver>();
+        var authorizer = sp.GetService<IResourceAuthorizer>();
+        return readers.Length == 0 || catalog is null || resolver is null || authorizer is null
+            ? null : new CatalogCompressionSource(catalog, resolver, authorizer, readers);
+    }
+
     public static CompressionCapabilities ReadCapabilities(IServiceProvider sp)
     {
         var limits = sp.GetRequiredService<ProcessingLimits>();
         var storage = sp.GetRequiredService<CompressionStorageOptions>();
         bool catalog = sp.GetService<IAssetCatalog>() is not null;
         bool integration = catalog && sp.GetService<ICompressionCoordinator>() is not null &&
-            sp.GetService<ICompressionSource>() is not null && sp.GetService<IJobQueue>() is not null &&
+            ResolveSource(sp) is not null && sp.GetService<IJobQueue>() is not null &&
             sp.GetService<IQuotaReservations>() is not null && sp.GetService<IWorkloadPolicy>() is not null &&
             sp.GetService<ICompressionWorkloadSignal>() is not null && !string.IsNullOrWhiteSpace(storage.RootPath) &&
             Directory.Exists(storage.RootPath);
@@ -126,7 +141,7 @@ public sealed class CompressionModule : IMarbModule
         Guid householdId, ScopeKind kind, Guid scopeId)
     {
         var scope = new OwnerScope(householdId, kind, scopeId);
-        await ModuleComposition.RequireScopeAsync(http, scope, CompressionOperations.Read, jobId);
+        await ModuleComposition.RequireScopeAsync(http, scope, "jobs.read", jobId);
         var sp = http.RequestServices;
         var coordinator = sp.GetService<ICompressionCoordinator>() ??
             throw new MarbException(503, "compression_unavailable", "Compression is unavailable.");
@@ -136,12 +151,94 @@ public sealed class CompressionModule : IMarbModule
         if (job is null || job.Type != CompressionOperations.JobType || job.OwnerScope != scope)
             throw new MarbException(404, "job_not_found", "Compression job not found.");
         var result = await coordinator.GetCommittedAsync(scope, jobId, http.RequestAborted);
-        if (result is null) return Results.Json(new { job, result = (CompressionResult?)null },
-            statusCode: job.State == JobState.Succeeded ? 503 : 200);
+        // Never expose a committed derivative while the core queue reports a nonterminal
+        // or cancelled job. Such disagreement is a reconciliation fault, not success.
+        if (result is null || job.State != JobState.Succeeded)
+        {
+            if (result is not null || job.State == JobState.Succeeded)
+                throw new MarbException(503, "compression_reconciliation_required", "Compression result is being reconciled.");
+            return Results.Ok(new { job, result = (CompressionResult?)null });
+        }
+        ValidateResult(result, jobId);
         // A job reference alone does not grant access to a source/derivative.
         await ModuleComposition.RequireScopeAsync(http, scope, CompressionOperations.Read, result.OriginalAssetId);
         await ModuleComposition.RequireScopeAsync(http, scope, CompressionOperations.Read, result.DerivativeAssetId);
+        http.Response.Headers["Cache-Control"] = "private, no-store";
         return Results.Ok(new { job, result });
+    }
+
+    private static async Task<IResult> DownloadAsync(HttpContext http, Guid jobId,
+        Guid householdId, ScopeKind kind, Guid scopeId)
+    {
+        var scope = new OwnerScope(householdId, kind, scopeId);
+        await ModuleComposition.RequireScopeAsync(http, scope, "jobs.read", jobId);
+        var sp = http.RequestServices;
+        var queue = sp.GetService<IJobQueue>() ??
+            throw new MarbException(503, "jobs_unavailable", "Jobs are unavailable.");
+        var coordinator = sp.GetService<ICompressionCoordinator>() ??
+            throw new MarbException(503, "compression_unavailable", "Compression is unavailable.");
+        var job = await queue.GetAsync(scope, jobId, http.RequestAborted);
+        if (job is null || job.OwnerScope != scope || job.Type != CompressionOperations.JobType)
+            throw new MarbException(404, "job_not_found", "Compression job not found.");
+        if (job.State != JobState.Succeeded)
+            throw new MarbException(409, "compression_not_ready", "Compression result is not ready.");
+        var result = await coordinator.GetCommittedAsync(scope, jobId, http.RequestAborted) ??
+            throw new MarbException(503, "compression_reconciliation_required", "Compression result is being reconciled.");
+        ValidateResult(result, jobId);
+        await ModuleComposition.RequireScopeAsync(http, scope, CompressionOperations.Read, result.OriginalAssetId);
+        await ModuleComposition.RequireScopeAsync(http, scope, CompressionOperations.Read, result.DerivativeAssetId);
+        var catalog = sp.GetService<IAssetCatalog>() ??
+            throw new MarbException(503, "catalog_unavailable", "Asset catalog is unavailable.");
+        var resolver = sp.GetService<IProviderAssetResolver>() ??
+            throw new MarbException(503, "compression_unavailable", "Compression storage is unavailable.");
+        var asset = await catalog.GetAsync(scope, result.DerivativeAssetId, http.RequestAborted);
+        if (asset is null || asset.OwnerScope != scope || asset.Provider != CompressionOperations.Provider ||
+            asset.State != "ready" || asset.LogicalSizeBytes != result.Receipt.OutputBytes ||
+            asset.ContentHash is null || !BoundedIo.SameHash(asset.ContentHash, result.Receipt.OutputSha256))
+            throw new MarbException(503, "compression_reconciliation_required", "Compression result is being reconciled.");
+        var reference = await resolver.ResolveAsync(scope, asset.Id, CompressionOperations.Provider, http.RequestAborted);
+        if (reference is null)
+            throw new MarbException(503, "compression_reconciliation_required", "Compression result is being reconciled.");
+        Stream? stream = null;
+        try
+        {
+            var store = new CompressionArtifactStore(sp.GetRequiredService<CompressionStorageOptions>());
+            stream = await store.OpenCommittedAsync(reference, scope, jobId, result.Receipt.OutputSha256,
+                result.Receipt.OutputBytes, http.RequestAborted, result.OriginalAssetId);
+            http.Response.Headers["Cache-Control"] = "private, no-store";
+            http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            // ASP.NET owns and disposes the returned stream. Range reads use the verified
+            // immutable file; no provider paths, executable arguments or original mutation.
+            return Results.File(stream, "application/octet-stream",
+                fileDownloadName: CompressionArtifactStore.FileName(result.Receipt.Mode),
+                lastModified: result.Receipt.OriginalModifiedUtc,
+                entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue(
+                    "\"" + result.Receipt.OutputSha256.ToLowerInvariant() + "\""),
+                enableRangeProcessing: true);
+        }
+        catch (Exception e) when (e is CompressionFailure or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            if (stream is not null) await stream.DisposeAsync();
+            throw new MarbException(503, "artifact_unavailable", "The verified derivative could not be opened.");
+        }
+        catch
+        {
+            if (stream is not null) await stream.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static void ValidateResult(CompressionResult result, Guid jobId)
+    {
+        if (result.JobId != jobId || result.OriginalAssetId == Guid.Empty || result.DerivativeAssetId == Guid.Empty ||
+            result.OriginalAssetId == result.DerivativeAssetId || !result.OriginalRetained ||
+            result.Receipt is null || result.Receipt.Mode == CompressionMode.PreserveOriginal ||
+            !Enum.IsDefined(result.Receipt.Mode) || result.Receipt.InputBytes <= 0 || result.Receipt.OutputBytes <= 0 ||
+            !BoundedIo.IsSha256(result.Receipt.InputSha256) || !BoundedIo.IsSha256(result.Receipt.OutputSha256) ||
+            (result.Receipt.Mode == CompressionMode.ReversibleArchive &&
+             (!result.Receipt.ExactByteRestorationVerified || result.Receipt.OutputBytes >= result.Receipt.InputBytes)) ||
+            (result.Receipt.Mode == CompressionMode.PixelLossless && !result.Receipt.ExactPixelsVerified))
+            throw new MarbException(503, "compression_reconciliation_required", "Compression result is being reconciled.");
     }
 }
 

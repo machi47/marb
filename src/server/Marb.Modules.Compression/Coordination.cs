@@ -5,6 +5,7 @@ namespace Marb.Modules.Compression;
 
 public static class CompressionOperations
 {
+    public const string Provider = "compression";
     public const string JobType = "compression.prepare";
     public const string Create = "compression.create";
     public const string Read = "compression.read";
@@ -26,12 +27,16 @@ public enum RecoveryDecision { ActiveOrUnknown, Abandoned, Committed }
 /// a trusted hash, length, original UTC timestamp, and paired-asset classification.
 public interface ICompressionSource
 {
-    Task<SourceSnapshot> OpenAsync(OwnerScope scope, Guid assetId, long expectedVersion,
+    Task<SourceSnapshot> OpenAsync(Principal actor, OwnerScope scope, Guid assetId, long expectedVersion,
         CancellationToken ct);
 }
-public sealed record SourceSnapshot(Stream Content, OriginalInfo Info) : IAsyncDisposable
+public sealed record SourceSnapshot(Stream Content, OriginalInfo Info, IAsyncDisposable? Owner = null) : IAsyncDisposable
 {
-    public ValueTask DisposeAsync() => Content.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        try { await Content.DisposeAsync(); }
+        finally { if (Owner is not null && !ReferenceEquals(Content, Owner)) await Owner.DisposeAsync(); }
+    }
 }
 
 /// The host must read the authoritative current gaming/thermal/disk policy without acquiring

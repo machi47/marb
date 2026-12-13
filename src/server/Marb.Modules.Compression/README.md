@@ -57,3 +57,21 @@ Generic unregistered encoder SEI may be regenerated; unknown specialized frame s
 is rejected. The source original is always retained. HDR, rotations, unknown metadata, paired transforms, unsupported
 geometry, and timing/metadata changes fail without touching originals. No JPEG/HEIC savings
 claim; reversible Brotli rejects non-savings. No destructive replacement, no source deletion.
+
+## Continuation: source and derivative seams
+
+Provider-owned readers may register ICompressionProviderSource (one per approved provider);
+CatalogCompressionSource checks actual scope, source version/hash, current compression.create
+and provider-specific read permission, resolves the internal reference via lane 01's
+IProviderAssetResolver, validates the returned immutable snapshot and rechecks catalog and
+authorization. It passes the actual original requesting actor (empty permissions; lane 08
+checks real session/user/device), not a synthetic admin. Providers must still implement their
+own original reader and paired classification. ICompressionSource.OpenAsync now takes that
+actor, and SourceSnapshot optionally owns a disposable provider response.
+
+GET /api/v1/compression/jobs/{jobId}/artifact?householdId=...&kind=...&scopeId=...:
+only a Succeeded shared job plus matching committed receipt, separately authorized source
+and derivative, matching ready compression catalog asset and resolved provider reference
+can return verified immutable bytes. Attachment, no-store/nosniff, SHA-256 ETag, byte ranges.
+No publicly exposed filesystem path. Provider identifier is exactly "compression". A mismatch
+between committed result and shared terminal state returns 503 instead of publishing early.

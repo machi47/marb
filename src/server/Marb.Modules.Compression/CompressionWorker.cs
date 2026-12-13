@@ -47,7 +47,7 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
         await using var scope = scopes.CreateAsyncScope();
         var sp = scope.ServiceProvider;
         var coordinator = sp.GetService<ICompressionCoordinator>();
-        var source = sp.GetService<ICompressionSource>();
+        var source = CompressionModule.ResolveSource(sp);
         var queue = sp.GetService<IJobQueue>();
         var workload = sp.GetService<IWorkloadPolicy>();
         var signal = sp.GetService<ICompressionWorkloadSignal>();
@@ -133,7 +133,7 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
     {
         CompressionAttempt? attempt = null;
         AttemptIntent? intent = null;
-        bool committed = false, commitStarted = false;
+        bool committed = false, commitStarted = false, writerQuiescenceUnknown = false;
         var outcome = new JobCompletion(LeaseOutcome.Retry, "compression_interrupted", TimeSpan.FromSeconds(30));
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         using var heartbeatStop = new CancellationTokenSource();
@@ -167,7 +167,9 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
             ValidateBudget(budget, lease.Job.OwnerScope, temporary, payload.Policy.MaxOutputBytes + CompressionArtifactStore.MetadataBudget, lifetime);
             attempt = await store.BeginAsync(lease, budget, operation.Token);
             intent = attempt.Intent;
-            await using (var snapshot = await sources.OpenAsync(lease.Job.OwnerScope, payload.AssetId,
+            var actor = new Principal(payload.RequestingUserId, lease.Job.OwnerScope.HouseholdId,
+                payload.RequestingDeviceId, [], payload.RequestingSessionId);
+            await using (var snapshot = await sources.OpenAsync(actor, lease.Job.OwnerScope, payload.AssetId,
                 payload.AssetVersion, operation.Token))
             {
                 if (snapshot.Info.Bytes != payload.SourceBytes ||
@@ -200,6 +202,7 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
         }
         catch (CompressionFailure e)
         {
+            writerQuiescenceUnknown = e.Code == "native_cleanup_failed";
             bool retry = e.Code is "lease_lost" or "native_timeout" or "processing_timeout" or "native_cleanup_failed";
             outcome = new(retry ? LeaseOutcome.Retry : LeaseOutcome.Failed, e.Code,
                 retry ? TimeSpan.FromMinutes(1) : null);
@@ -219,7 +222,7 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             // An ambiguous commit may have succeeded. Preserve its sealed object and journal;
             // next reconciliation resolves the outcome before deleting or releasing quota.
-            if (intent is not null && (!commitStarted || committed))
+            if (intent is not null && !writerQuiescenceUnknown && (!commitStarted || committed))
             {
                 try { await CleanupAsync(store, coordinator, intent, committed, cleanup.Token); }
                 catch (Exception e) { log.LogWarning("Compression cleanup deferred ({ErrorType})", e.GetType().Name); }
