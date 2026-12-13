@@ -31,8 +31,11 @@ public sealed class CompressionModule : IMarbModule
         services.TryAddSingleton<CompressionCapabilitySnapshot>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(CompressionPublicationJournal.Migration());
-        services.TryAddSingleton<CompressionPublicationJournal>();
-        services.TryAddScoped<DurableCompressionCoordinator>();
+        services.TryAddSingleton<CompressionPublicationJournal>(sp =>
+            new CompressionPublicationJournal(sp.GetRequiredService<Npgsql.NpgsqlDataSource>()));
+        // Factory avoids ValidateOnBuild eagerly resolving optional peer adapters.
+        services.TryAddScoped<DurableCompressionCoordinator>(sp =>
+            ActivatorUtilities.CreateInstance<DurableCompressionCoordinator>(sp));
         // No default native runner. Host supplies isolated INativeProcessRunner and
         // optionally ISeekableNativeProcessRunner on the same service instance.
         services.AddHostedService<CompressionWorker>();

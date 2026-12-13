@@ -51,8 +51,7 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
         var queue = sp.GetService<IJobQueue>();
         var workload = sp.GetService<IWorkloadPolicy>();
         var signal = sp.GetService<ICompressionWorkloadSignal>();
-        if (coordinator is null || source is null || queue is null || workload is null || signal is null ||
-            string.IsNullOrWhiteSpace(options.RootPath))
+        if (coordinator is null || queue is null || string.IsNullOrWhiteSpace(options.RootPath))
         {
             capabilities.Set(null); return;
         }
@@ -68,7 +67,11 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
             await CleanupAsync(store, coordinator, intent, decision == RecoveryDecision.Committed, ct);
         }
         if (coordinator is ICompressionMaintenance maintenance)
-            await maintenance.ReconcileAdmissionsAsync(16, ct);
+            await maintenance.ReconcileAdmissionsAsync(store, 16, ct);
+        // Cleanup and terminal quota reconciliation run even if the source or host
+        // admission policy is unavailable; expensive processing still fails closed.
+        if (source is null || workload is null || signal is null)
+        { capabilities.Set(null); return; }
         if (!await signal.MayContinueAsync(ct)) return;
         var permit = await workload.TryAcquireAsync(CompressionOperations.Workload, 0, ct);
         if (permit is null) return;
@@ -155,6 +158,10 @@ public sealed class CompressionWorker(IServiceScopeFactory scopes, ProcessingLim
             {
                 if (existing.JobId != lease.Job.Id || existing.OriginalAssetId != payload.AssetId ||
                     existing.DerivativeAssetId == Guid.Empty || !existing.OriginalRetained ||
+                    existing.DerivativeAssetId == payload.AssetId ||
+                    existing.Receipt.Mode != payload.Policy.Mode || existing.Receipt.OutputBytes <= 0 ||
+                    existing.Receipt.OutputBytes > payload.Policy.MaxOutputBytes ||
+                    !BoundedIo.IsSha256(existing.Receipt.OutputSha256) ||
                     existing.Receipt.InputBytes != payload.SourceBytes ||
                     !BoundedIo.SameHash(existing.Receipt.InputSha256, payload.SourceSha256))
                     throw new CompressionFailure("committed_result_mismatch");

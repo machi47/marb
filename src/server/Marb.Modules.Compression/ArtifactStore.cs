@@ -50,7 +50,7 @@ public sealed class CompressionArtifactStore
     public async Task<CompressionAttempt> BeginAsync(JobLease lease, AttemptBudget budget, CancellationToken ct)
     {
         var intent = new AttemptIntent(budget.AttemptId, lease.Job.Id, lease.Job.OwnerScope, lease.Fence,
-            budget.Temporary.Id, budget.Derivative.Id, Guid.NewGuid(), false);
+            budget.Temporary.Id, budget.Derivative.Id, budget.AttemptId, false);
         string path = AttemptPath(intent.AttemptId);
         if (Directory.Exists(path)) throw new CompressionFailure("attempt_already_exists");
         Directory.CreateDirectory(path);

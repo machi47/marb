@@ -91,7 +91,10 @@ unresolved writers. Budget lasts one day, attempt must have remaining timeout + 
 Terminal noncommit releases both holds only after all attempts are cleaned. Committed
 publication charges exact derivative payload + manifest bytes; temporary release only
 after deletion. Closed intents are retained for retry semantics. No automatic release
-of ambiguous enqueue or missing/corrupt attempt journal; needs explicit reconciliation.
+of ambiguous enqueue; needs non-creating queue lookup or worker binding. The private
+object UUID now equals the durable attempt UUID: even a crash before intent.json or
+its loss can be recovered by the database sweeper at an exact known address, but
+only after host-enforced quiescence. Reconstructed intents never authorize arbitrary paths.
 
 The required ICompressionPublicationTransaction adapter must call
 CompressionPublicationJournal.LockForPublicationAsync before peer row locks, verify

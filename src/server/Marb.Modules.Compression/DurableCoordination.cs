@@ -34,12 +34,12 @@ public interface ICompressionWorkspaceFence
 
 public interface ICompressionMaintenance
 {
-    Task ReconcileAdmissionsAsync(int limit, CancellationToken ct);
+    Task ReconcileAdmissionsAsync(CompressionArtifactStore store, int limit, CancellationToken ct);
 }
 
 internal sealed record AdmissionRow(Guid Id, OwnerScope Scope, Guid ActorId, string Key, string Fingerprint,
     CompressionJobPayload Payload, long TemporaryBytes, long DerivativeBytes,
-    Guid? TemporaryId, Guid? DerivativeId, string Phase, Guid? JobId, DateTimeOffset UpdatedAt);
+    Guid? TemporaryId, Guid? DerivativeId, string Phase, Guid? JobId, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 internal sealed record AttemptRow(Guid Id, Guid AdmissionId, Guid JobId, int Number, Guid WorkerId, long Fence, string State);
 internal sealed record PublicationRow(Guid AttemptId, string Reference, long AccountedBytes, CompressionResult Result);
 
@@ -48,7 +48,7 @@ internal sealed record PublicationRow(Guid AttemptId, string Reference, long Acc
 public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    internal const string AdmissionColumns = "id,household_id,scope_kind,scope_id,actor_id,request_key,fingerprint,payload::text,temporary_bytes,derivative_bytes,temporary_id,derivative_id,phase,job_id,updated_at";
+    internal const string AdmissionColumns = "id,household_id,scope_kind,scope_id,actor_id,request_key,fingerprint,payload::text,temporary_bytes,derivative_bytes,temporary_id,derivative_id,phase,job_id,created_at,updated_at";
     private const string AttemptColumns = "id,admission_id,job_id,attempt_number,worker_id,fence,state";
     public static DatabaseMigration Migration()
     {
@@ -89,7 +89,7 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
         new(r.GetGuid(1), Enum.Parse<ScopeKind>(r.GetString(2)), r.GetGuid(3)), r.GetGuid(4), r.GetString(5),
         r.GetString(6), Parse<CompressionJobPayload>(r.GetString(7)), r.GetInt64(8), r.GetInt64(9),
         NullableId(r,10), NullableId(r,11), r.GetString(12), NullableId(r,13),
-        r.GetFieldValue<DateTimeOffset>(14));
+        r.GetFieldValue<DateTimeOffset>(14),r.GetFieldValue<DateTimeOffset>(15));
     private static AttemptRow ReadAttempt(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetGuid(1), r.GetGuid(2),
         r.GetInt32(3), r.GetGuid(4), r.GetInt64(5), r.GetString(6));
     private static PublicationRow ReadPublication(NpgsqlDataReader r) =>
@@ -245,7 +245,7 @@ public sealed class CompressionPublicationJournal(NpgsqlDataSource db)
             context.AccountedBytes<receipt.OutputBytes||context.AccountedBytes>row.DerivativeBytes||
             context.AccountedBytes>budget.Derivative.Bytes||context.AccountedBytes-receipt.OutputBytes>CompressionArtifactStore.MetadataBudget||
             !context.ProviderReference.StartsWith("compression:v1:",StringComparison.Ordinal)||
-            !Guid.TryParseExact(context.ProviderReference["compression:v1:".Length..],"N",out var objectId)||objectId==Guid.Empty||
+            !Guid.TryParseExact(context.ProviderReference["compression:v1:".Length..],"N",out var objectId)||objectId!=attempt.Id||
             (receipt.Mode==CompressionMode.ReversibleArchive&&(!receipt.ExactByteRestorationVerified||receipt.OutputBytes>=receipt.InputBytes))||
             (receipt.Mode==CompressionMode.PixelLossless&&!receipt.ExactPixelsVerified))
             throw Fault();
@@ -358,11 +358,14 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
         if(job.Id==Guid.Empty||job.OwnerScope!=a.Scope||job.Type!=CompressionOperations.JobType||
             (a.JobId.HasValue&&a.JobId.Value!=job.Id))throw CompressionPublicationJournal.Fault();
     }
-    private static Task<int> BindJobAsync(NpgsqlConnection c,NpgsqlTransaction tx,AdmissionRow a,Guid jobId,CancellationToken ct)=>
-        CompressionPublicationJournal.ExecuteAsync(c,tx,"""
+    private static async Task BindJobAsync(NpgsqlConnection c,NpgsqlTransaction tx,AdmissionRow a,Guid jobId,CancellationToken ct)
+    {
+        if(await CompressionPublicationJournal.ExecuteAsync(c,tx,"""
             UPDATE marb_compression.admissions SET job_id=@job,phase='Queued',updated_at=clock_timestamp()
             WHERE id=@id AND phase IN ('EnqueueRequested','Queued') AND (job_id IS NULL OR job_id=@job)
-            """,ct,("id",a.Id),("job",jobId));
+            """,ct,("id",a.Id),("job",jobId))!=1)
+            throw CompressionPublicationJournal.Fault();
+    }
 
     private Task<Reservation> ReserveAsync(AdmissionRow a,StorageClass kind,CancellationToken ct)=>
         quota.ReserveAsync(new(a.Scope,kind==StorageClass.Temporary?a.TemporaryBytes:a.DerivativeBytes,
@@ -383,11 +386,24 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
         if(payload.AdmissionId==Guid.Empty||lease.Job.Id==Guid.Empty||lease.Fence<=0||lease.WorkerId==Guid.Empty||
             lease.Job.Attempt<1||minimumLifetime<=TimeSpan.Zero||minimumLifetime>ReservationLifetime)
             throw CompressionPublicationJournal.Fault();
-        return await journal.WithLockAsync(payload.AdmissionId,async(c,tx,a)=>
+        // Persist a recovered queue ID before reauthorization/reservation checks.
+        // A revoked or expired worker can then fail the actual job and the terminal
+        // sweeper can release its held capacity. Do not lose the binding on failure.
+        await journal.WithLockAsync(payload.AdmissionId,async(c,tx,a)=>
         {
             VerifyJob(a,lease.Job);
             if(a.Payload!=payload||a.Phase is not ("EnqueueRequested" or "Queued")||
                 a.TemporaryBytes!=temporaryBytes||a.DerivativeBytes!=derivativeBytes)
+                throw CompressionPublicationJournal.Fault();
+            if(!await queue.RenewAsync(lease,TimeSpan.FromSeconds(45),null,ct))
+                throw new CompressionFailure("lease_lost");
+            if(a.JobId is null)await BindJobAsync(c,tx,a,lease.Job.Id,ct);
+            return true;
+        },ct);
+        return await journal.WithLockAsync(payload.AdmissionId,async(c,tx,a)=>
+        {
+            VerifyJob(a,lease.Job);
+            if(a.Phase!="Queued"||a.JobId!=lease.Job.Id||a.Payload!=payload)
                 throw CompressionPublicationJournal.Fault();
             if(!await queue.RenewAsync(lease,TimeSpan.FromSeconds(45),null,ct))
                 throw new CompressionFailure("lease_lost");
@@ -402,7 +418,6 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
             CheckReservation(a,derivative,StorageClass.Derivative,minimumLifetime);
             if(a.TemporaryId!=temp.Id||a.DerivativeId!=derivative.Id||temp.Id==derivative.Id)
                 throw CompressionPublicationJournal.Fault();
-            if(a.JobId is null)await BindJobAsync(c,tx,a,lease.Job.Id,ct);
             var attempt=Guid.NewGuid();
             await CompressionPublicationJournal.ExecuteAsync(c,tx,"""
                 INSERT INTO marb_compression.attempts(id,admission_id,job_id,attempt_number,worker_id,fence)
@@ -436,7 +451,7 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
         attempt.Id==intent.AttemptId&&attempt.AdmissionId==a.Id&&attempt.JobId==intent.JobId&&
         a.JobId==intent.JobId&&a.Scope==intent.Scope&&attempt.Fence==intent.Fence&&
         a.TemporaryId==intent.TemporaryReservationId&&a.DerivativeId==intent.DerivativeReservationId&&
-        intent.ObjectId!=Guid.Empty;
+        intent.ObjectId==attempt.Id;
 
     public async Task<RecoveryDecision> ResolveAttemptAsync(AttemptIntent intent,CancellationToken ct)
     {
@@ -508,39 +523,51 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
             throw CompressionPublicationJournal.Fault();
     }
 
-    public async Task ReconcileAdmissionsAsync(int limit,CancellationToken ct)
+    public async Task ReconcileAdmissionsAsync(CompressionArtifactStore store,int limit,CancellationToken ct)
     {
         foreach(var id in await journal.PendingAdmissionsAsync(limit,ct))
         {
             ct.ThrowIfCancellationRequested();
             try
             {
-                await journal.WithLockAsync(id,async(c,tx,a)=>
+                var recovery=await journal.WithLockAsync<AttemptIntent?>(id,async(c,tx,a)=>
                 {
-                    if(a.Phase=="Closed")return true;
+                    if(a.Phase=="Closed")return null;
                     if(a.JobId is Guid jobId)
                     {
                         var job=await queue.GetAsync(a.Scope,jobId,ct);
                         if(job is not null)VerifyJob(a,job);
-                        if(job is not null&&Terminal(job)&&
-                            await CompressionPublicationJournal.OpenAttemptAsync(c,tx,a.Id,ct) is null)
+                        var attempt=await CompressionPublicationJournal.OpenAttemptAsync(c,tx,a.Id,ct);
+                        if(attempt is not null)
+                        {
+                            if(a.TemporaryId is not Guid temp||a.DerivativeId is not Guid derivative)
+                                throw CompressionPublicationJournal.Fault();
+                            // The object UUID is derived from the durable attempt UUID.
+                            // Therefore a crash before intent.json (or after its loss)
+                            // still has an exact bounded recovery address, never a scan
+                            // that guesses ownership from a path or an expired lease.
+                            await TouchAsync(c,tx,a.Id,ct);
+                            return new AttemptIntent(attempt.Id,attempt.JobId,a.Scope,attempt.Fence,
+                                temp,derivative,attempt.Id,attempt.State=="Committed");
+                        }
+                        if(job is not null&&Terminal(job))
                         {
                             var publication=await CompressionPublicationJournal.PublicationAsync(c,tx,a.Id,ct);
                             if(job.State==JobState.Succeeded)
                             {
                                 if(publication is null)throw CompressionPublicationJournal.Fault();
                                 // The committed attempt has already released temporary bytes.
-                                await CloseAsync(c,tx,a.Id,ct);return true;
+                                await CloseAsync(c,tx,a.Id,ct);return null;
                             }
                             if(publication is not null)throw CompressionPublicationJournal.Fault();
                             if(a.TemporaryId is not Guid temp||a.DerivativeId is not Guid derivative)
                                 throw CompressionPublicationJournal.Fault();
                             await ReleaseAsync(a,temp,StorageClass.Temporary,ct);
                             await ReleaseAsync(a,derivative,StorageClass.Derivative,ct);
-                            await CloseAsync(c,tx,a.Id,ct);return true;
+                            await CloseAsync(c,tx,a.Id,ct);return null;
                         }
                     }
-                    else if(a.Phase=="Preparing"&&a.UpdatedAt<=clock.GetUtcNow()-ReconcileAge)
+                    else if(a.Phase=="Preparing"&&a.CreatedAt<=clock.GetUtcNow()-ReconcileAge)
                     {
                         // No durable enqueue intent ever existed. Replay deterministic
                         // reservation keys to recover a possible unknown committed RPC;
@@ -551,20 +578,35 @@ public sealed class DurableCompressionCoordinator(CompressionPublicationJournal 
                             var reservation=known??(await ReserveAsync(a,kind,ct)).Id;
                             await ReleaseAsync(a,reservation,kind,ct);
                         }
-                        await CloseAsync(c,tx,a.Id,ct);return true;
+                        await CloseAsync(c,tx,a.Id,ct);return null;
                     }
                     // Rotate bounded scan fairly. EnqueueRequested without JobId is
                     // ambiguous; do NOT release capacity without non-creating queue
                     // lookup or a leased job binding itself. A current caller can replay.
-                    await CompressionPublicationJournal.ExecuteAsync(c,tx,
-                        "UPDATE marb_compression.admissions SET updated_at=clock_timestamp() WHERE id=@id",ct,("id",a.Id));
-                    return false;
+                    await TouchAsync(c,tx,a.Id,ct);
+                    return null;
                 },ct);
+                if(recovery is not null)
+                {
+                    var decision=await ResolveAttemptAsync(recovery,ct);
+                    if(decision==RecoveryDecision.ActiveOrUnknown)continue;
+                    bool committed=decision==RecoveryDecision.Committed;
+                    store.DeleteTemporary(recovery,committed);
+                    await FinishAttemptAsync(recovery,committed,ct);
+                    store.RemoveIntent(recovery);
+                }
             }
-            catch(MarbException) { /* retain holds; next scan retries */ }
-            catch(CompressionFailure) { /* no cleanup without proof */ }
+            catch(Exception e) when(e is MarbException or CompressionFailure or IOException or UnauthorizedAccessException)
+            {
+                // Preserve capacity on uncertain cleanup. Rotate this row even on
+                // failure so a damaged record cannot starve unrelated admissions.
+                await journal.WithLockAsync(id,async(c,tx,a)=>{await TouchAsync(c,tx,a.Id,ct);return true;},ct);
+            }
         }
     }
+    private static Task<int> TouchAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid id,CancellationToken ct)=>
+        CompressionPublicationJournal.ExecuteAsync(c,tx,
+            "UPDATE marb_compression.admissions SET updated_at=clock_timestamp() WHERE id=@id",ct,("id",id));
     private static Task<int> CloseAsync(NpgsqlConnection c,NpgsqlTransaction tx,Guid id,CancellationToken ct)=>
         CompressionPublicationJournal.ExecuteAsync(c,tx,
             "UPDATE marb_compression.admissions SET phase='Closed',updated_at=clock_timestamp() WHERE id=@id",ct,("id",id));
