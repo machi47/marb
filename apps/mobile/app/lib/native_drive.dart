@@ -57,7 +57,8 @@ class NativeDriveCoordinator extends ChangeNotifier {
     if(hasTransfer&&!externalPickerActive)clear(notice:'Transfer stopped in the background. Reselect the file to continue.');
   }
   Future<void> pick(MarbFeatureContext c,String? folder,VoidCallback showTransfers)async{
-    _begin(c,DrivePhase.picking);final g=_generation;_folder=driveLocator(folder);_key=driveKey();
+    final validFolder=driveLocator(folder),key=driveKey();
+    _begin(c,DrivePhase.picking);final g=_generation;_folder=validFolder;_key=key;
     showTransfers();
     try{
       final stage=await documents.pickUpload();

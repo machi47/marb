@@ -65,9 +65,6 @@ def compose(app, check=False):
             elif key == "files":
                 extra = ", operations: drive.supported && context.api.supportsTransfers ? _DriveOperations(context,drive,showTransfers) : null"
             lines += [f"  '{key}':(context,drive,showTransfers)=>{widget}(context:context{extra}),"]
-        if any(key == "files" for key, _, _ in selected):
-            # Insert after the registry is closed, not inside the map.
-            pass
         lines += ["};"]
         if any(key == "files" for key, _, _ in selected):
             lines += [

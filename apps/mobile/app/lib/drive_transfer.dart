@@ -45,7 +45,8 @@ class DriveStage {
   final int size;
   final String? sha256;
   factory DriveStage.fromPlatform(Object? raw,{required bool upload}){
-    final v=jsonObject(raw),size=byteCount(v['size']),digest=optionalString(v['sha256']);
+    if(raw is! Map||raw.keys.any((k)=>k is! String))throw const FormatException('Invalid private staging receipt');
+    final v=Map<String,Object?>.from(raw),size=byteCount(v['size']),digest=optionalString(v['sha256']);
     if(size>nativeDriveLimit||(upload&&(digest==null||!_hash.hasMatch(digest))))throw const FormatException('Invalid private staging receipt');
     return DriveStage(id:canonicalUuid(v['id']),path:requiredString(v['path']),name:driveName(requiredString(v['name'])),size:size,sha256:digest);
   }
