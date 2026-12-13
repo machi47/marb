@@ -4,7 +4,8 @@ const uuid='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA
 const photo=new RegExp('^/api/v1/photos/assets/'+uuid+'/thumbnail(?:\\?ownerUserId='+uuid+')?$');
 const mediaRef='[A-Za-z0-9_-]{16,16384}';
 const mediaStream=new RegExp('^/api/v1/media/streams/'+mediaRef+'$');
-const mediaOriginal=new RegExp('^/api/v1/media/items/'+mediaRef+'/downloadnew RegExp('^/api/v1/imports/'+uuid+'/content$');
+const mediaOriginal=new RegExp('^/api/v1/media/items/'+mediaRef+'/download$');
+const importContent=new RegExp('^/api/v1/imports/'+uuid+'/content$');
 const play=new RegExp('^/api/v1/media/items/'+mediaRef+'/playback$');
 const progress=new RegExp('^/api/v1/media/items/'+mediaRef+'/progress$');
 const cancel=new RegExp('^/api/v1/imports/'+uuid+'/cancel$');

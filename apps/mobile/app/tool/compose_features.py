@@ -35,7 +35,7 @@ def available(packages, package):
         raise ValueError(f"Peer package name mismatch: {package}")
     return True
 
-def compose(app, check=False):
+def compose(app, check=False, require_all=False):
     packages = app.parent / "packages"
     manifest = app / "pubspec.yaml"
     registry = app / "lib/feature_registry.dart"
@@ -45,6 +45,12 @@ def compose(app, check=False):
         f"      ref: {CONNECTION_REV}", "      path: apps/mobile/packages/marb_connection",
     ]
     selected = [(key, package, widget) for key, package, widget in FEATURES if available(packages, package)]
+    if require_all:
+        missing = [package for key, package, _ in FEATURES if not any(item[0] == key for item in selected)]
+        if not available(packages, "marb_connection"):
+            missing.append("marb_connection")
+        if missing:
+            raise ValueError("Assembly requires local packages: " + ", ".join(missing))
     dependencies = [line for _, package, _ in selected for line in (f"  {package}:", f"    path: ../packages/{package}")]
     result = replace_block(original, "MARB CONNECTION DEPENDENCY", connection)
     result = replace_block(result, "MARB LOCAL FEATURE DEPENDENCIES", dependencies)
@@ -95,8 +101,9 @@ def compose(app, check=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--require-all", action="store_true", help="Fail if any required local peer feature is absent")
     args = parser.parse_args()
-    print("Composed native features:", ", ".join(compose(APP, args.check)) or "none")
+    print("Composed native features:", ", ".join(compose(APP, args.check, args.require_all)) or "none")
 
 if __name__ == "__main__":
     main()

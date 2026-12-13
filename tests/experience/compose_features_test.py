@@ -26,7 +26,7 @@ class CompositionTests(unittest.TestCase):
                 (folder / "lib").mkdir(parents=True)
                 (folder / "pubspec.yaml").write_text(f"name: {name}\n", encoding="utf-8")
                 (folder / "lib" / f"{name}.dart").write_text("// synthetic entrypoint marker\n", encoding="utf-8")
-            self.assertEqual(compose.compose(app), ["photos","files","media","backups","compression"])
+            self.assertEqual(compose.compose(app, require_all=True), ["photos","files","media","backups","compression"])
             registry = (app / "lib/feature_registry.dart").read_text()
             manifest = (app / "pubspec.yaml").read_text()
             self.assertIn("path: ../packages/marb_connection", manifest)
@@ -36,6 +36,18 @@ class CompositionTests(unittest.TestCase):
             self.assertIn("MarbCompressionPage(context:context", registry)
             self.assertNotIn("untrusted", registry + manifest)
             self.assertEqual(compose.compose(app, check=True), ["photos","files","media","backups","compression"])
+
+    def test_required_assembly_does_not_silently_omit_modules(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            app = root / "app"
+            (app / "lib").mkdir(parents=True)
+            original = (APP / "pubspec.yaml").read_text()
+            (app / "pubspec.yaml").write_text(original, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Assembly requires local packages"):
+                compose.compose(app, require_all=True)
+            self.assertEqual((app / "pubspec.yaml").read_text(), original)
+            self.assertFalse((app / "lib/feature_registry.dart").exists())
 
     def test_incomplete_peer_fails_closed(self):
         with tempfile.TemporaryDirectory() as temp:
