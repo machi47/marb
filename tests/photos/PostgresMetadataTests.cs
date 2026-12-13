@@ -3,6 +3,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Marb.Contracts;
 using Marb.Modules.Photos;
 using Marb.Persistence;
+using Marb.Modules.Identity;
+using Marb.Modules.Authorization;
+using Marb.Modules.Quotas;
 using Npgsql;
 using Xunit;
 
@@ -17,12 +20,15 @@ public sealed class PostgresMetadataTests
         var connection=Environment.GetEnvironmentVariable("MARB_PHOTOS_TEST_CONNECTION")!;
         if(!(new NpgsqlConnectionStringBuilder(connection).Database??"").StartsWith("marb_photos_test",StringComparison.Ordinal))
             throw new InvalidOperationException("Refusing non-disposable photo test database.");
-        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(4));
         var ct=timeout.Token;
         await using var db=NpgsqlDataSource.Create(connection);
         await using(var check=db.CreateCommand("SELECT to_regnamespace('marb_photos') IS NULL AND to_regnamespace('marb_core') IS NULL"))
             Assert.True((bool)(await check.ExecuteScalarAsync(ct))!,"Use a fresh disposable database.");
-        var migrations=new[]{MigrationRunner.CoreMigration(),PostgresPhotoMetadata.Migration(),PostgresPhotoMetadata.CleanupMigration()};
+        var migrations=new[]{MigrationRunner.CoreMigration(),MigrationRunner.IdempotencyMigration(),
+            IdentityDb.Migration(),ResourceAuthorization.Migration(),ProviderCredentialStore.OwnershipMigration(),
+            ProviderCredentialStore.CanonicalAccountMigration(),QuotaLedger.Migration(),QuotaLedger.ProviderCoverageMigration(),
+            PostgresPhotoMetadata.Migration(),PostgresPhotoMetadata.CleanupMigration()};
         await new MigrationRunner(db).ApplyAsync(migrations,ct);
         await new MigrationRunner(db).ApplyAsync(migrations,ct);
         var store=new PostgresPhotoMetadata(db);
@@ -124,5 +130,8 @@ public sealed class PostgresMetadataTests
             }
         }
         finally{Directory.Delete(stageRoot,true);}
+        // The same named CI gate must also execute the real restricted database,
+        // identity, quota and HTTPS gateway path, not just synthetic quota adapters.
+        await PhotoRuntimeFixture.RunAsync(db,connection,root,ct);
     }
 }
