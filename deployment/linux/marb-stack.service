@@ -11,7 +11,8 @@ StartLimitBurst=3
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/python3 /opt/marb-host/host.py start
-ExecStop=/usr/bin/python3 /opt/marb-host/host.py stop
+# Also runs after a failed start, to quiesce partially created services.
+ExecStopPost=/usr/bin/python3 /opt/marb-host/host.py stop
 Restart=on-failure
 RestartSec=30s
 TimeoutStartSec=780s

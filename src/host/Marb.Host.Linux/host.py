@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 
 KEYS = frozenset(('PHOTO', 'ML', 'PHOTO_DB', 'CACHE', 'PG', 'CORE_PG', 'FILES', 'MEDIA'))
@@ -251,6 +252,72 @@ def health_report(rows, expected):
     return {'ready': all(x['state'] == 'running' and x['health'] == 'healthy' for x in statuses.values()), 'services': statuses}
 
 
+# Restarting an unhealthy database/cache may amplify corruption or a migration
+# failure. Only stopped engines and persistently unhealthy application processes
+# are eligible. A running dependency must be healthy before its consumer starts.
+RESTART_UNHEALTHY = frozenset(('immich-machine-learning', 'immich-server', 'nextcloud', 'jellyfin'))
+RECOVERY_LIMIT = 3
+RECOVERY_STABLE = 300
+RECOVERY_UNHEALTHY = 120
+
+
+def recovery_plan(report, services, prior, now):
+    """Return a new bounded journal and at most one allowlisted action.
+
+    Pure decision logic: persist the journal before executing the action. Do not
+    reset attempts on a brief healthy sample or on a backward wall-clock jump.
+    """
+    require(type(now) is int and now >= 0, 'Invalid recovery clock')
+    require(set(report['services']) == set(services), 'Unexpected recovery service inventory')
+    require(set(prior).issubset(services), 'Unexpected recovery journal service')
+    result = {}
+    eligible = []
+    for name, spec in services.items():
+        status = report['services'][name]
+        previous = prior.get(name, {'attempts': 0, 'next': 0, 'healthy_since': None, 'bad_since': None})
+        require(set(previous) == {'attempts', 'next', 'healthy_since', 'bad_since'}, 'Invalid recovery record')
+        require(type(previous['attempts']) is int and 0 <= previous['attempts'] <= RECOVERY_LIMIT and
+                type(previous['next']) is int and previous['next'] >= 0 and
+                all(v is None or (type(v) is int and 0 <= v <= now) for v in
+                    (previous['healthy_since'], previous['bad_since'])), 'Recovery clock or record invalid; explicit restart required')
+        row = dict(previous)
+        healthy = status['state'] == 'running' and status['health'] == 'healthy'
+        if healthy:
+            row['bad_since'] = None
+            if row['healthy_since'] is None:
+                row['healthy_since'] = now
+            if now - row['healthy_since'] >= RECOVERY_STABLE:
+                row['attempts'], row['next'] = 0, 0
+        else:
+            row['healthy_since'] = None
+            if status['state'] == 'running' and status['health'] == 'unhealthy':
+                if row['bad_since'] is None:
+                    row['bad_since'] = now
+            else:
+                row['bad_since'] = None
+            deps = spec.get('depends_on', {})
+            dependencies_ready = all(d in report['services'] and
+                                     report['services'][d] == {'state': 'running', 'health': 'healthy'}
+                                     for d in deps)
+            action = None
+            if status['state'] in ('missing', 'exited', 'created'):
+                action = 'start'
+            elif (name in RESTART_UNHEALTHY and status['state'] == 'running' and
+                  status['health'] == 'unhealthy' and now - row['bad_since'] >= RECOVERY_UNHEALTHY):
+                action = 'restart'
+            if action and dependencies_ready and row['attempts'] < RECOVERY_LIMIT and now >= row['next']:
+                eligible.append((len(deps), name, action))
+        result[name] = row
+    action = None
+    if eligible:
+        _, name, action_name = min(eligible)
+        row = result[name]
+        row['attempts'] += 1
+        row['next'] = now + 60 * 2 ** (row['attempts'] - 1)
+        action = (name, action_name)
+    return result, action
+
+
 class Host:
     def __init__(self, state, assets):
         self.root = state
@@ -362,16 +429,46 @@ class Host:
                     platform = self.docker('image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', item['ref'], capture=True).strip()
                 require(platform == 'linux/amd64', 'Pinned image platform mismatch')
 
+    def intent(self, active):
+        save(self.root / 'run-intent.json', {'id': self.config['id'], 'active': active})
+
     def start(self):
+        # A failed or partial start must not authorize automatic reconciliation.
+        self.intent(False)
         root = verify_data(self.config)
         fs = run(['findmnt', '-n', '-o', 'FSTYPE', '-T', str(root)], capture=True).strip()
         require(fs in ('ext4','xfs','btrfs','zfs','f2fs'), 'Service data requires a supported local filesystem')
         self.compose('config', '--quiet', label='Compose validation')
         self.compose('up', '-d', '--wait', '--wait-timeout', '600', '--no-build', '--pull', 'never', timeout=720, label='Compose start')
         require(self.health()['ready'], 'One or more engine health checks failed')
+        save(self.root / 'recovery.json', {})
+        self.intent(True)
 
     def health(self):
         return health_report(ps_rows(self.compose('ps', '--all', '--format', 'json', capture=True)), self.services)
+
+    def reconcile(self, clock=time.time):
+        """Only invoked by the active stack timer or a local administrator."""
+        self.validate()
+        path = self.root / 'run-intent.json'
+        # Old or never-started installations need an explicit successful start.
+        require(path.exists() and read_private(path) == {'id': self.config['id'], 'active': True},
+                'Recovery disabled: explicitly start the stack')
+        report = self.health()
+        journal = self.root / 'recovery.json'
+        prior = read_private(journal) if journal.exists() else {}
+        updated, action = recovery_plan(report, self.services, prior, int(clock()))
+        save(journal, updated)
+        if action:
+            name, kind = action
+            print(f'Recovery attempt {updated[name]["attempts"]}/{RECOVERY_LIMIT} for {name}: {kind}', file=sys.stderr)
+            if kind == 'start':
+                self.compose('up', '-d', '--no-deps', '--no-build', '--pull', 'never', name,
+                             timeout=80, label='Bounded engine recovery')
+            else:
+                self.compose('restart', '--no-deps', '--timeout', '30', name,
+                             timeout=80, label='Bounded engine recovery')
+        return report
 
     def files_cron(self):
         """Fixed, bounded Nextcloud maintenance; no arbitrary command entry point."""
@@ -385,6 +482,8 @@ class Host:
                      timeout=260, label='Nextcloud scheduled jobs')
 
     def stop(self):
+        # Persist before touching Docker: even a failed stop must inhibit repair.
+        self.intent(False)
         if not self.config['images']:
             self.stopped()
             return
@@ -400,6 +499,7 @@ class Host:
     def upgrade(self, target, catalog_path):
         self.validate()
         self.stopped()
+        self.intent(False)
         c = self.config
         require(c['previous'] is None, 'Accept or roll back the previous upgrade first')
         target = absolute(target)
@@ -436,6 +536,7 @@ class Host:
     def rollback(self):
         self.validate(check_data=False)
         self.stopped()
+        self.intent(False)
         c = self.config
         require(c['previous'] is not None, 'No rollback point')
         new = {**c, **c['previous'], 'previous': None, 'history': [*c['history'], {'retained_data': c['data'], 'reason': 'rollback'}]}
@@ -463,7 +564,7 @@ def main(argv=None):
     init.add_argument('--data-root', required=True)
     init.add_argument('--gpu-render', default='')
     init.add_argument('--photo-db-storage', choices=['SSD','HDD'], default='SSD')
-    for cmd in ('fetch', 'start', 'stop', 'health', 'remove', 'rollback', 'accept-upgrade', 'files-cron'):
+    for cmd in ('fetch', 'start', 'stop', 'health', 'remove', 'rollback', 'accept-upgrade', 'files-cron', 'reconcile'):
         sub.add_parser(cmd)
     upgrade = sub.add_parser('upgrade')
     upgrade.add_argument('--target-root', required=True)
@@ -480,8 +581,8 @@ def main(argv=None):
                 host.initialize(args.data_root, args.gpu_render, args.photo_db_storage)
             else:
                 host.validate(check_data=args.action not in ('stop', 'remove', 'rollback'))
-                if args.action == 'health':
-                    report = host.health()
+                if args.action in ('health', 'reconcile'):
+                    report = host.reconcile() if args.action == 'reconcile' else host.health()
                     print(json.dumps(report, sort_keys=True))
                     return 0 if report['ready'] else 1
                 if args.action == 'upgrade':
