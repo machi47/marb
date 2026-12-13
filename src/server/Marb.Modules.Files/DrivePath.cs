@@ -8,6 +8,8 @@ namespace Marb.Modules.Files;
 public static class DrivePath
 {
     internal const string Stage = ".marb-staging";
+    internal const string Recycle = ".marb-trash";
+    internal static bool IsInternal(string name)=>name.Equals(Stage,StringComparison.OrdinalIgnoreCase)||name.Equals(Recycle,StringComparison.OrdinalIgnoreCase);
     private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
     {
         "CON","PRN","AUX","NUL","COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8","COM9",
@@ -22,7 +24,7 @@ public static class DrivePath
             value.Any(c => char.IsControl(c) || c is '/' or '\\' or '%' or ':' or '*' or '?' or '"' or '<' or '>' or '|') ||
             value.EnumerateRunes().Any(r => Rune.GetUnicodeCategory(r) == UnicodeCategory.Format) ||
             Reserved.Contains(value.Split('.')[0].TrimEnd(' ')) ||
-            (value.Equals(Stage, StringComparison.OrdinalIgnoreCase) || value.StartsWith(".marb-sync-", StringComparison.OrdinalIgnoreCase)))
+            (IsInternal(value) || value.StartsWith(".marb-sync-", StringComparison.OrdinalIgnoreCase)))
             throw new MarbException(400, "files_invalid_name", "File name is not a supported portable name.");
         return value;
     }

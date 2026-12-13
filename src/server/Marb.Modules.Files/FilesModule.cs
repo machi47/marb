@@ -35,6 +35,8 @@ public sealed class FilesModule : IMarbModule
                 ConnectTimeout=TimeSpan.FromSeconds(10),PooledConnectionLifetime=TimeSpan.FromMinutes(5)
             });
         services.AddScoped<FilesAccess>();
+        services.AddScoped<FileAssets>();
+        services.AddScoped<RecycleService>();
         services.AddScoped<UploadService>();
         services.AddScoped<DriveMutations>();
         services.AddTransient<IProviderHealth,FilesHealth>();
@@ -52,6 +54,11 @@ public sealed class FilesModule : IMarbModule
         group.MapGet("/search",async (string q,string? folder,string? cursor,int? limit,FilesAccess access,CancellationToken ct)=>
             await access.PageAsync(await access.GetAsync("files.read",ct),folder,q,cursor,limit,ct));
         group.MapGet("/content",DownloadAsync);
+        group.MapGet("/shared/{ownerId:guid}/{assetId:guid}",SharedMetadataAsync);
+        group.MapGet("/shared/{ownerId:guid}/{assetId:guid}/content",SharedDownloadAsync);
+        group.MapGet("/trash",async(string? cursor,int? limit,RecycleService service,CancellationToken ct)=>await service.ListAsync(cursor,limit,ct));
+        group.MapPost("/trash",async(TrashFile request,HttpContext http,RecycleService service,CancellationToken ct)=>await service.TrashAsync(request,Key(http),ct));
+        group.MapPost("/trash/{id:guid}/restore",async(Guid id,RecycleService service,CancellationToken ct)=>await service.RestoreAsync(id,ct));
         group.MapPost("/folders",async (NewFolder body,HttpContext http,DriveMutations service,CancellationToken ct)=>
             await service.MkdirAsync(body,Key(http),ct));
         group.MapPost("/move",async (MoveFile body,HttpContext http,DriveMutations service,CancellationToken ct)=>
@@ -74,10 +81,25 @@ public sealed class FilesModule : IMarbModule
     private static string Key(HttpContext http)=>http.Request.Headers["Idempotency-Key"].Count==1?
         http.Request.Headers["Idempotency-Key"].ToString():"";
 
+    private static async Task<FileEntry> SharedMetadataAsync(Guid ownerId,Guid assetId,FilesAccess access,CancellationToken ct)
+    {
+        var (c,item,asset)=await access.SharedAsync(ownerId,assetId,"files.read",ct);
+        // No owner's locator can be replayed as a private-drive authority.
+        return access.Entry(c,item) with{locator="",assetId=asset.Id};
+    }
+    private static async Task SharedDownloadAsync(Guid ownerId,Guid assetId,HttpContext http,FilesAccess access,NextcloudDav dav,CancellationToken ct)
+    {
+        var (c,item,_)=await access.SharedAsync(ownerId,assetId,"files.download",ct);
+        await StreamAsync(c,item,http,dav,token=>access.RevalidateSharedAsync(c,assetId,"files.download",token),ct);
+    }
     private static async Task DownloadAsync(string locator,HttpContext http,FilesAccess access,NextcloudDav dav,CancellationToken ct)
     {
         var c=await access.GetAsync("files.read",ct);
         var item=await access.ResolveAsync(c,locator,"files.read",false,ct);
+        await StreamAsync(c,item,http,dav,token=>access.RevalidateAsync(c,"files.read",token),ct);
+    }
+    private static async Task StreamAsync(DriveContext c,DavItem item,HttpContext http,NextcloudDav dav,Func<CancellationToken,Task> reauthorize,CancellationToken ct)
+    {
         if(item.Directory)throw new MarbException(409,"files_not_file","Expected a file.");
         RangeHeaderValue? range=null;
         if(http.Request.Headers.TryGetValue("Range",out var raw))
@@ -109,7 +131,29 @@ public sealed class FilesModule : IMarbModule
         http.Response.ContentType="application/octet-stream";
         http.Response.Headers.ContentDisposition="attachment; filename*=UTF-8''"+Uri.EscapeDataString(DrivePath.Leaf(item.Path));
         await using var input=await response.Content.ReadAsStreamAsync(ct);
-        await input.CopyToAsync(http.Response.Body,128*1024,ct);
+        long expected=response.StatusCode==HttpStatusCode.PartialContent?
+            response.Content.Headers.ContentRange!.To!.Value-response.Content.Headers.ContentRange.From!.Value+1:size;
+        http.Response.ContentLength=expected;
+        var buffer=new byte[128*1024];
+        long sent=0,checkedAt=0;
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await reauthorize(ct);
+            while(sent<expected)
+            {
+                var n=await input.ReadAsync(buffer.AsMemory(0,(int)Math.Min(buffer.Length,expected-sent)),ct);
+                if(n==0)throw new IOException("Provider stream ended early.");
+                if(sent-checkedAt>=1024*1024||clock.Elapsed>=TimeSpan.FromSeconds(2))
+                {
+                    await reauthorize(ct);checkedAt=sent;clock.Restart();
+                }
+                await http.Response.Body.WriteAsync(buffer.AsMemory(0,n),ct);sent+=n;
+            }
+            if(await input.ReadAsync(buffer.AsMemory(0,1),ct)!=0)throw new IOException("Provider stream exceeded expected length.");
+        }
+        catch when(http.Response.HasStarted){http.Abort();throw;}
+        finally{System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);}
     }
 
     public static void ValidateDownload(HttpResponseMessage response,RangeHeaderValue? range,EntityTagHeaderValue tag,long size)

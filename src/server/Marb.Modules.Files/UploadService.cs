@@ -14,7 +14,7 @@ internal sealed record UploadRecord(Guid Id,OwnerScope Scope,string Binding,stri
 /// <summary>Resumable append-only gateway upload. No overwrite. All state transitions
 /// persist before an irreversible provider effect; a lost response is reconciled on retry.</summary>
 public sealed class UploadService(FilesConfiguration config,FileJournal journal,FilesAccess access,NextcloudDav dav,
-    IQuotaReservations quotas,IAssetCatalog catalog,QuotaLedger quotaLedger)
+    IQuotaReservations quotas,IAssetCatalog catalog,QuotaLedger quotaLedger,FileAssets assets)
 {
     private static readonly TimeSpan Lifetime=TimeSpan.FromHours(24);
     private static readonly SemaphoreSlim FinishSlots=new(4);
@@ -198,7 +198,11 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
             await using var lease=await journal.LockAsync(c.Scope,ct);
             var r=await LoadAsync(c,id,ct);
             await ParentAsync(c,r,ct);
-            if(r.Phase=="complete")return View(r);
+            if(r.Phase=="complete")
+            {
+                if(r.CatalogId is Guid existingId&&r.StageId is not null)await assets.RememberAsync(c,r.StageId,existingId,ct);
+                return View(r with{Result=r.Result is null?null:r.Result with{assetId=r.CatalogId}});
+            }
             if(r.Phase is "cancelled" or "starting" or "cancelling")
                 throw new MarbException(409,"files_upload_state","Upload cannot be finalized.");
             if(r.Received!=r.Size||r.OriginalReservation is null||r.TemporaryReservation is null)
@@ -284,7 +288,8 @@ public sealed class UploadService(FilesConfiguration config,FileJournal journal,
                     throw new MarbException(503,"files_publish_changed","Published file needs reconciliation.");
                 var asset=await catalog.RegisterAsync(new AssetRegistration(c.Scope,"file","nextcloud",c.Binding+":"+target.ProviderId,
                     r.Size,"available",r.Sha256),ct);
-                r=r with{Phase="catalogued",CatalogId=asset.Id,Result=access.Entry(c,target)};
+                await assets.RememberAsync(c,target.ProviderId,asset.Id,ct);
+                r=r with{Phase="catalogued",CatalogId=asset.Id,Result=access.Entry(c,target) with{assetId=asset.Id}};
                 await SaveAsync(c,r,ct);
             }
             if(r.Phase=="catalogued")

@@ -8,13 +8,13 @@ using Microsoft.AspNetCore.DataProtection;
 
 namespace Marb.Modules.Files;
 
-public sealed record FileEntry(Guid id,string locator,string name,bool directory,long? sizeBytes,string? etag,DateTimeOffset? modifiedAt);
+public sealed record FileEntry(Guid id,string locator,string name,bool directory,long? sizeBytes,string? etag,DateTimeOffset? modifiedAt,Guid? assetId=null);
 internal sealed record FileLocator(OwnerScope Scope,string Binding,string Path,string ProviderId);
 internal sealed record FileCursor(OwnerScope Scope,string Binding,string Folder,string Query,string After);
 internal sealed record DriveContext(Principal Principal,OwnerScope Scope,NextcloudAccount Account,string Binding);
 
 public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer authorizer,
-    FilesConfiguration config,NextcloudDav dav,IDataProtectionProvider protection,ProviderCredentialStore credentials)
+    FilesConfiguration config,NextcloudDav dav,IDataProtectionProvider protection,ProviderCredentialStore credentials,FileAssets assets,IAssetCatalog catalog,IProviderAssetResolver resolver)
 {
     private readonly IDataProtector locators=protection.CreateProtector("Marb.Files.Locator.v1");
     private readonly IDataProtector cursors=protection.CreateProtector("Marb.Files.Cursor.v1");
@@ -34,6 +34,50 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
     private static void Deny()=>throw new MarbException(403,"forbidden","Access is not permitted.");
     internal static Guid ResourceId(DriveContext c,string providerId)=>
         new(SHA256.HashData(Encoding.UTF8.GetBytes($"marb-files/v1/{c.Scope.HouseholdId:N}/{c.Scope.ScopeId:N}/{c.Binding}/{providerId}"))[..16]);
+    internal async Task<(DriveContext Context,DavItem Item,Asset Asset)> SharedAsync(Guid ownerId,Guid assetId,string operation,CancellationToken ct)
+    {
+        var principal=await current.GetAsync(ct);
+        if(principal is null||!principal.IsValid)throw new MarbException(401,"unauthenticated","A valid Marb session is required.");
+        if(ownerId==Guid.Empty||assetId==Guid.Empty||operation is not ("files.read" or "files.download"))Deny();
+        var scope=new OwnerScope(principal.HouseholdId,ScopeKind.PrivateUser,ownerId);
+        if(!await authorizer.AuthorizeAsync(principal,scope,operation,assetId,ct))Deny();
+        var asset=await catalog.GetAsync(scope,assetId,ct);
+        if(asset is null||asset.Kind!="file"||asset.Provider!="nextcloud"||asset.State!="available")
+            throw new MarbException(404,"files_not_found","File not found.");
+        var reference=await resolver.ResolveAsync(scope,assetId,"nextcloud",ct);
+        var account=config.Account(await credentials.ResolveAsync(principal,scope,"nextcloud",operation,assetId,ct));
+        var binding=FilesConfiguration.Binding(account);
+        if(reference is null||!reference.StartsWith(binding+":",StringComparison.Ordinal))
+            throw new MarbException(404,"files_not_found","File not found.");
+        var c=new DriveContext(principal,scope,account,binding);
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        if(!await dav.IsCompatibleAsync(account.BaseUri,deadline.Token))
+            throw new MarbException(503,"files_provider_version","The pinned file provider is unavailable or incompatible.");
+        var item=await dav.FindByIdAsync(account,reference[(binding.Length+1)..],ct);
+        if(item.Size!=asset.LogicalSizeBytes)
+            throw new MarbException(409,"files_catalog_state","File catalog state needs reconciliation.");
+        await RevalidateSharedAsync(c,assetId,operation,ct);
+        return (c,item,asset);
+    }
+    internal async Task RevalidateSharedAsync(DriveContext c,Guid assetId,string operation,CancellationToken ct)
+    {
+        var principal=await current.GetAsync(ct);
+        if(principal is null||!principal.IsValid||principal.SessionId!=c.Principal.SessionId||
+           principal.UserId!=c.Principal.UserId||principal.HouseholdId!=c.Principal.HouseholdId)Deny();
+        if(!await authorizer.AuthorizeAsync(principal!,c.Scope,operation,assetId,ct))Deny();
+        var asset=await catalog.GetAsync(c.Scope,assetId,ct);
+        if(asset is null||asset.State!="available")Deny();
+        var account=config.Account(await credentials.ResolveAsync(principal!,c.Scope,"nextcloud",operation,assetId,ct));
+        if(FilesConfiguration.Binding(account)!=c.Binding||account.Password!=c.Account.Password)Deny();
+    }
+    internal async Task<FileEntry> CatalogEntryAsync(DriveContext c,DavItem item,CancellationToken ct)
+    {
+        var result=Entry(c,item);
+        if(item.Directory)return result;
+        var asset=await assets.FindAsync(c,item.ProviderId,ct);
+        return asset is {State:"available"}?result with{assetId=asset.Id}:result;
+    }
     internal async Task RevalidateAsync(DriveContext c,string operation,CancellationToken ct)
     {
         var principal=await current.GetAsync(ct);
@@ -99,7 +143,9 @@ public sealed class FilesAccess(ICurrentPrincipal current,IResourceAuthorizer au
             if(visible.Count>limit)break;
         }
         var page=visible.Take(limit).ToArray();
-        return new Page<FileEntry>(page.Select(x=>Entry(c,x)).ToArray(),
+        var entries=new List<FileEntry>(page.Length);
+        foreach(var item in page)entries.Add(await CatalogEntryAsync(c,item,ct));
+        return new Page<FileEntry>(entries,
             visible.Count>limit?cursors.Protect(JsonSerializer.Serialize(new FileCursor(c.Scope,c.Binding,parent.ProviderId,query,page[^1].Path))):null);
     }
     internal async Task EnsureFreeNameAsync(DriveContext c,string folder,string name,CancellationToken ct)
