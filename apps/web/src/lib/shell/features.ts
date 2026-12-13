@@ -1,7 +1,14 @@
 import type { Component } from 'svelte';
 import { GatewayClient } from '../api/transport';
-import { photoThumbnail, mediaActions } from '../api/feature-transport';
+import { photoThumbnail, mediaActions, pairingWriter } from '../api/feature-transport';
 import { capabilityState, type Capability, type CapabilityState, type FeatureContext } from '../api/types';
+import type { PairingController } from './pairing-flow';
+type PairingConstructor=new(api:ReturnType<typeof pairingWriter>,serverId:string)=>PairingController;
+const pairingModules=import.meta.glob<PairingConstructor>(['../features/connection/connection.ts'],{eager:true,import:'PairingAdmin'});
+export function pairingAdminFor(context:FeatureContext):PairingController|null{
+  const PairingAdmin=pairingModules['../features/connection/connection.ts'];
+  return PairingAdmin&&context.api instanceof GatewayClient?new PairingAdmin(pairingWriter(context.api,context.signal),context.serverId):null;
+}
 export type FeatureId = 'photos'|'files'|'media'|'networking'|'backups'|'compression'|'host'|'identity';
 export interface FeatureProps { context: FeatureContext; thumbnail?: ReturnType<typeof photoThumbnail>; actions?: ReturnType<typeof mediaActions> }
 // Explicit build-time allowlist, not remote plugin discovery. Missing peer

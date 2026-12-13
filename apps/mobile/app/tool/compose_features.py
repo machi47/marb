@@ -12,6 +12,8 @@ APP = pathlib.Path(__file__).resolve().parents[1]
 CONNECTION_REV = "9222f5359cf8c978898d730d979915e3dcaa99ad"
 FEATURES = (
     ("photos", "marb_photos", "MarbPhotosPage"),
+    ("files", "marb_files", "MarbFilesPage"),
+    ("media", "marb_media", "MarbMediaPage"),
     ("backups", "marb_protection", "MarbProtectionPage"),
 )
 
@@ -72,7 +74,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    print("Composed read-only native features:", ", ".join(compose(APP, args.check)) or "none")
+    print("Composed native features:", ", ".join(compose(APP, args.check)) or "none")
 
 if __name__ == "__main__":
     main()

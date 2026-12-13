@@ -2,7 +2,8 @@
   import { onMount, tick } from 'svelte';
   import { Dashboard, type DashboardState } from '$lib/shell/dashboard';
   import { navigation, routeFromHash, type RouteId } from '$lib/shell/navigation';
-  import { features, featureState, propsForFeature, type FeatureId } from '$lib/shell/features';
+  import { features, featureState, propsForFeature, pairingAdminFor, type FeatureId } from '$lib/shell/features';
+  import PairingPanel from '$lib/shell/PairingPanel.svelte';
   import { BrowserSession, secureWebOrigin } from '$lib/api/identity';
   import { GatewayError } from '$lib/api/transport';
   import { formatBytes, type StorageScope } from '$lib/api/storage';
@@ -21,6 +22,7 @@
   $: featureId=(route==='photos'?'photos':route==='drive'?'files':route==='media'?'media':null) as FeatureId|null;
   $: feature=featureId?features[featureId]:undefined;
   $: context=state.server.kind==='ready'&&state.user?dashboard.context:null;
+  $: pairingAdmin=context?pairingAdminFor(context):null;
   $: heading=navigation.find(item=>item.id===route)?.label??'Home';
   const settings: {id:FeatureId,label:string,description:string}[]=[
     {id:'identity',label:'Household and accounts',description:'Family users, invitations, permissions and quotas'},
@@ -78,7 +80,7 @@
     <main id="main" tabindex="-1" bind:this={main}>
       <div class="page-title"><div><span class="eyebrow">Your cloud</span><h1>{heading}</h1></div></div>
       {#if offline}<div class="notice" role="status">You are offline. Cached private content is not available. Reconnect, then refresh.</div>{/if}
-      {#if state.server.kind==='error'}<div class="notice" role="alert">{state.server.message} <button onclick={()=>refresh()} disabled={offline}>Retry</button></div>{/if}
+      {#if state.server.kind==='error'}<div class="notice" role="alert">{state.server.message} <button onclick={()=>refresh()} disabled={offline||!signedIn||busy}>Retry</button></div>{/if}
       {#if state.server.kind==='loading'}<p role="status">Connecting to the gateway…</p>{/if}
       {#if authMessage}<p class="notice" role="status">{authMessage}</p>{/if}
       {#if !signedIn}
@@ -135,10 +137,13 @@
         {#if state.user?.role==='admin'}<section class="panel"><h2>Household members</h2><p>Read-only list authorized by the gateway.</p>
           {#if state.users.kind==='loading'}<p role="status">Loading members…</p>{:else if state.users.kind==='error'}<p role="alert">{state.users.message}</p>{:else if state.users.kind==='ready'}{#if state.users.data.length===0}<p>No members returned.</p>{/if}<ul class="jobs">{#each state.users.data as user (user.userId)}<li><div><strong>{user.displayName}</strong><small>{user.username}</small></div><span>{user.role} · {user.disabled?'Disabled':'Enabled'}</span></li>{/each}</ul>{/if}
         </section>{/if}
+        {#if pairingAdmin && context && server && ['available','degraded'].includes(featureState(server.capabilities,'networking'))}
+          {#key context}<section class="panel"><PairingPanel controller={pairingAdmin} signal={context.signal}/></section>{/key}
+        {/if}
         {#each settings as item}
           {@const component=features[item.id]}
           <section class="panel"><div class="section-title"><h2>{item.label}</h2><span class="status">{server?featureState(server.capabilities,item.id):'unavailable'}</span></div><p>{item.description}</p>
-            {#if component && context && server && ['available','degraded'].includes(capabilityState(server.capabilities,item.id))}
+            {#if component && context && server && ['available','degraded'].includes(featureState(server.capabilities,item.id))}
               {#key context}<svelte:component this={component} {...propsForFeature(item.id,context)}/>{/key}
             {:else}<p class="muted">This experience is not connected. No changes can be made here.</p>{/if}
           </section>
@@ -146,7 +151,7 @@
       {:else if featureId}
         {#if feature && context && server && ['available','degraded'].includes(featureState(server.capabilities,featureId))}
           {#key context}<svelte:component this={feature} {...propsForFeature(featureId!,context)}/>{/key}
-        {:else}<section class="panel"><h2>{heading} is not available in this client yet</h2><p>Gateway capability: {server?capabilityState(server.capabilities,featureId):'unavailable'}. A verified session and registered feature interface are required.</p><button onclick={()=>refresh()} disabled={offline}>Check availability</button></section>{/if}
+        {:else}<section class="panel"><h2>{heading} is not available in this client yet</h2><p>Gateway capability: {server?featureState(server.capabilities,featureId):'unavailable'}. A verified session and registered feature interface are required.</p><button onclick={()=>refresh()} disabled={offline||!signedIn||busy}>Check availability</button></section>{/if}
       {/if}
     </main>
   </div>
