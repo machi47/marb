@@ -34,10 +34,24 @@ public sealed class PostgresAssetCatalog(NpgsqlDataSource db) : IAssetCatalog, I
         """;
     public async Task<Asset> RegisterAsync(AssetRegistration registration,CancellationToken ct)
     {
+        await using var conn=await db.OpenConnectionAsync(ct);
+        return await RegisterCoreAsync(conn,null,registration,ct);
+    }
+
+    /// Trusted publication participant. Provider metadata and the outbox event are
+    /// inserted in the supplied transaction; no independently committed effect.
+    public static Task<Asset> RegisterWithinAsync(NpgsqlConnection conn,NpgsqlTransaction tx,
+        AssetRegistration registration,CancellationToken ct)
+    {
+        PublicationTransaction.Require(conn,tx);
+        return RegisterCoreAsync(conn,tx,registration,ct);
+    }
+    private static async Task<Asset> RegisterCoreAsync(NpgsqlConnection conn,NpgsqlTransaction? tx,
+        AssetRegistration registration,CancellationToken ct)
+    {
         Sql.Token(registration.Kind); Sql.Token(registration.Provider);
         if (string.IsNullOrWhiteSpace(registration.ProviderReference) || registration.ProviderReference.Length>1024)
             throw new MarbException(400,"invalid_provider_reference","Invalid provider reference.");
-        await using var conn=await db.OpenConnectionAsync(ct);
         await using(var cmd=new NpgsqlCommand("""
             WITH changed AS (
               INSERT INTO marb_core.assets(id,household_id,scope_kind,scope_id,kind,provider,provider_reference,
@@ -46,7 +60,7 @@ public sealed class PostgresAssetCatalog(NpgsqlDataSource db) : IAssetCatalog, I
               ON CONFLICT(household_id,scope_kind,scope_id,provider,provider_reference) DO NOTHING
               RETURNING *
             )
-            """+EventSql,conn))
+            """+EventSql,conn,tx))
         {
             cmd.AddScope(registration.OwnerScope);
             cmd.Parameters.AddWithValue("id",Guid.NewGuid());cmd.Parameters.AddWithValue("event",Guid.NewGuid());
@@ -57,7 +71,7 @@ public sealed class PostgresAssetCatalog(NpgsqlDataSource db) : IAssetCatalog, I
             if(inserted.Count==1) return inserted[0];
         }
         await using var existing=new NpgsqlCommand("SELECT * FROM marb_core.assets WHERE "+Sql.Scope+
-            " AND provider=@provider AND provider_reference=@reference",conn);
+            " AND provider=@provider AND provider_reference=@reference",conn,tx);
         existing.AddScope(registration.OwnerScope);
         existing.Parameters.AddWithValue("provider",registration.Provider);
         existing.Parameters.AddWithValue("reference",registration.ProviderReference);
@@ -73,6 +87,17 @@ public sealed class PostgresAssetCatalog(NpgsqlDataSource db) : IAssetCatalog, I
         await using var cmd=db.CreateCommand("SELECT provider_reference FROM marb_core.assets WHERE "+Sql.Scope+" AND id=@id AND provider=@provider");
         cmd.AddScope(scope);cmd.Parameters.AddWithValue("id",assetId);cmd.Parameters.AddWithValue("provider",provider);
         return await cmd.ExecuteScalarAsync(ct) as string;
+    }
+    /// Locks the exact scoped original for version/hash validation in the same
+    /// publication transaction. A caller still owns authorization and quota.
+    public static async Task<Asset?> GetForUpdateAsync(NpgsqlConnection conn,NpgsqlTransaction tx,
+        OwnerScope scope,Guid id,CancellationToken ct)
+    {
+        PublicationTransaction.Require(conn,tx);
+        await using var cmd=new NpgsqlCommand("SELECT * FROM marb_core.assets WHERE "+Sql.Scope+
+            " AND id=@id FOR UPDATE",conn,tx);
+        cmd.AddScope(scope);cmd.Parameters.AddWithValue("id",id);
+        return (await cmd.ReadAsync(Read,ct)).SingleOrDefault();
     }
     public async Task<Asset?> GetAsync(OwnerScope scope,Guid id,CancellationToken ct)
     {

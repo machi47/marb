@@ -41,6 +41,13 @@ public interface IJobQueue
     Task<bool> RenewAsync(JobLease lease, TimeSpan duration, double? progress, CancellationToken cancellationToken);
     Task<bool> CompleteAsync(JobLease lease, JobCompletion completion, CancellationToken cancellationToken);
 }
+/// Optional read-only recovery seam. Identical scope/type/idempotency key and
+/// request bytes resolve the original job; mismatched request is a conflict.
+/// No job is created and no payload or lease secret is returned.
+public interface IJobRequestLookup
+{
+    Task<Job?> FindAsync(JobRequest request,CancellationToken cancellationToken);
+}
 public interface IProviderHealth
 {
     string CapabilityId { get; }
