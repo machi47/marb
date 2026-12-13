@@ -36,3 +36,7 @@ Pairing offers remain single-process ephemeral; restart invalidates outstanding 
 - 9222f5359cf8c978898d730d979915e3dcaa99ad — secure refresh tombstone, explicit address change, regression tests.
 - 6169b0b3a69b8f2d7ace2fc1ecb5520f44385f14 — protected ingress persistence and canonical direct TLS hook.
 - 04f22aa3fb3e6a961f038d44c75fc68882aad47a — real TLS gateway/disposable DB qualification suite.
+
+## Resume checkpoint
+
+- Inspected actual full-candidate Linux .NET artifact 16629252686, run 49004017210. Gateway build at the older candidate failed CS1061 on removed IssuePairingAsync/ConsumePairingAsync, both corrected in 005814d79 (new assembled run needed). The independent identity test suite in that artifact executed 6/6 including real DB/TLS; not networking acceptance. Lane 11 reported confirmed Dart compiler failure (`..findProxy = (_) => 'DIRECT'` binds following cascade to String) from run 49004053363 artifact 16629745263. Corrected via independent HttpClient assignments, added exact-204-only logout and generic requestNoContent with positive and negative fixture. New mobile tests not executed locally; no SDK. Parent 7ce3bcfbcb04fbfedbd4325f2851efd14371de23.

@@ -21,6 +21,7 @@ void main() {
     final received = Completer<void>();
     var requests = 0;
     var refreshes = 0;
+    var logoutStatus = 204;
     final now = DateTime.now().toUtc();
     final session = EnrolledSession.fromJson({
       'userId':userId,'householdId':householdId,'deviceId':deviceId,'sessionId':sessionId,
@@ -56,7 +57,11 @@ void main() {
               break;
             case '/api/v1/auth/logout':
               expect(request.headers.value('authorization'),'Bearer ${token('a')}');
-              response.statusCode=204;
+              response.statusCode=logoutStatus;
+              if (logoutStatus == 200) {
+                response.headers.contentType=ContentType.json;
+                response.write('null');
+              }
               break;
             case '/api/v1/files/uploads/$deviceId':
               expect(request.method,'PUT');
@@ -129,6 +134,11 @@ void main() {
       expect(await transport.requestJson('GET','/api/v1/server?cursor=a%2Bb&limit=5',
         bearer:token('a')),[1,2]);
       expect(await transport.requestJson('POST','/api/v1/auth/logout',bearer:token('a')),isNull);
+      await transport.logout(token('a'));
+      logoutStatus=200;
+      await expectLater(transport.logout(token('a')),
+        throwsA(isA<ConnectionFailure>().having((e)=>e.status,'status',200)));
+      logoutStatus=204;
       final next=await transport.refresh(session);
       expect(next.sessionId,sessionId);
       expect(next.refreshToken,token('d'));

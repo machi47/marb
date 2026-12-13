@@ -37,9 +37,13 @@ String _text(Map<String, dynamic> json, String field) {
 }
 DateTime _expiry(Map<String, dynamic> json) => DateTime.parse(_text(json, 'expiresAt')).toUtc();
 Map<String, dynamic> decodeObject(String value) {
-  final decoded = jsonDecode(value);
-  if (decoded is! Map<String, dynamic>) throw const FormatException('Invalid JSON object');
-  return decoded;
+  try {
+    final decoded = jsonDecode(value);
+    if (decoded is! Map<String, dynamic>) throw const FormatException('Invalid JSON object');
+    return decoded;
+  } on FormatException {
+    throw const FormatException('Invalid JSON object');
+  }
 }
 
 class ServerTrust {
@@ -205,10 +209,10 @@ class PinnedTransport {
     if (_active.length >= _maxConcurrent) {
       throw const ConnectionFailure(ConnectionState.unavailable, 429);
     }
-    final client = HttpClient(context: SecurityContext(withTrustedRoots: false))
-      ..connectionTimeout = timeout
-      ..findProxy = (_) => 'DIRECT'
-      ..autoUncompress = false;
+    final client = HttpClient(context: SecurityContext(withTrustedRoots: false));
+    client.connectionTimeout = timeout;
+    client.findProxy = (_) => 'DIRECT';
+    client.autoUncompress = false;
     _active.add(client);
     var authenticated = false;
     var mismatch = false;
@@ -360,6 +364,38 @@ class PinnedTransport {
 
   Future<Object?> getJson(String path, String bearer) =>
     requestJson('GET', path, bearer: bearer);
+
+  /// Acknowledges remote logout only for exact HTTP 204 with no content.
+  /// A successful JSON null or any other 2xx is not a revocation confirmation.
+  Future<void> logout(String bearer) => requestNoContent('POST',
+    '/api/v1/auth/logout', bearer: bearer);
+
+  /// Use for explicitly documented 204-only gateway mutations. Retains the
+  /// same TLS pin, bounded JSON request, origin, deadline and error semantics.
+  Future<void> requestNoContent(String method, String path, {
+    required String bearer, Map<String, Object?>? body, String? idempotencyKey,
+  }) async {
+    if (!{'POST', 'PUT', 'PATCH', 'DELETE'}.contains(method)) {
+      throw const FormatException('Expected a mutation');
+    }
+    final data = body == null ? null : utf8.encode(jsonEncode(body));
+    final max = path.startsWith('/api/v1/pairing/') ? 4096 : _maxJson;
+    if (data != null && data.length > max) {
+      throw const FormatException('JSON request too large');
+    }
+    await _exchange<void>(method, path, bearer: bearer,
+      idempotencyKey: idempotencyKey, length: data?.length,
+      contentType: ContentType.json, payload: data == null ? null : Stream.value(data),
+      deadline: timeout, consume: (response, check) async {
+        if (response.statusCode != HttpStatus.noContent || response.contentLength > 0) {
+          throw ConnectionFailure(ConnectionState.unavailable, response.statusCode);
+        }
+        await for (final chunk in response) {
+          check();
+          if (chunk.isNotEmpty) throw const FormatException('Expected empty response');
+        }
+      });
+  }
 
   /// Lane 08 rotates the refresh token once and keeps session/device/user IDs.
   /// Never auto-retry this operation, even on timeout or lost response.
