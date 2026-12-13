@@ -96,7 +96,7 @@ class _MarbSkeletonState extends State<MarbSkeleton> with SingleTickerProviderSt
                 FractionallySizedBox(widthFactor:.78,child:bar(13,double.infinity)),
                 const SizedBox(height:8),FractionallySizedBox(widthFactor:.42,child:bar(10,double.infinity)),
               ])),
-          ])))]);
+          ]))]);
       }),
     )));
   }

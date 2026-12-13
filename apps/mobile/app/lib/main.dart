@@ -108,7 +108,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
               onTap:controller.busy?null:()=>Navigator.pop(sheet,_AccountChoice.add)),
             ListTile(leading:const Icon(Icons.manage_accounts_outlined),title:const Text('Manage accounts and devices'),
               onTap:()=>Navigator.pop(sheet,_AccountChoice.settings)),
-          ])))));
+          ]))));
     if(!mounted||result==null)return;
     if(result is TrustedAccount){await _selectAccount(result);}
     else if(result==_AccountChoice.add){await _openPairing();}
