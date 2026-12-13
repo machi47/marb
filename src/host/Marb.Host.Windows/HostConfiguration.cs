@@ -7,7 +7,7 @@ namespace Marb.Host.Windows;
 
 public sealed record NativeService(string Id, string Name, bool Required = true, bool AutoStart = true,
     string? HealthUri = null);
-public sealed record HealthProbe(string Id, string Uri, bool Required = true);
+public sealed record HealthProbe(string Id, string Uri, bool Required = true, string? CertificateSha256 = null);
 public sealed class HostConfiguration
 {
     public const string ServiceName = HostWire.WindowsServiceName;
@@ -60,7 +60,11 @@ public sealed class HostConfiguration
         {
             if (probe is null || !ValidId(probe.Id) || !ids.Add(probe.Id))
                 throw new InvalidDataException("Duplicate or invalid probe.");
-            ValidateProbe(probe.Uri);
+            var uri = ValidateProbe(probe.Uri);
+            if (probe.CertificateSha256 is not null &&
+                (uri.Scheme != Uri.UriSchemeHttps || probe.CertificateSha256.Length != 64 ||
+                 !probe.CertificateSha256.All(Uri.IsHexDigit)))
+                throw new InvalidDataException("Pinned readiness probes require HTTPS and an exact SHA-256 leaf fingerprint.");
         }
         foreach (string name in GameProcessNames)
             if (name is null || !Regex.IsMatch(name, @"^[A-Za-z0-9_. -]{1,120}$"))

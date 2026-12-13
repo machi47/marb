@@ -1,6 +1,9 @@
 using Marb.Host.Shared;
 using Marb.Host.Windows;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Net;
 using System.Text.Json;
 using Xunit;
 
@@ -173,6 +176,38 @@ public sealed class HostTests
         }
         public ValueTask<HostSnapshot> SetProfileAsync(ProfileMode mode, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask RequestRecoveryAsync(CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void IngressLeafPinSanAndPrivateBindValidation()
+    {
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Marb test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("marb.example.invalid");
+        san.AddIpAddress(IPAddress.Loopback);
+        san.AddIpAddress(IPAddress.Parse("192.168.1.22"));
+        request.CertificateExtensions.Add(san.Build());
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new("1.3.6.1.5.5.7.3.1") }, false));
+        var clock = TimeProvider.System;
+        using var certificate = request.CreateSelfSigned(clock.GetUtcNow().AddMinutes(-1), clock.GetUtcNow().AddHours(1));
+        var pin = IngressLeafValidation.Fingerprint(certificate);
+        var binding = new WindowsIngressBinding(1, "https://marb.example.invalid:8443",
+            ["127.0.0.1", "192.168.1.22"], pin, "S-1-5-80-1-2-3-4-5", null);
+        IngressLeafValidation.ValidateLeaf(binding, certificate, clock);
+        Assert.True(IngressLeafValidation.MatchesPinnedLeaf(certificate, pin, "127.0.0.1", clock));
+        Assert.False(IngressLeafValidation.MatchesPinnedLeaf(certificate, new string('0', 64), "127.0.0.1", clock));
+        Assert.False(IngressLeafValidation.MatchesPinnedLeaf(certificate, pin, "192.168.1.23", clock));
+        Assert.Throws<CryptographicException>(() => IngressLeafValidation.ValidateLeaf(
+            binding with { Origin = "https://wrong.example.invalid:8443" }, certificate, clock));
+        Assert.Throws<InvalidDataException>(() => (binding with { BindAddresses = ["0.0.0.0"] }).Validate());
+        Assert.Throws<InvalidDataException>(() => (binding with { BindAddresses = ["8.8.8.8"] }).Validate());
+        Assert.Throws<InvalidDataException>(() => (binding with { Origin = "https://192.168.1.23:8443" }).Validate());
+        Assert.Throws<InvalidDataException>(() => (binding with { ExpectedServerId = Guid.Empty }).Validate());
+        using var expired = request.CreateSelfSigned(clock.GetUtcNow().AddHours(-2), clock.GetUtcNow().AddHours(-1));
+        Assert.False(IngressLeafValidation.MatchesPinnedLeaf(expired, IngressLeafValidation.Fingerprint(expired), "127.0.0.1", clock));
     }
 
     private sealed class FakeTime : TimeProvider

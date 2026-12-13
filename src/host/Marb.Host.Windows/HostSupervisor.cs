@@ -17,6 +17,7 @@ public sealed class HostSupervisor : BackgroundService, IHostPlatform
     {
         AllowAutoRedirect = false, UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(2)
     }) { Timeout = TimeSpan.FromSeconds(4) };
+    private readonly Dictionary<string, HttpClient> pinnedProbes = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly SemaphoreSlim mutation = new(1, 1);
     private readonly Dictionary<string, RecoveryState> recovery;
@@ -33,6 +34,18 @@ public sealed class HostSupervisor : BackgroundService, IHostPlatform
         recovery = config.NativeServices.ToDictionary(s => s.Id, _ => new RecoveryState());
         games = config.GameProcessNames.Select(n => n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? n[..^4] : n)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var probe in config.HealthProbes.Where(p => p.CertificateSha256 is not null))
+        {
+            var fingerprint = probe.CertificateSha256!;
+            pinnedProbes.Add(probe.Id, new HttpClient(new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                ServerCertificateCustomValidationCallback = (request, certificate, _, _) =>
+                    certificate is not null && request.RequestUri is Uri uri &&
+                    IngressLeafValidation.MatchesPinnedLeaf(certificate, fingerprint, uri.IdnHost, clock)
+            }) { Timeout = TimeSpan.FromSeconds(4) });
+        }
         mode = ReadMode();
         snapshot = new(clock.GetUtcNow(), false, false, new(false, null, null, true),
             evaluator.Evaluate(mode, false, false, false), []);
@@ -226,7 +239,8 @@ public sealed class HostSupervisor : BackgroundService, IHostPlatform
     {
         try
         {
-            using var response = await http.GetAsync(HostConfiguration.ValidateProbe(url),
+            var client = pinnedProbes.TryGetValue(id, out var pinned) ? pinned : http;
+            using var response = await client.GetAsync(HostConfiguration.ValidateProbe(url),
                 HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             return response.IsSuccessStatusCode
                 ? new(id, ComponentState.Healthy, required, null)
@@ -254,5 +268,5 @@ public sealed class HostSupervisor : BackgroundService, IHostPlatform
         { return new("wsl", ComponentState.Unavailable, true, "wsl_heartbeat_unreadable"); }
     }
     private sealed record WslHeartbeat(DateTimeOffset ObservedAt, bool Healthy);
-    public override void Dispose() { http.Dispose(); base.Dispose(); }
+    public override void Dispose() { foreach (var client in pinnedProbes.Values) client.Dispose(); http.Dispose(); base.Dispose(); }
 }

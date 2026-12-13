@@ -163,8 +163,8 @@ try {
     $journal.active=$config
     $journal.pending=$null
     Write-MarbJson $paths.WslBinding $journal
-    Enable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
     if (Test-Path -LiteralPath $stopPath -PathType Leaf) { Remove-Item -LiteralPath $stopPath -ErrorAction Stop }
+    Enable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
     Start-ScheduledTask -TaskName 'MarbWslRuntime' -TaskPath '\' -ErrorAction Stop
     $hostConfig = Read-MarbJson $paths.Config
     $hostConfig.wslEnabled=$true

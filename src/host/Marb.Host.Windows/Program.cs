@@ -7,6 +7,17 @@ using Microsoft.Extensions.Hosting;
 if (!OperatingSystem.IsWindows()) return 1;
 try
 {
+    if (args.Length == 2 && args[0] is "validate-ingress-config" or "validate-ingress")
+    {
+        var binding = WindowsIngressBinding.Read(args[1]);
+        _ = binding.Addresses(requireAssigned: true);
+        if (args[0] == "validate-ingress")
+        {
+            using var certificate = WindowsIngressCertificateStore.CheckProvisioned(binding, TimeProvider.System);
+        }
+        Console.WriteLine("Ingress validation passed.");
+        return 0;
+    }
     if (args.Length == 2 && args[0] == "validate-config")
     {
         _ = HostConfiguration.Read(args[1]);
