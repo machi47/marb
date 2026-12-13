@@ -147,6 +147,7 @@
           "Marb.Core": "[1.0.0, )",
           "Marb.Modules.Authorization": "[1.0.0, )",
           "Marb.Modules.Identity": "[1.0.0, )",
+          "Marb.Modules.Networking.Gateway": "[1.0.0, )",
           "Marb.Modules.Quotas": "[1.0.0, )",
           "Marb.Persistence": "[1.0.0, )",
           "Microsoft.AspNetCore.OpenApi": "[10.0.16, )"

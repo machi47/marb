@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Marb.Contracts;
 using Marb.Core;
 using Marb.Modules.Identity;
+using Marb.Networking;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -37,6 +38,18 @@ public sealed class NetworkingModule : IMarbModule
         services.TryAddSingleton<PairingRateLimiter>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IProviderHealth, NetworkingHealth>());
         services.TryAddScoped<IPairingIdentity, IdentityPairingAuthority>();
+        // Host-provisioned, optional same-host official CLI. No user request can
+        // choose an executable or its arguments. A protected host IPC adapter
+        // registered by the composition owner takes precedence.
+        var cli = configuration["Marb:Networking:TailscaleExecutablePath"];
+        if (cli is not null)
+        {
+            if (string.IsNullOrWhiteSpace(cli) || !Path.IsPathFullyQualified(cli) ||
+                !string.Equals(Path.GetFullPath(cli), cli, OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                throw new InvalidOperationException("Tailscale diagnostics require a host-managed absolute executable path.");
+            services.TryAddSingleton<INetworkPathProbe>(_ => new TailscaleProbe(cli));
+        }
     }
     public void MapEndpoints(RouteGroupBuilder routes)
     {
