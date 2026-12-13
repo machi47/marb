@@ -54,8 +54,8 @@ class MarbIllustration extends StatelessWidget {
     return ExcludeSemantics(child:ClipRRect(
       borderRadius:BorderRadius.circular(24),
       child:ColoredBox(
-        color:dark?Color.lerp(const Color(0xff20202b),space.accent,.14)!:
-          Color.lerp(const Color(0xfff6f6fa),space.accent,.16)!,
+        color:dark?Color.lerp(const Color(0xff0b0b0b),space.accent,.12)!:
+          Color.lerp(const Color(0xfffafafa),space.accent,.13)!,
         child:SizedBox(height:height,width:double.infinity,
           child:CustomPaint(painter:_SpaceArt(space,dark))),
       ),
@@ -70,8 +70,8 @@ class _SpaceArt extends CustomPainter {
     final scale=math.min(size.width/400,size.height/200);
     c.save();c.translate((size.width-400*scale)/2,(size.height-200*scale)/2);c.scale(scale);
     final accent=space.accent;
-    final ink=dark?const Color(0xffededfa):const Color(0xff34344b);
-    final paper=dark?const Color(0xff393945):const Color(0xfffefeff);
+    final ink=dark?const Color(0xffededfa):const Color(0xff222222);
+    final paper=dark?const Color(0xff272727):const Color(0xfffefeff);
     final muted=Color.lerp(paper,accent,.38)!;
     final paint=Paint()..isAntiAlias=true;
     void rect(double x,double y,double w,double h,double r,Color color){

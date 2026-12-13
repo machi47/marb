@@ -1,47 +1,58 @@
+import 'dart:ui' show FontVariation;
 import 'package:flutter/material.dart';
 
-/// Neutral surfaces with a single indigo action color. The original cat mark
+/// Paper-white and OLED-black surfaces. The original cat mark
 /// retains its own colors; it is not the palette for every screen.
 ThemeData marbTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final scheme = ColorScheme.fromSeed(
-    seedColor: const Color(0xff5559cf), brightness: brightness,
+    seedColor: const Color(0xff68686f), brightness: brightness,
   ).copyWith(
-    primary: dark ? const Color(0xffc0c3ff) : const Color(0xff474bc0),
-    onPrimary: dark ? const Color(0xff181b52) : Colors.white,
-    primaryContainer: dark ? const Color(0xff30346c) : const Color(0xffe6e7ff),
-    onPrimaryContainer: dark ? const Color(0xffededff) : const Color(0xff272970),
-    surface: dark ? const Color(0xff151519) : const Color(0xfff8f8fa),
-    onSurface: dark ? const Color(0xfff1f0f4) : const Color(0xff202128),
-    onSurfaceVariant: dark ? const Color(0xffc0bec8) : const Color(0xff5a5b67),
-    surfaceContainerLowest: dark ? const Color(0xff111115) : Colors.white,
-    surfaceContainerLow: dark ? const Color(0xff1c1c22) : Colors.white,
-    surfaceContainer: dark ? const Color(0xff24242c) : const Color(0xffefeff3),
-    surfaceContainerHigh: dark ? const Color(0xff2d2d36) : const Color(0xffe8e8ee),
-    outline: dark ? const Color(0xff93909d) : const Color(0xff777785),
-    outlineVariant: dark ? const Color(0xff41414c) : const Color(0xffdedee6),
-    secondaryContainer: dark ? const Color(0xff34354b) : const Color(0xffe9e9f6),
-    onSecondaryContainer: dark ? const Color(0xffe6e5fa) : const Color(0xff30314c),
+    primary: dark ? const Color(0xfffafafa) : const Color(0xff161616),
+    onPrimary: dark ? Colors.black : Colors.white,
+    primaryContainer: dark ? const Color(0xff262626) : const Color(0xffededed),
+    onPrimaryContainer: dark ? Colors.white : const Color(0xff161616),
+    secondary: dark ? const Color(0xffb2b7cf) : const Color(0xff505670),
+    onSecondary: dark ? Colors.black : Colors.white,
+    surface: dark ? Colors.black : Colors.white,
+    onSurface: dark ? const Color(0xfff5f5f5) : const Color(0xff161616),
+    onSurfaceVariant: dark ? const Color(0xffb5b5b5) : const Color(0xff5c5c5c),
+    surfaceContainerLowest: dark ? Colors.black : Colors.white,
+    surfaceContainerLow: dark ? Colors.black : Colors.white,
+    surfaceContainer: dark ? const Color(0xff141414) : const Color(0xfff5f5f5),
+    surfaceContainerHigh: dark ? const Color(0xff202020) : const Color(0xffededed),
+    surfaceContainerHighest: dark ? const Color(0xff292929) : const Color(0xffe4e4e4),
+    outline: dark ? const Color(0xff828282) : const Color(0xff757575),
+    outlineVariant: dark ? const Color(0xff303030) : const Color(0xffe5e5e5),
+    secondaryContainer: dark ? const Color(0xff1b1c23) : const Color(0xffeff0f4),
+    onSecondaryContainer: dark ? const Color(0xffefeff4) : const Color(0xff292b36),
+    surfaceTint: Colors.transparent,
   );
   final base = ThemeData(useMaterial3: true, colorScheme: scheme,
+    fontFamily: 'packages/marb_ui/Manrope',
     scaffoldBackgroundColor: scheme.surface, visualDensity: VisualDensity.standard,
     materialTapTargetSize: MaterialTapTargetSize.padded);
   final text = base.textTheme;
+  // The bundled variable font has a 200–800 weight axis. Specify the axis on
+  // the major semantic styles rather than relying on synthetic bold.
+  TextStyle weighted(TextStyle style, double weight) => style.copyWith(
+    fontVariations: [FontVariation('wght', weight)],
+  );
   return base.copyWith(
     textTheme: text.copyWith(
-      headlineLarge: text.headlineLarge!.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.8, height: 1.12),
-      headlineMedium: text.headlineMedium!.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.5, height: 1.16),
-      headlineSmall: text.headlineSmall!.copyWith(fontWeight: FontWeight.w700, height: 1.2),
-      titleLarge: text.titleLarge!.copyWith(fontWeight: FontWeight.w600),
-      titleMedium: text.titleMedium!.copyWith(fontWeight: FontWeight.w600),
-      bodyLarge: text.bodyLarge!.copyWith(height: 1.42),
-      bodyMedium: text.bodyMedium!.copyWith(height: 1.4),
+      headlineLarge: weighted(text.headlineLarge!.copyWith(fontWeight: FontWeight.w700, letterSpacing: -1.2, height: 1.12), 730),
+      headlineMedium: weighted(text.headlineMedium!.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.8, height: 1.16), 710),
+      headlineSmall: weighted(text.headlineSmall!.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.4, height: 1.2), 680),
+      titleLarge: weighted(text.titleLarge!.copyWith(fontWeight: FontWeight.w600), 650),
+      titleMedium: weighted(text.titleMedium!.copyWith(fontWeight: FontWeight.w600), 620),
+      bodyLarge: weighted(text.bodyLarge!.copyWith(height: 1.46), 430),
+      bodyMedium: weighted(text.bodyMedium!.copyWith(height: 1.44), 430),
     ),
     appBarTheme: AppBarTheme(backgroundColor: scheme.surface, foregroundColor: scheme.onSurface,
       elevation: 0, scrolledUnderElevation: 0, surfaceTintColor: Colors.transparent,
-      titleTextStyle: text.titleLarge!.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface)),
+      titleTextStyle: weighted(text.titleLarge!.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface), 700)),
     cardTheme: CardThemeData(color: scheme.surfaceContainerLow, margin: EdgeInsets.zero, elevation: 0,
-      surfaceTintColor: Colors.transparent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20),
+      surfaceTintColor: Colors.transparent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18),
         side: BorderSide(color: scheme.outlineVariant))),
     inputDecorationTheme: InputDecorationTheme(filled: true, fillColor: scheme.surfaceContainer,
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
@@ -55,8 +66,8 @@ ThemeData marbTheme(Brightness brightness) {
       minimumSize: const Size(48, 52), padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)))),
     textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(minimumSize: const Size(48,48))),
-    navigationBarTheme: NavigationBarThemeData(backgroundColor: scheme.surfaceContainerLow,
-      indicatorColor: scheme.primaryContainer, elevation: 0),
+    navigationBarTheme: NavigationBarThemeData(backgroundColor: scheme.surface,
+      indicatorColor: scheme.primaryContainer, elevation: 0, surfaceTintColor: Colors.transparent),
     navigationRailTheme: NavigationRailThemeData(backgroundColor: scheme.surfaceContainerLow,
       indicatorColor: scheme.primaryContainer),
     dividerTheme: DividerThemeData(color: scheme.outlineVariant, space: 1),
@@ -111,7 +122,7 @@ class MarbNotice extends StatelessWidget {
     final ink=error?colors.onErrorContainer:colors.onSecondaryContainer;
     return Semantics(liveRegion:true,child:Card(color:error?colors.errorContainer:colors.secondaryContainer,
       child:Padding(padding:const EdgeInsets.all(14),child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Icon(error?Icons.info_outline:Icons.info_outline, color:ink, size:20),
+        Icon(error?Icons.error_outline:Icons.info_outline, color:ink, size:20),
         const SizedBox(width:10),
         Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text(message,style:TextStyle(color:ink)),

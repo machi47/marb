@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:marb_api/marb_api.dart';
 import 'package:marb_ui/marb_ui.dart';
 import 'connection_port.dart';
@@ -23,6 +24,10 @@ class MarbApp extends StatefulWidget {
 }
 class _MarbAppState extends State<MarbApp>{
   ThemeMode theme=ThemeMode.system;
+  @override void initState(){super.initState();LicenseRegistry.addLicense(()async*{
+    final license=await rootBundle.loadString('packages/marb_ui/assets/fonts/OFL.txt');
+    yield LicenseEntryWithLineBreaks(const ['Manrope'],license);
+  });}
   @override Widget build(BuildContext context)=>MaterialApp(title:'Marb',debugShowCheckedModeBanner:false,
     theme:marbTheme(Brightness.light),darkTheme:marbTheme(Brightness.dark),themeMode:theme,
     home:MarbShell(port:widget.port,features:widget.features,themeMode:theme,onThemeChanged:(value)=>setState(()=>theme=value)));
@@ -314,6 +319,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
         ]))),
       ]);
       return Scaffold(appBar:AppBar(
+        systemOverlayStyle:Theme.of(context).brightness==Brightness.dark?SystemUiOverlayStyle.light:SystemUiOverlayStyle.dark,
         leading:!wide&&_route==5?IconButton(tooltip:'Back',icon:const Icon(Icons.arrow_back),onPressed:()=>_navigate(_lastSpace)):null,
         title:_route==0?const MarbBrand():Text(_labels[_route]),
         actions:[

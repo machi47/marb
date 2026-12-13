@@ -8,3 +8,11 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+
+flutter:
+  fonts:
+    - family: Manrope
+      fonts:
+        - asset: assets/fonts/Manrope-Variable.ttf
+  assets:
+    - assets/fonts/OFL.txt
