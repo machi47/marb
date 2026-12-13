@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "stableMain": "bab2e8a679e5b41adda58900e9521a31b8d61d56",
-  "integrationSha": "17309866525a05f96fb528f6e4acc2697c865a92",
+  "integrationSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
   "milestones": [
     {
       "lane": "12",
@@ -54,6 +54,36 @@
       "status": "PASS_INFRASTRUCTURE_ONLY",
       "observations": [
         "All six PR jobs and both dev-package jobs passed; peer product gates not waived."
+      ]
+    },
+    {
+      "lane": "01",
+      "pr": 24,
+      "headSha": "52916bb37e2fd2b50bc24e22b845dcf9d0f285b5",
+      "mergedSha": "08e4e6a90aa37fd94ab44dd02c2c78c678d4004d",
+      "reviewedCandidateSha": "76057894909b9eff11d47ec3bb64f80a98ea8faa",
+      "runId": 49140319305,
+      "status": "PASS_CORE_APPLICABLE_GATES",
+      "integratedTree": "f39b469c73c5a3a96db3f1b92ffa1166996cf775",
+      "integratedRunId": 49140598621,
+      "integratedRunStatus": "SUCCESS_DEVELOPMENT_ONLY",
+      "observations": [
+        "5 builds per OS, Linux 17 real PostgreSQL tests and process smoke; Windows database tests blocked. Production source unchanged from passed full gateway; latest diff only handoff."
+      ]
+    },
+    {
+      "lane": "08",
+      "pr": 8,
+      "headSha": "a772134142896390c312f7745eab20e2aa9416a1",
+      "mergedSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
+      "reviewedCandidateSha": "0bbf52bc0e0629706333f0297ef2e6054cf13a9c",
+      "runId": 49140319305,
+      "status": "PASS_IDENTITY_FOUNDATION_APPLICABLE_GATES",
+      "integratedTree": "935bc471534bc472eebb248ddf06dbafddcbb15e",
+      "integratedRunId": 49140820715,
+      "integratedRunStatus": "IN_PROGRESS_AT_OBSERVATION",
+      "observations": [
+        "Identity-only 10 builds each OS, Linux 6 core + 8 real security tests, Windows 6 security tests. Combined current core/identity/networking Linux 33 tests across 17 projects including required real PostgreSQL/TLS and pairing, process recovery. Combined Windows job success; Windows-specific DB/physical key-store and real provider gates remain open. Exact integrated tree matches intermediate combined source candidate."
       ]
     }
   ],
@@ -974,7 +1004,7 @@
     "scope": "Repeated same-runner publish and zip; unsigned framework-dependent development packages, not installer. Dependency inventory not complete SBOM."
   },
   "focusedAcceptance": {
-    "status": "IN_PROGRESS",
+    "status": "PASS_APPLICABLE_CORE_IDENTITY_SECURITY_PROVIDER_BLOCKED",
     "locks": {
       "schemaVersion": 1,
       "core": {
@@ -1084,7 +1114,9 @@
     },
     "runId": 49140319305,
     "observations": [
-      "Provider diagnostic job failed early: missing FFmpeg tool on hosted Ubuntu runner. Artifact 16686544945; no actual provider attempted on this job. Added authenticated distro test-tool setup and separate real-provider workflow; no production codec claim."
+      "Provider diagnostic job failed early: missing FFmpeg tool on hosted Ubuntu runner. Artifact 16686544945; no actual provider attempted on this job. Added authenticated distro test-tool setup and separate real-provider workflow; no production codec claim.",
+      "All six focused core/identity/security jobs succeeded; Linux combined locked overlay 247a5b8c9f9e602f5a2b301ffb3a523bb63b8da3/tree 9845de381b1959f874ef87f622b4b9b0f63a81e8; 17 builds and 33 tests. Artifacts core 16686554364/16687660510, identity 16687755474/16687411499, security 16687392260/16686693615. Latest networking server qualified but current client changes not covered by old APK/web build; retain PR18 pending client qualification.",
+      "Fixture run 49140446057 failed installed-version equality due to literal backslash before dpkg-query variable; logs artifact 16687455902. Correct argv formatting without shell interpolation; no actual Jellyfin fixture claim."
     ]
   },
   "localIntegrationVerification": {

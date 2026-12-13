@@ -37,7 +37,7 @@ def main():
     version = match.group(1)
     (out / "apt-install.log").write_text(call(["sudo", "-n", "apt-get", "install", "-y",
         "--no-install-recommends", "ffmpeg=" + version], 360), encoding="utf-8")
-    actual = call(["dpkg-query", "-W", "-f=\${Version}", "ffmpeg"], 30).strip()
+    actual = call(["dpkg-query", "-W", "-f=${Version}", "ffmpeg"], 30).strip()
     if actual != version:
         raise ValueError("Installed FFmpeg package version differs")
     tools = {}
@@ -59,5 +59,5 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        print("Fixture setup failed: " + type(exc).__name__, file=sys.stderr)
+        print("Fixture setup failed: " + type(exc).__name__ + ": " + str(exc), file=sys.stderr)
         sys.exit(1)
