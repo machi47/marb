@@ -110,6 +110,7 @@ public sealed class RealMediaDatabaseTests
         Assert.Equal(JobState.Succeeded,done!.State);
         Assert.Equal(bytes.LongLength,(await quota.GetUsageAsync(fixture.AScope,ct)).OriginalBytes);
         Assert.Equal(0L,(await quota.GetUsageAsync(fixture.AScope,ct)).ReservedBytes);
+        services.GetRequiredService<IOptions<ImportOptions>>().Value.Enabled = true;
         var route = "/api/v1/imports/"+done.Id;
         using(var result = await a.GetAsync(route+"/result",ct))
         {

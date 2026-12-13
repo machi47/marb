@@ -277,7 +277,7 @@ def main():
             with os.fdopen(fd, "w", encoding="utf-8") as out:
                 json.dump(fixture, out)
             xml = root / "results.xml"
-            env = dict(os.environ, MARB_MEDIA_PROVIDER_FIXTURE=str(config_file))
+            env = dict(os.environ, MARB_MEDIA_PROVIDER_FIXTURE=str(config_file), MARB_CI_EPHEMERAL_DB="1")
             # Full test output may contain fixture secrets; only report named outcomes.
             test_failure = None
             try:
@@ -295,7 +295,7 @@ def main():
             if test_failure or not tests or any(t.attrib.get("result") != "Pass" for t in tests):
                 raise test_failure or FixtureFailure("actual-provider-test: required named test not passed")
             print(json.dumps({"status": "PASS", "image": IMAGE, "version": server["Version"],
-                              "actualProviderTests": len(tests), "scope": "real Jellyfin / test-only Marb identity adapter"}))
+                              "actualProviderTests": len(tests), "scope": "real Jellyfin + actual Marb PostgreSQL, identity, encrypted binding, authorization and TLS"}))
         except FixtureFailure as exc:
             raise SystemExit("FAIL: " + str(exc)) from None
         except (KeyError, TypeError, ValueError, OSError, RuntimeError, ET.ParseError) as exc:

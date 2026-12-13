@@ -110,7 +110,7 @@ internal sealed class MediaDatabaseFixture : IAsyncDisposable
                     ["Marb:Database:RuntimeOnly"] = "false",
                     ["Marb:Quotas:Enabled"] = "true", ["Marb:Quotas:VolumeRoot"] = "/",
                     ["Marb:Quotas:MinimumFreeBytes"] = "0", ["Marb:Quotas:MaxOutstandingPerScope"] = "64",
-                    ["Marb:Imports:Enabled"] = "true", ["Marb:Imports:Root"] = imports,
+                    ["Marb:Imports:Enabled"] = "false", ["Marb:Imports:Root"] = imports,
                     ["Marb:Media:Enabled"] = (providerOrigin is not null).ToString(),
                     ["Marb:Media:BaseUrl"] = providerOrigin,
                     ["Marb:Media:ExpectedServerId"] = providerServer?.ToString("D")
