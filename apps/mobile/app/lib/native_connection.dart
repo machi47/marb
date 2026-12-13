@@ -17,7 +17,7 @@ MarbApiException _connectionError(net.ConnectionFailure error) {
 
 /// The pinned delegate verifies TLS before sending each bearer. No CA-only
 /// fallback, redirect, or secondary credential store is permitted.
-class _PinnedGateway implements MarbTransferTransport {
+class _PinnedGateway implements MarbTransferTransport,MarbNoContentTransport {
   _PinnedGateway(this.transport);
   final net.PinnedTransport transport;
   final Set<net.PinnedTransport> _extra={};
@@ -41,6 +41,13 @@ class _PinnedGateway implements MarbTransferTransport {
     try{return await delegate.requestJson(method,path,bearer:bearer,body:body,idempotencyKey:idempotencyKey);}
     on net.ConnectionFailure catch(e){throw _connectionError(e);}
     finally{_extra.remove(delegate);delegate.close();_release();}
+  }
+  @override Future<void> requestNoContent(String method,String path,{required String bearer,
+      Map<String,Object?>? body,String? idempotencyKey})async{
+    _acquire();
+    try{await transport.requestNoContent(method,path,bearer:bearer,body:body,idempotencyKey:idempotencyKey);}
+    on net.ConnectionFailure catch(e){throw _connectionError(e);}
+    finally{_release();}
   }
   @override Future<Object?> uploadChunk(String method,String path,{required String bearer,required int offset,
       required int length,required Stream<List<int>> source,String? idempotencyKey,

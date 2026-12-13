@@ -42,6 +42,7 @@ export class Dashboard {
     this.set({locked:false,scope,server:{kind:'loading'},storage:{kind:'loading'},jobs:{kind:'loading'}});
     try {
       client=this.createClient();this.api=client;
+      client.onAuthorizationLost(()=>this.handle401(new GatewayError(401,'Session ended. Sign in again.'),epoch));
       user=decodeUser(await client.get('/api/v1/auth/me',this.sessionSignal.signal));
       if(epoch!==this.epoch)return;
       if(user.disabled)throw new GatewayError(401,'Account disabled.');

@@ -74,6 +74,9 @@ class ShellController extends ChangeNotifier {
       final connection=await port.open(account);
       if(!_current(epoch)){connection.api.close();return;}
       _api=connection.api;
+      connection.api.onAuthorizationLost((){
+        if(_current(epoch))lock(retainSelection:true,message:'Session ended. Reconnect or pair again.');
+      });
       final expires=connection.accessExpiresAt;
       if(expires!=null){
         final remaining=expires.difference(DateTime.now());

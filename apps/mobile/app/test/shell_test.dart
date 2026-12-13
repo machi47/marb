@@ -57,6 +57,24 @@ void main(){
     controller.lock();pending.complete(profile);await selecting;
     expect(controller.context,isNull);expect(controller.user,isNull);expect(transport.closed,isTrue);
   });
+  test('feature 401 clears the native session while 403 does not',()async{
+    var status=403;
+    final transport=_Transport((path)async{
+      if(path.endsWith('/me'))return profile;
+      if(path.endsWith('/server'))return server;
+      if(path.contains('/storage'))return storage;
+      if(path.contains('/jobs'))return {'items':[],'nextCursor':null};
+      throw MarbApiException(status,'Denied');
+    });
+    final controller=ShellController(_Port(transport));addTearDown(controller.dispose);
+    await controller.initialize();await controller.select(account);
+    final feature=controller.context!;
+    await expectLater(feature.api.get('/api/v1/photos/assets'),throwsA(isA<MarbApiException>()));
+    expect(controller.context,same(feature));
+    status=401;
+    await expectLater(feature.api.get('/api/v1/photos/assets'),throwsA(isA<MarbApiException>()));
+    expect(controller.context,isNull);expect(controller.user,isNull);expect(transport.closed,isTrue);
+  });
   test('native path cannot escape pinned gateway scope',(){
     final origin=gatewayOrigin('https://example.test');
     expect(gatewayUri(origin,'/api/v1/jobs?cursor=a%2Fb').host,'example.test');
@@ -69,7 +87,7 @@ void main(){
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(const MarbApp());await tester.pumpAndSettle();
     expect(find.text('Your household, your data'),findsOneWidget);
-    final photos=find.widgetWithText(TextButton,'Photos');
+    final photos=find.byKey(const ValueKey('nav-1'));
     await tester.ensureVisible(photos);await tester.tap(photos);await tester.pumpAndSettle();
     expect(find.text('Photos unavailable'),findsOneWidget);expect(tester.takeException(),isNull);
   });

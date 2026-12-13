@@ -127,3 +127,17 @@ test('authenticated byte/mutation seams enforce scoped routes, headers, limits a
   const response=await tooLarge.bytes('/api/v1/media/streams/'+ 'a'.repeat(16),3,undefined,10);
   await assert.rejects(response.arrayBuffer());tooLarge.close();client.close();
 });
+
+test('401 from a mounted feature purges every private dashboard view, while 403 preserves the session',async()=>{
+  let state,authLost=0,featureStatus=403;
+  const dash=new Dashboard(s=>state=s,()=>new GatewayClient(async path=>{
+    if(path.endsWith('/me'))return json(user);if(path.endsWith('/server'))return json(server);
+    if(path.includes('/storage'))return json(storage);if(path.includes('/jobs'))return json({items:[job(8)],nextCursor:null});
+    return rejected(featureStatus);
+  },'secret'),()=>authLost++);
+  await dash.refresh();const context=dash.context;
+  await assert.rejects(context.api.get('/api/v1/photos/assets'),e=>e.status===403);
+  assert.equal(dash.context,context);assert.equal(authLost,0);
+  featureStatus=401;await assert.rejects(context.api.get('/api/v1/photos/assets'),e=>e.status===401);
+  assert.equal(dash.context,null);assert.equal(context.signal.aborted,true);assert.equal(state.user,null);assert.equal(state.jobs.kind,'idle');assert.equal(authLost,1);
+});

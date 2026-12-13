@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:marb_api/marb_api.dart';
 import 'package:marb_ui/marb_ui.dart';
 import 'connection_port.dart';
+import 'device_panel.dart';
 import 'pairing_panel.dart';
 import 'shell_controller.dart';
 import 'composition.dart';
@@ -182,6 +183,8 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
       if(data.isEmpty)const Text('No members returned.'),
       for(final u in data)ListTile(title:Text(u.displayName),subtitle:Text('${u.username} · ${u.role} · ${u.disabled?'Disabled':'Enabled'}')),
     ]),'Member list unavailable.')),
+    if(controller.context!=null&&{CapabilityState.available,CapabilityState.degraded}.contains(_featureState('networking')))
+      DevicePanel(key:ValueKey('devices:${controller.epoch}'),feature:controller.context!),
     _feature('identity','Household administration'),_feature('compression','Compression preferences'),_feature('backups','Protection and recovery'),_feature('host','Host and diagnostics'),_feature('networking','Devices and connections'),
   ];
   @override Widget build(BuildContext context)=>ListenableBuilder(listenable:controller,builder:(context,child){
@@ -208,7 +211,7 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
       bottomNavigationBar:wide?null:SafeArea(top:false,child:Material(color:Theme.of(context).colorScheme.surfaceContainer,
         child:SingleChildScrollView(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:6),child:Row(children:[
           for(var i=0;i<_labels.length;i++)Semantics(selected:_route==i,child:TextButton.icon(
-            onPressed:()=>_navigate(i),icon:Icon(_icons[i]),label:Text(_labels[i]),
+            key:ValueKey('nav-$i'),onPressed:()=>_navigate(i),icon:Icon(_icons[i]),label:Text(_labels[i]),
             style:TextButton.styleFrom(minimumSize:const Size(48,48),backgroundColor:_route==i?Theme.of(context).colorScheme.secondaryContainer:null))),
         ])))));
     });

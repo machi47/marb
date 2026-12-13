@@ -3,6 +3,7 @@
   import { Dashboard, type DashboardState } from '$lib/shell/dashboard';
   import { navigation, routeFromHash, type RouteId } from '$lib/shell/navigation';
   import { features, featureState, propsForFeature, pairingAdminFor, type FeatureId } from '$lib/shell/features';
+  import DevicePanel from '$lib/shell/DevicePanel.svelte';
   import PairingPanel from '$lib/shell/PairingPanel.svelte';
   import { BrowserSession, secureWebOrigin } from '$lib/api/identity';
   import { GatewayError } from '$lib/api/transport';
@@ -139,6 +140,9 @@
         </section>{/if}
         {#if pairingAdmin && context && server && ['available','degraded'].includes(featureState(server.capabilities,'networking'))}
           {#key context}<section class="panel"><PairingPanel controller={pairingAdmin} signal={context.signal}/></section>{/key}
+        {/if}
+        {#if context && server && ['available','degraded'].includes(featureState(server.capabilities,'networking'))}
+          {#key context}<section class="panel"><DevicePanel {context}/></section>{/key}
         {/if}
         {#each settings as item}
           {@const component=features[item.id]}

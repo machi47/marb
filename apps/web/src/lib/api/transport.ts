@@ -25,8 +25,14 @@ function statusMessage(status: number): string {
 export class GatewayClient implements JsonReader {
   private controller = new AbortController();
   private bearer: string | undefined;
+  private authorizationLost: (()=>void)|undefined;
   constructor(private readonly fetcher: typeof fetch = fetch, bearer?: string) { this.bearer = bearer; }
-  close(): void { this.bearer = undefined; this.controller.abort(); }
+  close(): void { this.bearer = undefined; this.authorizationLost=undefined; this.controller.abort(); }
+  onAuthorizationLost(handler:()=>void):void { this.authorizationLost=handler; }
+  private reportUnauthorized():void {
+    if(!this.bearer||this.controller.signal.aborted)return;
+    const handler=this.authorizationLost;this.authorizationLost=undefined;handler?.();
+  }
   get(path: string, signal?: AbortSignal): Promise<unknown> { return this.request('GET', path, undefined, signal); }
   post(path: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     return this.request('POST',path,body,signal);
@@ -63,7 +69,7 @@ export class GatewayClient implements JsonReader {
       const response = await this.fetcher(gatewayPath(path), {method, credentials:'omit', redirect:'error', cache:'no-store', signal:combined, body:encoded,
         headers: { Accept:'application/json, application/problem+json', ...(binary?{'Content-Type':'application/octet-stream','Upload-Offset':String(uploadOffset)}:encoded!==undefined?{'Content-Type':'application/json'}:{}), ...(this.bearer ? {Authorization:'Bearer ' + this.bearer} : {}), ...(idempotencyKey?{'Idempotency-Key':idempotencyKey}:{}) }});
       if(combined.aborted) { await response.body?.cancel(); throw new GatewayError(0,'Request cancelled.'); }
-      if (!response.ok) { await response.body?.cancel(); throw new GatewayError(response.status, statusMessage(response.status)); }
+      if (!response.ok) { await response.body?.cancel(); if(response.status===401&&!combined.aborted)this.reportUnauthorized(); throw new GatewayError(response.status, statusMessage(response.status)); }
       if(response.redirected){await response.body?.cancel();throw new GatewayError(0,'Redirected gateway response rejected.');}
       if(response.status===204&&method!=='GET')return null;
       if(expectNoContent){await response.body?.cancel();throw new GatewayError(0,'Expected explicit no-content confirmation.');}
@@ -106,7 +112,7 @@ export class GatewayClient implements JsonReader {
     try{
       combined.throwIfAborted();
       const result=await this.fetcher(gatewayPath(path),{method:'GET',credentials:'omit',redirect:'error',cache:'no-store',signal:combined,headers:{Accept:'*/*',Authorization:'Bearer '+this.bearer,...(ifMatch!==undefined?{'If-Match':ifMatch}:{})}});
-      if(combined.aborted||result.redirected||result.status!==200||!result.body){await result.body?.cancel();throw new GatewayError(result.status===200?0:result.status,'Byte response unavailable.');}
+      if(combined.aborted||result.redirected||result.status!==200||!result.body){await result.body?.cancel();if(result.status===401&&!combined.aborted&&!result.redirected)this.reportUnauthorized();throw new GatewayError(result.status===200?0:result.status,'Byte response unavailable.');}
       if(ifMatch!==undefined&&result.headers.get('etag')!==ifMatch){await result.body.cancel();throw new GatewayError(409,'The file version changed. Refresh the listing.');}
       const rawLength=result.headers.get('content-length'),encoding=result.headers.get('content-encoding');
       if((encoding&&encoding!=='identity')||(rawLength!==null&&(!/^\d+$/.test(rawLength)||Number(rawLength)>maxBytes))){await result.body.cancel();throw new GatewayError(0,'Unexpected transfer size or encoding.');}

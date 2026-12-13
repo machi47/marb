@@ -107,6 +107,10 @@ abstract interface class MarbTransferTransport implements MarbJsonTransport {
     required FutureOr<void> Function(List<int>) onChunk,int? rangeStart,int? rangeEnd,String? ifMatch,
     Duration deadline=const Duration(minutes:2)});
 }
+abstract interface class MarbNoContentTransport implements MarbJsonTransport {
+  Future<void> requestNoContent(String method,String path,{required String bearer,
+    Map<String,Object?>? body,String? idempotencyKey});
+}
 class MarbApi {
   MarbApi({required Uri origin, String? bearer, HttpClient Function()? clientFactory})
     : origin = gatewayOrigin(origin.toString()), _bearer = bearer, _factory = clientFactory ?? HttpClient.new, _transport = null;
@@ -117,15 +121,35 @@ class MarbApi {
   final HttpClient Function() _factory;
   String? _bearer;
   bool _closed = false;
+  void Function()? _authorizationLost;
   final Set<HttpClient> _active = {};
   static const maxJsonBytes = 1024 * 1024;
   static const deadline = Duration(seconds: 15);
   void close() {
     _closed = true;
+    _authorizationLost=null;
     _bearer = null;
     _transport?.close();
     for (final client in _active) { client.close(force: true); }
     _active.clear();
+  }
+  void onAuthorizationLost(void Function() handler){_authorizationLost=handler;}
+  Future<T> _observe<T>(Future<T> Function() operation)async{
+    try{return await operation();}
+    on MarbApiException catch(e){
+      if(e.status==401&&!_closed&&_bearer!=null){
+        final handler=_authorizationLost;_authorizationLost=null;handler?.call();
+      }
+      rethrow;
+    }
+  }
+  bool get supportsNoContent=>!_closed&&_bearer!=null&&_transport is MarbNoContentTransport;
+  Future<void> noContent(String method,String path,{Map<String,Object?>? body,String? idempotencyKey})async{
+    if(!supportsNoContent)throw const MarbApiException(503,'Confirmed mutation transport unavailable.');
+    gatewayUri(origin,path);
+    final transport=_transport! as MarbNoContentTransport;
+    await _observe(()=>transport.requestNoContent(method,path,bearer:_bearer!,body:body,idempotencyKey:idempotencyKey));
+    _live();
   }
   bool get supportsTransfers=>!_closed&&_bearer!=null&&_transport is MarbTransferTransport;
   MarbTransferTransport _streaming(String path){
@@ -137,14 +161,14 @@ class MarbApi {
   Future<Object?> jsonRequest(String method,String path,{Map<String,Object?>? body,String? idempotencyKey,
       Duration deadline=const Duration(seconds:30)})async{
     final transport=_streaming(path);
-    final result=await transport.jsonRequest(method,path,bearer:_bearer!,body:body,idempotencyKey:idempotencyKey,deadline:deadline);
+    final result=await _observe(()=>transport.jsonRequest(method,path,bearer:_bearer!,body:body,idempotencyKey:idempotencyKey,deadline:deadline));
     _live();return result;
   }
   Future<Object?> uploadChunk(String method,String path,{required int offset,required int length,
       required Stream<List<int>> source,String? idempotencyKey,Duration deadline=const Duration(minutes:2)})async{
     final transport=_streaming(path);
-    final result=await transport.uploadChunk(method,path,bearer:_bearer!,offset:offset,length:length,
-      source:source,idempotencyKey:idempotencyKey,deadline:deadline);
+    final result=await _observe(()=>transport.uploadChunk(method,path,bearer:_bearer!,offset:offset,length:length,
+      source:source,idempotencyKey:idempotencyKey,deadline:deadline));
     _live();return result;
   }
   Future<MarbDownloadReceipt> download(String path,{required int maxBytes,
@@ -152,17 +176,17 @@ class MarbApi {
       required FutureOr<void> Function(List<int>) onChunk,int? rangeStart,int? rangeEnd,
       String? ifMatch,Duration deadline=const Duration(minutes:2)})async{
     final transport=_streaming(path);
-    final result=await transport.download(path,bearer:_bearer!,maxBytes:maxBytes,
+    final result=await _observe(()=>transport.download(path,bearer:_bearer!,maxBytes:maxBytes,
       onHeaders:(meta)async{_live();await onHeaders(meta);_live();},
       onChunk:(chunk)async{_live();await onChunk(chunk);_live();},
-      rangeStart:rangeStart,rangeEnd:rangeEnd,ifMatch:ifMatch,deadline:deadline);
+      rangeStart:rangeStart,rangeEnd:rangeEnd,ifMatch:ifMatch,deadline:deadline));
     _live();return result;
   }
   Future<Object?> get(String path) async {
     if (_closed) throw const MarbApiException(0, 'Session closed.');
     final uri = gatewayUri(origin, path);
     if (_transport != null) {
-      final result = await _transport.request('GET', path, bearer: _bearer);
+      final result = await _observe(()=>_transport.request('GET', path, bearer: _bearer));
       if (_closed) throw const MarbApiException(0, 'Session closed.');
       return result;
     }
@@ -201,7 +225,7 @@ class MarbApi {
   Future<Object?> post(String path, {Map<String,Object?>? body}) async {
     if (_closed || _transport == null) throw const MarbApiException(0, 'Verified transport required.');
     gatewayUri(origin, path);
-    final result = await _transport.request('POST', path, body: body, bearer: _bearer);
+    final result = await _observe(()=>_transport.request('POST', path, body: body, bearer: _bearer));
     if (_closed) throw const MarbApiException(0, 'Session closed.');
     return result;
   }
