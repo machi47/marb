@@ -276,10 +276,29 @@ public sealed class DatabaseSecurityTests
                 await cmd.ExecuteNonQueryAsync(ct);
         }
         await Fails(409,()=>SecurityDatabasePrivileges.GrantAsync(migrationSource,Guid.NewGuid(),name,ct));
-        await SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
-        await SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
+        await Fails(409,()=>SecurityDatabasePrivileges.VerifyRuntimeAsync(migrationSource,serverId,ct));
         var cfg=new NpgsqlConnectionStringBuilder(connection){Username=name,Password=secret,Pooling=false};
         await using var runtime=NpgsqlDataSource.Create(cfg.ConnectionString);
+        await Fails(503,()=>SecurityDatabasePrivileges.VerifyRuntimeAsync(runtime,serverId,ct));
+        await SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
+        await SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
+        await SecurityDatabasePrivileges.VerifyRuntimeAsync(runtime,serverId,ct);
+        await Fails(409,()=>SecurityDatabasePrivileges.VerifyRuntimeAsync(runtime,Guid.NewGuid(),ct));
+        // Even column-level audit changes and grant delegation are outside the runtime allowlist.
+        await using(var ownerConnection=await migrationSource.OpenConnectionAsync(ct))
+        {
+            await using(var cmd=new NpgsqlCommand("GRANT UPDATE(action) ON marb_identity.audit TO "+quoted,ownerConnection))
+                await cmd.ExecuteNonQueryAsync(ct);
+            await Fails(409,()=>SecurityDatabasePrivileges.VerifyRuntimeAsync(runtime,serverId,ct));
+            await Fails(409,()=>SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct));
+            await using(var cmd=new NpgsqlCommand("REVOKE UPDATE(action) ON marb_identity.audit FROM "+quoted,ownerConnection))
+                await cmd.ExecuteNonQueryAsync(ct);
+            await using(var cmd=new NpgsqlCommand("REVOKE SELECT ON marb_identity.audit FROM "+quoted,ownerConnection))
+                await cmd.ExecuteNonQueryAsync(ct);
+            await Fails(503,()=>SecurityDatabasePrivileges.VerifyRuntimeAsync(runtime,serverId,ct));
+        }
+        await SecurityDatabasePrivileges.GrantAsync(migrationSource,serverId,name,ct);
+        await SecurityDatabasePrivileges.VerifyRuntimeAsync(runtime,serverId,ct);
         await using(var c=await runtime.OpenConnectionAsync(ct))
         {
             await using(var cmd=new NpgsqlCommand("SELECT current_user",c))
