@@ -17,7 +17,9 @@ ENV = {'PATH':'/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'H
 SCHEMAS = {
     'marb_core': ['src/server/Marb.Persistence/Migrations/001_core.sql', 'src/server/Marb.Persistence/Migrations/002_idempotency.sql'],
     'marb_identity': ['src/server/Marb.Modules.Identity/Migrations/001_identity.sql'],
-    'marb_authorization': ['src/server/Marb.Modules.Authorization/Migrations/001_authorization.sql'],
+    'marb_authorization': ['src/server/Marb.Modules.Authorization/Migrations/001_authorization.sql',
+                           'src/server/Marb.Modules.Authorization/Migrations/002_provider_ownership.sql',
+                           'src/server/Marb.Modules.Authorization/Migrations/003_canonical_accounts.sql'],
     'marb_quotas': ['src/server/Marb.Modules.Quotas/Migrations/001_quotas.sql'],
 }
 
@@ -85,6 +87,12 @@ def qualify(pull=False, require_security=False):
                 for file in files:
                     sql(name,file.read_text(),migrator=True)
                 tested.append(schema)
+                if schema != 'marb_core':
+                    # Lane 08 owns exact grants; broad defaults would make its
+                    # GrantAsync precondition fail. Do not impersonate that operator.
+                    check(sql(name,f"SELECT NOT has_schema_privilege(current_user,'{schema}','USAGE') AND NOT has_schema_privilege(current_user,'{schema}','CREATE');").stdout.strip()=='t',f'{schema} unexpectedly granted to runtime')
+                    check(sql(name,f"SELECT NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='{schema}' AND c.relkind IN ('r','p') AND (has_table_privilege(current_user,c.oid,'SELECT') OR has_table_privilege(current_user,c.oid,'INSERT') OR has_table_privilege(current_user,c.oid,'UPDATE') OR has_table_privilege(current_user,c.oid,'DELETE') OR has_table_privilege(current_user,c.oid,'TRUNCATE')));").stdout.strip()=='t',f'{schema} unsafe default privileges')
+                    continue
                 check(sql(name,f"SELECT has_schema_privilege(current_user,'{schema}','USAGE') AND NOT has_schema_privilege(current_user,'{schema}','CREATE');").stdout.strip()=='t',f'{schema} schema privileges invalid')
                 sql(name,f'CREATE TABLE {schema}.lane03_role_fixture(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, payload text NOT NULL);',migrator=True)
                 check(sql(name,f"INSERT INTO {schema}.lane03_role_fixture(payload) VALUES ('synthetic') RETURNING id;").stdout.strip()=='1',f'{schema} insert/sequence denied')
@@ -94,7 +102,7 @@ def qualify(pull=False, require_security=False):
                 for denied in (f'CREATE TABLE {schema}.forbidden(id int);',f'TRUNCATE {schema}.lane03_role_fixture;',f'DROP TABLE {schema}.lane03_role_fixture;'):
                     check(sql(name,denied,allow_failure=True).returncode!=0,f'{schema} runtime DDL unexpectedly allowed')
             check(sql(name,'SELECT count(*) FROM marb_core.server_identity;').stdout.strip()=='0','Runtime cannot query actual core table')
-            print('PASS: real isolated core-role initialization and actual migration schemas: '+', '.join(tested))
+            print('PASS: real isolated core-role initialization, core CRUD and security pre-grant denial: '+', '.join(tested))
         finally:
             # Unique label and name; never prune or remove an unrelated container.
             try:

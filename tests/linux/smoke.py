@@ -85,7 +85,7 @@ def query(c, sql, migrator=False):
 
 
 def assert_payload(c):
-    require(query(c, 'SELECT payload FROM marb_lane03_qualification WHERE id=1;') == 'synthetic', 'Database fixture not retained')
+    require(query(c, 'SELECT payload FROM marb_core.marb_lane03_qualification WHERE id=1;') == 'synthetic', 'Database fixture not retained')
     require((Path(c['data'])/'photos/library/marb-qualification.txt').read_bytes() == b'synthetic-original\n', 'File fixture not retained')
 
 
@@ -122,9 +122,9 @@ def install(prerequisites):
     (DATA/'qualification.fixture').write_text(c['id'])
     c=config()
     require(query(c,"SELECT (NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole)::text FROM pg_roles WHERE rolname=current_user;") == 'true','Database role is overprivileged')
-    require(query(c,"SELECT has_schema_privilege(current_user,'public','CREATE')::text;") == 'false','Runtime role has DDL privileges')
-    query(c,"CREATE TABLE marb_lane03_qualification(id int primary key, payload text not null);", migrator=True)
-    query(c,"INSERT INTO marb_lane03_qualification VALUES(1,'synthetic');")
+    require(query(c,"SELECT (has_schema_privilege(current_user,'marb_core','USAGE') AND NOT has_schema_privilege(current_user,'marb_core','CREATE'))::text;") == 'true','Runtime core schema privileges invalid')
+    query(c,"CREATE TABLE marb_core.marb_lane03_qualification(id int primary key, payload text not null);", migrator=True)
+    query(c,"INSERT INTO marb_core.marb_lane03_qualification VALUES(1,'synthetic');")
     run([*HOST,'files-cron'],timeout=360)
     (DATA/'photos/library/marb-qualification.txt').write_bytes(b'synthetic-original\n')
     secret_hash=hashlib.sha256((STATE/'secrets.json').read_bytes()).digest()
@@ -151,7 +151,7 @@ def upgrade():
     candidate=config(); require(candidate['data']==str(CANDIDATE),'Data switch failed')
     run(['systemctl','start','marb-stack.service'],timeout=800)
     ready(); assert_payload(candidate)
-    query(candidate,"UPDATE marb_lane03_qualification SET payload='candidate' WHERE id=1;")
+    query(candidate,"UPDATE marb_core.marb_lane03_qualification SET payload='candidate' WHERE id=1;")
     run(['systemctl','stop','marb-stack.service'],timeout=360)
     run([*HOST,'rollback'])
     require(config()['data']==str(DATA) and CANDIDATE.exists(),'Rollback did not preserve both roots')
