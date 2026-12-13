@@ -504,14 +504,18 @@ function Invoke-MarbHostConfigurationChange($State,$New,[bool]$RequireReady=$fal
     Assert-MarbHostConfigForSlot $State $New
     $wasReady=$false
     try { $wasReady=[bool](Get-MarbStatus (Test-MarbSlot $State.active)).ready } catch {}
-    if (Test-MarbSameJson $old $New) { return (Wait-MarbHost $State.active ($RequireReady -or $wasReady)) }
+    $targetReady=$RequireReady -or ($wasReady -and -not $AllowWslChange)
+    if (Test-MarbSameJson $old $New) {
+        try { return (Wait-MarbHost $State.active $targetReady 3) }
+        catch { Set-MarbService $State.active @($State.active); return (Wait-MarbHost $State.active $targetReady) }
+    }
     $pending=[pscustomobject]@{schemaVersion=1;slot=$State.active.slot;manifestSha256=$State.active.manifestSha256
         old=$old;candidate=$New;priorReady=$wasReady}
     Write-MarbJson $paths.ConfigPending $pending
     try {
         Write-MarbJson $paths.Config $New
         Set-MarbService $State.active @($State.active)
-        $status=Wait-MarbHost $State.active ($RequireReady -or $wasReady)
+        $status=Wait-MarbHost $State.active $targetReady
         Remove-Item -LiteralPath $paths.ConfigPending -ErrorAction Stop
         $status
     } catch {

@@ -368,8 +368,22 @@ public sealed class HostTests
         var script = Path.Combine(root!.FullName, "tests", "windows", "Test-MarbScmLifecycle.ps1");
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         var build = Path.Combine(root.FullName, "src", "host", "Marb.Host.Windows", "bin", configuration, "net10.0-windows");
+        // When the assembled candidate includes actual core service mode and
+        // networking, never silently substitute the synthetic SCM service.
+        var apiRoot = Path.Combine(root.FullName, "src", "server", "Marb.Api");
+        var canonical = File.Exists(Path.Combine(apiRoot, "WindowsGatewayService.cs")) &&
+            File.Exists(Path.Combine(root.FullName, "src", "server", "Marb.Modules.Networking", "Gateway",
+                "Marb.Modules.Networking.Gateway.csproj"));
+        if (Environment.GetEnvironmentVariable("MARB_REQUIRE_CANONICAL_GATEWAY_SCM") == "1")
+            Assert.True(canonical, "Exact assembled canonical Windows gateway source is required.");
+        var apiBuild = Path.Combine(apiRoot, "bin", configuration, "net10.0");
+        if (canonical)
+            Assert.True(File.Exists(Path.Combine(apiBuild, "Marb.Api.exe")), "Canonical gateway must be built by the candidate runner.");
         var credentialFixture = Path.Combine(Path.GetTempPath(), "marb-scm-key-fixture-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(credentialFixture);
+        TcpListener? unavailableDatabase = null;
+        var fixtureServerId = Guid.NewGuid();
+        var actualDatabase = false;
         try
         {
             string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -379,25 +393,73 @@ public sealed class HostTests
             using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
             File.WriteAllBytes(Path.Combine(credentialFixture, "key.pfx"), certificate.Export(X509ContentType.Pkcs12, password));
             File.WriteAllText(Path.Combine(credentialFixture, "password.txt"), password);
-            File.WriteAllText(Path.Combine(credentialFixture, "runtime.txt"), "synthetic fixture only, never a database login");
+            var runtimeFile = Path.Combine(credentialFixture, "runtime.txt");
+            if (canonical)
+            {
+                var supplied = Environment.GetEnvironmentVariable("MARB_WINDOWS_GATEWAY_CONNECTION_FILE");
+                if (supplied is not null || Environment.GetEnvironmentVariable("MARB_WINDOWS_GATEWAY_DB_DISPOSABLE") == "1")
+                {
+                    Assert.True(Environment.GetEnvironmentVariable("MARB_WINDOWS_GATEWAY_DB_DISPOSABLE") == "1" &&
+                        supplied is not null && Path.IsPathFullyQualified(supplied),
+                        "Explicit disposable Windows gateway DB fixture required.");
+                    Assert.True(Guid.TryParse(Environment.GetEnvironmentVariable("MARB_WINDOWS_GATEWAY_SERVER_ID"), out fixtureServerId) &&
+                        fixtureServerId != Guid.Empty, "Fixture canonical UUID required.");
+                    var info = new FileInfo(supplied!);
+                    Assert.True(info.Exists && info.Length is > 0 and <= 16384 &&
+                        !info.Attributes.HasFlag(FileAttributes.ReparsePoint), "Invalid disposable fixture secret.");
+                    var connection = File.ReadAllText(info.FullName).TrimEnd('\r', '\n');
+                    var parsed = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = connection };
+                    Assert.True(parsed.TryGetValue("Host", out var host) &&
+                        host is string hostname && hostname is "127.0.0.1" or "::1" &&
+                        parsed.TryGetValue("Database", out var db) && db is string database &&
+                        database.StartsWith("marb_windows_gateway_test", StringComparison.Ordinal),
+                        "Only an explicitly named local disposable database is allowed.");
+                    File.WriteAllText(runtimeFile, connection);
+                    actualDatabase = true;
+                }
+                else
+                {
+                    // A held loopback listener with no DB protocol cannot reach
+                    // another installed database or any external network.
+                    unavailableDatabase = new TcpListener(IPAddress.Loopback, 0);
+                    unavailableDatabase.Start();
+                    int port = ((IPEndPoint)unavailableDatabase.LocalEndpoint).Port;
+                    File.WriteAllText(runtimeFile,
+                        $"Host=127.0.0.1;Port={port};Database=marb_windows_gateway_test_unavailable;Username=fixture;Password={password};Timeout=1;Command Timeout=1;SSL Mode=Disable;Pooling=false");
+                }
+            }
+            else File.WriteAllText(runtimeFile, "synthetic fixture only, never a database login");
         var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
         { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         psi.Environment["PSModulePath"] = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "Modules");
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-HostBuildDirectory", build, "-GatewayFixtureCredentialsDirectory", credentialFixture })
-            psi.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+            "-HostBuildDirectory", build, "-GatewayFixtureCredentialsDirectory", credentialFixture,
+            "-GatewayFixtureServerId", fixtureServerId.ToString("D") }) psi.ArgumentList.Add(arg);
+        if (canonical)
+        {
+            psi.ArgumentList.Add("-CanonicalGatewayBuildDirectory");
+            psi.ArgumentList.Add(apiBuild);
+            if (actualDatabase) psi.ArgumentList.Add("-CanonicalDatabaseReady");
+        }
         using var process = Process.Start(psi)!;
         var stdout = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         var stderr = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cts.CancelAfter(TimeSpan.FromMinutes(6));
+        cts.CancelAfter(TimeSpan.FromMinutes(9));
         try { await process.WaitForExitAsync(cts.Token); }
         finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
         var output = await stdout;
         Assert.True(process.ExitCode == 0, output + "\n" + await stderr);
         Assert.Contains("ACTUAL_MARB_SCM_LIFECYCLE_PASS", output);
-        Assert.Contains("ACTUAL_MARB_GATEWAY_ACCOUNT_PASS", output);
+        Assert.Contains(canonical
+            ? actualDatabase ? "ACTUAL_MARB_CANONICAL_GATEWAY_READY_PASS" : "ACTUAL_MARB_CANONICAL_GATEWAY_OUTAGE_PASS"
+            : "ACTUAL_MARB_GATEWAY_ACCOUNT_PASS", output);
         }
-        finally { Directory.Delete(credentialFixture, recursive: true); }
+        finally
+        {
+            unavailableDatabase?.Stop();
+            Directory.Delete(credentialFixture, recursive: true);
+        }
     }
 
     [Theory]

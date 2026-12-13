@@ -1,7 +1,10 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$HostBuildDirectory,
-    [Parameter(Mandatory)][string]$GatewayFixtureCredentialsDirectory)
+    [Parameter(Mandatory)][string]$GatewayFixtureCredentialsDirectory,
+    [Parameter(Mandatory)][Guid]$GatewayFixtureServerId,
+    [string]$CanonicalGatewayBuildDirectory,
+    [switch]$CanonicalDatabaseReady)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 # Test only on a disposable GitHub-hosted Windows VM. Do not weaken the
@@ -20,6 +23,7 @@ $slots=[Collections.Generic.List[object]]::new()
 $mutex=[Threading.Mutex]::new($false,'Global\MarbInstall.v1')
 $locked=$false
 $gatewayFixturePrepared=$false
+$canonical=[bool]$CanonicalGatewayBuildDirectory
 function Check([bool]$Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
 function Read-State { Read-MarbJson $paths.Journal 65536 }
 function New-TestBundle([string]$Version) {
@@ -146,48 +150,82 @@ try {
     Check ((Get-MarbSha $payload) -eq $payloadHash) 'Synthetic data changed during activation/repair.'
 
 
+    # Exercise a persisted host config interruption with the real SCM service,
+    # independently of the optional gateway assembly. Recovery is the same
+    # production transaction used during gateway and WSL configuration.
+    Write-Output 'SCM_STEP interrupted configuration recovery'
+    $oldConfig=Read-MarbJson $paths.Config 65536
+    $newConfig=($oldConfig | ConvertTo-Json -Depth 20 -Compress | ConvertFrom-Json)
+    $newConfig.balancedConcurrency=3
+    Write-MarbJson $paths.ConfigPending @{schemaVersion=1;slot=$repaired.slot;manifestSha256=$repaired.manifestSha256
+        old=$oldConfig;candidate=$newConfig;priorReady=$false}
+    Write-MarbJson $paths.Config $newConfig
+    Set-MarbService $repaired @($repaired)
+    Restore-MarbHostConfigurationPending (Read-State)
+    Check (-not (Test-Path -LiteralPath $paths.ConfigPending) -and (Read-MarbJson $paths.Config).balancedConcurrency -eq $oldConfig.balancedConcurrency) 'Host configuration transaction was not restored.'
+    Assert-Active $repaired
+
     # Synthetic canonical-package-shaped test double. Actual SCM and virtual
     # account are real; this fixture is deliberately NOT the core gateway.
     Write-Output 'SCM_STEP restricted gateway virtual account'
     $gatewayBundle=Join-Path $fixture 'gateway-fixture'
     [void][IO.Directory]::CreateDirectory($gatewayBundle)
-    $probeDir=Join-Path $gatewayBundle 'host-probe'
-    [void][IO.Directory]::CreateDirectory($probeDir)
-    $build=(Resolve-Path -LiteralPath $HostBuildDirectory).Path.TrimEnd('\')
-    foreach ($file in Get-ChildItem -LiteralPath $build -File -Recurse -Force) {
-        $target=Join-Path $probeDir $file.FullName.Substring($build.Length+1)
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
-        Copy-MarbCheckedFile $file.FullName $target (Get-MarbSha $file.FullName) $file.Length
+    if ($canonical) {
+        # The actual fully composed Marb.Api output, not a copied adapter or
+        # a second gateway. CI must have built this exact checkout already.
+        $build=(Resolve-Path -LiteralPath $CanonicalGatewayBuildDirectory).Path.TrimEnd('\')
+        foreach ($required in @('Marb.Api.exe','Marb.Api.dll','Marb.Api.runtimeconfig.json','Marb.Api.deps.json','Marb.Modules.Networking.Gateway.dll','Marb.Host.Shared.dll')) {
+            Check (Test-Path -LiteralPath (Join-Path $build $required) -PathType Leaf) 'Actual composed gateway output incomplete.'
+        }
+        foreach ($file in Get-ChildItem -LiteralPath $build -File -Recurse -Force) {
+            Assert-MarbNoReparse $file.FullName
+            $target=Join-Path $gatewayBundle $file.FullName.Substring($build.Length+1)
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+            Copy-MarbCheckedFile $file.FullName $target (Get-MarbSha $file.FullName) $file.Length
+        }
+        Write-Output 'SCM_STEP actual canonical gateway package'
+    } else {
+        $probeDir=Join-Path $gatewayBundle 'host-probe'
+        [void][IO.Directory]::CreateDirectory($probeDir)
+        $build=(Resolve-Path -LiteralPath $HostBuildDirectory).Path.TrimEnd('\')
+        foreach ($file in Get-ChildItem -LiteralPath $build -File -Recurse -Force) {
+            $target=Join-Path $probeDir $file.FullName.Substring($build.Length+1)
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+            Copy-MarbCheckedFile $file.FullName $target (Get-MarbSha $file.FullName) $file.Length
+        }
+        $source=Join-Path $fixture 'GatewayFixture.cs'
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures\MarbGatewayFixture.cs.txt') -Destination $source
+        $framework=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319'
+        $compiler=Join-Path $framework 'csc.exe'
+        Check (Test-Path -LiteralPath $compiler -PathType Leaf) 'Windows Framework fixture compiler unavailable.'
+        $fixtureExe=Join-Path $gatewayBundle 'Marb.Api.exe'
+        # Resolve the Framework reference from the running native 5.1 runtime;
+        # the service-process assembly is not guaranteed to be beside csc.exe.
+        Add-Type -AssemblyName System.ServiceProcess
+        $serviceReference=[ServiceProcess.ServiceBase].Assembly.Location
+        Check (Test-Path -LiteralPath $serviceReference -PathType Leaf) 'Framework service assembly missing.'
+        $compilerOutput=@(& $compiler /nologo /target:exe /langversion:5 ("/out:"+$fixtureExe) ("/reference:"+$serviceReference) $source 2>&1)
+        $compilerExit=$LASTEXITCODE
+        if ($compilerExit -ne 0 -or -not (Test-Path -LiteralPath $fixtureExe -PathType Leaf)) {
+            # Only synthetic source and compiler diagnostics, never secrets.
+            $compilerOutput | ForEach-Object { Write-Output ([string]$_) }
+            throw "Synthetic SCM service build failed (exit $compilerExit)."
+        }
+        # Synthetic marker entries satisfy the package inventory shape only; the
+        # fixture executes its real compiled Framework service, not these files.
+        [IO.File]::WriteAllText((Join-Path $gatewayBundle 'Marb.Api.dll'),'synthetic fixture, not core')
+        [IO.File]::WriteAllText((Join-Path $gatewayBundle 'Marb.Api.runtimeconfig.json'),'{"fixtureOnly":true}')
+        [IO.File]::WriteAllText((Join-Path $gatewayBundle 'Marb.Api.deps.json'),'{"fixtureOnly":true}')
+
     }
-    $source=Join-Path $fixture 'GatewayFixture.cs'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures\MarbGatewayFixture.cs.txt') -Destination $source
-    $framework=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319'
-    $compiler=Join-Path $framework 'csc.exe'
-    Check (Test-Path -LiteralPath $compiler -PathType Leaf) 'Windows Framework fixture compiler unavailable.'
-    $fixtureExe=Join-Path $gatewayBundle 'Marb.Api.exe'
-    # Resolve the Framework reference from the running native 5.1 runtime;
-    # the service-process assembly is not guaranteed to be beside csc.exe.
-    Add-Type -AssemblyName System.ServiceProcess
-    $serviceReference=[ServiceProcess.ServiceBase].Assembly.Location
-    Check (Test-Path -LiteralPath $serviceReference -PathType Leaf) 'Framework service assembly missing.'
-    $compilerOutput=@(& $compiler /nologo /target:exe /langversion:5 ("/out:"+$fixtureExe) ("/reference:"+$serviceReference) $source 2>&1)
-    $compilerExit=$LASTEXITCODE
-    if ($compilerExit -ne 0 -or -not (Test-Path -LiteralPath $fixtureExe -PathType Leaf)) {
-        # Only synthetic source and compiler diagnostics, never secrets.
-        $compilerOutput | ForEach-Object { Write-Output ([string]$_) }
-        throw "Synthetic SCM service build failed (exit $compilerExit)."
-    }
-    # Synthetic marker entries satisfy the package inventory shape only; the
-    # fixture executes its real compiled Framework service, not these files.
-    [IO.File]::WriteAllText((Join-Path $gatewayBundle 'Marb.Api.dll'),'synthetic fixture, not core')
-    [IO.File]::WriteAllText((Join-Path $gatewayBundle 'Marb.Api.runtimeconfig.json'),'{"fixtureOnly":true}')
-    [IO.File]::WriteAllText((Join-Path $gatewayBundle 'Marb.Api.deps.json'),'{"fixtureOnly":true}')
+    $sourceCommit=(& git -C $repo rev-parse HEAD | Out-String).Trim()
+    Check ($LASTEXITCODE -eq 0 -and $sourceCommit -match '^[a-f0-9]{40}$') 'Cannot identify actual fixture checkout.'
     $inventory=@(Get-ChildItem -LiteralPath $gatewayBundle -File -Recurse -Force | Sort-Object FullName | ForEach-Object {
         @{path=$_.FullName.Substring($gatewayBundle.Length+1).Replace('\','/');length=$_.Length;sha256=(Get-MarbSha $_.FullName)}
     })
     $manifest=Join-Path $gatewayBundle 'release.json'
     Write-MarbJson $manifest @{schemaVersion=1;dataSchema=1;runtime='win-x64';version='0.1.0-ci.gateway'
-        bundleKind='gateway';gatewayConfigSchema=1;windowsServiceContract=1;sourceCommit=$env:GITHUB_SHA
+        bundleKind='gateway';gatewayConfigSchema=1;windowsServiceContract=1;sourceCommit=$sourceCommit
         entryPoint='Marb.Api.exe';files=$inventory}
     $manifestSha=Get-MarbSha $manifest
     $prepared=(& (Join-Path $deployment 'Prepare-MarbGateway.ps1') -Action Prepare -PackageDirectory $gatewayBundle -ManifestSha256 $manifestSha | ConvertFrom-Json)
@@ -198,7 +236,7 @@ try {
     Assert-MarbPrivateDirectory $paths.State
     Assert-MarbPrivateDirectory $paths.Program
 
-    $serverId=[Guid]::NewGuid()
+    $serverId=$GatewayFixtureServerId
     $binding=(& (Join-Path $deployment 'New-MarbIngressCertificate.ps1') -Origin 'https://127.0.0.1:8443' -BindAddress @('127.0.0.1') -ExpectedServerId $serverId | ConvertFrom-Json)
     Check ($binding.gatewaySid -eq $prepared.gatewaySid -and [Guid]$binding.expectedServerId -eq $serverId) 'Actual ingress provisioning identity differs.'
     $runtime=(& (Join-Path $deployment 'Set-MarbGatewayRuntime.ps1') -ExpectedServerId $serverId -RuntimeConnectionFile (Join-Path $GatewayFixtureCredentialsDirectory 'runtime.txt') -KeyEncryptionPfx (Join-Path $GatewayFixtureCredentialsDirectory 'key.pfx') -KeyEncryptionPasswordFile (Join-Path $GatewayFixtureCredentialsDirectory 'password.txt') -AcknowledgeSeparateKeyEscrow | ConvertFrom-Json)
@@ -213,24 +251,72 @@ try {
     Assert-MarbGatewayServiceOwned $registration (Read-MarbGatewayJournal)
     Check ($registration.State -eq 'Stopped' -and $registration.StartMode -eq 'Disabled') 'Preparation unexpectedly started the gateway.'
 
-    # Explicit fixture-only activation on disposable CI. Production has no
-    # start action until the canonical gateway implements its agreed hook.
-    Set-Service -Name MarbGateway -StartupType Manual
-    Start-Service -Name MarbGateway
-    $resultPath=Join-Path $paths.GatewayState 'provider-keys\gateway-ci-result.txt'
-    $timer=[Diagnostics.Stopwatch]::StartNew()
-    while (-not (Test-Path -LiteralPath $resultPath -PathType Leaf) -and $timer.Elapsed.TotalSeconds -lt 60) {
-        Start-Sleep -Milliseconds 250
-    }
-    Check (Test-Path -LiteralPath $resultPath -PathType Leaf) 'Virtual account fixture did not report.'
-    $result=[IO.File]::ReadAllText($resultPath)
-    if ($result -ne 'PASS') {
-        $safe=if ($result -match '^FAIL:[A-Za-z0-9-]+:[A-Za-z0-9_]+$') { $result } else { 'invalid-result' }
-        throw "Virtual-account fixture failed ($safe)."
+    if ($canonical) {
+        if ($CanonicalDatabaseReady) {
+            # Integration owner supplies a disposable, migrated and granted
+            # runtime-only PostgreSQL fixture. No DB writes/setup in this host test.
+            $activated=(& (Join-Path $deployment 'Prepare-MarbGateway.ps1') -Action Start -ExpectedSourceCommit $sourceCommit -ManifestSha256 $manifestSha -AcknowledgeApprovedTopology | ConvertFrom-Json)
+            Check ($activated.coreReady -and $activated.anonymousDenied -and $activated.phase -eq 'active') 'Actual canonical gateway activation not confirmed.'
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            do {
+                $observed=Get-MarbStatus (Test-MarbSlot $repaired)
+                if ($observed.ready) { break }
+                Start-Sleep -Milliseconds 500
+            } while ($timer.Elapsed.TotalSeconds -lt 30)
+            Check $observed.ready 'Actual gateway did not become a healthy supervisor component.'
+            & (Join-Path $deployment 'Prepare-MarbGateway.ps1') -Action Stop | Out-Null
+            $registration=Get-MarbGatewayService
+            Check ($registration.State -eq 'Stopped' -and $registration.StartMode -eq 'Disabled') 'Actual gateway stop failed.'
+            $activated=(& (Join-Path $deployment 'Prepare-MarbGateway.ps1') -Action Start -ExpectedSourceCommit $sourceCommit -ManifestSha256 $manifestSha -AcknowledgeApprovedTopology | ConvertFrom-Json)
+            Check $activated.coreReady 'Actual gateway restart lost runtime identity or key access.'
+            Write-Output 'ACTUAL_MARB_CANONICAL_GATEWAY_READY_PASS: real SCM, pinned TLS, runtime-only ready, anonymous denial, supervisor monitoring, stop/restart.'
+        } else {
+            # No valid DB on ordinary Windows runner. Prove actual canonical
+            # SCM lifetime/virtual token/CNG/key rings/Kestrel and honest outage.
+            Set-Service -Name MarbGateway -StartupType Manual
+            Start-Service -Name MarbGateway
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            $health=$null
+            do {
+                $health=Get-MarbGatewayHealth (Test-MarbSlot $repaired)
+                if ($health.live) { break }
+                Start-Sleep -Milliseconds 500
+            } while ($timer.Elapsed.TotalSeconds -lt 60)
+            Check ($null -ne $health -and $health.live -and -not $health.ready) 'Actual canonical gateway pinned liveness/outage not confirmed.'
+            & (Join-Path $deployment 'Prepare-MarbGateway.ps1') -Action Stop | Out-Null
+            $failed=$false
+            try {
+                & (Join-Path $deployment 'Prepare-MarbGateway.ps1') -Action Start -ExpectedSourceCommit $sourceCommit -ManifestSha256 $manifestSha -AcknowledgeApprovedTopology -ReadinessTimeoutSeconds 10 | Out-Null
+            } catch {
+                if ($_.Exception.Message -notmatch 'readiness') { throw }
+                $failed=$true
+            }
+            Check $failed 'Actual unavailable database was falsely accepted.'
+            $registration=Get-MarbGatewayService
+            Check ($registration.State -eq 'Stopped' -and $registration.StartMode -eq 'Disabled' -and (Read-MarbGatewayJournal).phase -eq 'prepared') 'Unready canonical gateway was not rolled back to disabled.'
+            Write-Output 'ACTUAL_MARB_CANONICAL_GATEWAY_OUTAGE_PASS: real SCM and pinned TLS liveness; unavailable DB rejected, disabled rollback confirmed.'
+        }
+    } else {
+        # Explicit fixture-only activation on disposable CI. Production has no
+        # start action until the canonical gateway implements its agreed hook.
+        Set-Service -Name MarbGateway -StartupType Manual
+        Start-Service -Name MarbGateway
+        $resultPath=Join-Path $paths.GatewayState 'provider-keys\gateway-ci-result.txt'
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        while (-not (Test-Path -LiteralPath $resultPath -PathType Leaf) -and $timer.Elapsed.TotalSeconds -lt 60) {
+            Start-Sleep -Milliseconds 250
+        }
+        Check (Test-Path -LiteralPath $resultPath -PathType Leaf) 'Virtual account fixture did not report.'
+        $result=[IO.File]::ReadAllText($resultPath)
+        if ($result -ne 'PASS') {
+            $safe=if ($result -match '^FAIL:[A-Za-z0-9-]+:[A-Za-z0-9_]+$') { $result } else { 'invalid-result' }
+            throw "Virtual-account fixture failed ($safe)."
+        }
+
+        Write-Output 'ACTUAL_MARB_GATEWAY_ACCOUNT_PASS: disabled registration, idempotent staging, exact service token, denied host/slot writes, real pipe, machine key and escrowed PFX access.'
     }
     & (Join-Path $deployment 'Prepare-MarbGateway.ps1') -Action Remove | Out-Null
     Check ($null -eq (Get-MarbGatewayService) -and (Test-Path -LiteralPath $paths.GatewayRuntime -PathType Leaf)) 'Gateway removal did not retain runtime configuration.'
-    Write-Output 'ACTUAL_MARB_GATEWAY_ACCOUNT_PASS: disabled registration, idempotent staging, exact service token, denied host/slot writes, real pipe, machine key and escrowed PFX access.'
 
     Write-Output 'SCM_STEP retained uninstall'
     & (Join-Path $deployment 'Install-Marb.ps1') -Action Uninstall | Out-Null
