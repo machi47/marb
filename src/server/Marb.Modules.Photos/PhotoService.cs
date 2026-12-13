@@ -3,7 +3,7 @@ using Marb.Contracts;
 namespace Marb.Modules.Photos;
 
 internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, ImmichClient immich,
-    IQuotaReservations quotas, IAssetCatalog catalog, IProviderAssetResolver resolver)
+    IQuotaReservations quotas, IAssetCatalog catalog, IProviderAssetResolver resolver,IPhotoExpiredQuotaRecovery? expiredRecovery=null)
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromHours(24);
     private PhotoStart Validate(PhotoStart input)
@@ -23,6 +23,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             CapturedAt = input.CapturedAt.ToUniversalTime(), ModifiedAt = input.ModifiedAt.ToUniversalTime() };
     }
     private IPhotoMetadata Metadata=>journal.Metadata;
+    private PhotoCleanup Cleanup=>new(journal,quotas);
     private Task<Transfer?> LoadAsync(OwnerScope scope,Guid id,CancellationToken ct)=>Metadata.GetAsync(scope,id,ct);
     private async Task<Transfer> RequireAsync(OwnerScope scope,Guid id,CancellationToken ct)=>
         await LoadAsync(scope,id,ct)??throw PhotoErrors.Missing();
@@ -48,6 +49,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             throw new MarbException(429,"photo_low_disk","Insufficient verified free space for staging.");
         if (!t.OriginalReservation.HasValue)
         {
+            if(!t.OriginalReservationAttempted){t=t with{OriginalReservationAttempted=true};await Metadata.SaveAsync(scope,t,ct);}
             var r = await quotas.ReserveAsync(new(scope,t.Input.Size,StorageClass.Original,$"photos:{t.Id:N}:original",Lifetime),ct);
             if (r.State != ReservationState.Pending) throw PhotoErrors.Conflict("Original reservation is not pending.");
             t = t with { OriginalReservation = r.Id, LeaseExpiresAt = r.ExpiresAt };
@@ -55,6 +57,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         }
         if (!t.TemporaryReservation.HasValue)
         {
+            if(!t.TemporaryReservationAttempted){t=t with{TemporaryReservationAttempted=true};await Metadata.SaveAsync(scope,t,ct);}
             var r = await quotas.ReserveAsync(new(scope,t.Input.Size,StorageClass.Temporary,$"photos:{t.Id:N}:stage",Lifetime),ct);
             if (r.State != ReservationState.Pending) throw PhotoErrors.Conflict("Staging reservation is not pending.");
             t = t with { TemporaryReservation = r.Id, LeaseExpiresAt = t.LeaseExpiresAt is DateTimeOffset previous && previous < r.ExpiresAt ? previous : r.ExpiresAt };
@@ -76,7 +79,7 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
     private static void RequireActive(Transfer t)
     {
         if (t.Cancelled) throw PhotoErrors.Conflict("Upload was cancelled.");
-        if (DateTimeOffset.UtcNow >= (t.LeaseExpiresAt ?? t.Created + Lifetime) && !t.Charged)
+        if (DateTimeOffset.UtcNow >= t.Expiry && !t.Charged)
             throw PhotoErrors.Conflict("Upload lease expired; reconciliation is required.");
     }
     public async Task<UploadState> StartAsync(OwnerScope scope,Guid key,PhotoStart request,CancellationToken ct)
@@ -101,6 +104,10 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             {
                 t=await Metadata.ByHashAsync(scope,input.Sha256,ct);
                 if(t is not null&&t.Input.Size!=input.Size)throw PhotoErrors.Conflict("Hash length mismatch.");
+                if(t is not null&&t.MayAbort&&t.Expiry<=DateTimeOffset.UtcNow)
+                {
+                    await Cleanup.AbortAsync(scope,t,ct);t=null;
+                }
             }
             if (t is null)
             {
@@ -110,13 +117,16 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
             }
             await Metadata.SaveReceiptAsync(scope,key,new StartReceipt(t.Id,input),ct);
         }
-        if (t.Cancelled) return (await AbortCleanupAsync(scope,dir,t,ct)).Public;
+        if(t.Cancelled||(t.MayAbort&&t.Expiry<=DateTimeOffset.UtcNow))
+            return (await Cleanup.AbortAsync(scope,t,ct)).Public;
         if (t.Verified)
         {
             var mapping = await immich.OpenAsync(scope,t.ProviderUserId,"photos.upload",null,ct);
             await immich.VerifyAsync(mapping,t.ProviderId!.Value,t.Input,ct);
-            return (await CleanupAsync(scope,dir,t,ct)).Public;
+            return (await Cleanup.VerifiedAsync(scope,t,ct)).Public;
         }
+        if(t.ProviderAttempted&&t.Offset==t.Input.Size&&t.OriginalReservation.HasValue&&t.TemporaryReservation.HasValue)
+            return t.Public; // complete can reconcile an expired provider intent
         RequireActive(t);
         return (await ReserveAsync(scope,dir,t,ct)).Public;
     }
@@ -169,42 +179,65 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         {
             var existing = await immich.OpenAsync(scope,t.ProviderUserId,"photos.upload",null,ct);
             await immich.VerifyAsync(existing,t.ProviderId!.Value,t.Input,ct);
-            return (await CleanupAsync(scope,dir,t,ct)).Public;
+            return (await Cleanup.VerifiedAsync(scope,t,ct)).Public;
         }
-        RequireActive(t);
+        if(t.Cancelled)throw PhotoErrors.Conflict("Upload was cancelled.");
+        if(!t.ProviderAttempted)RequireActive(t);
         if (t.Offset != t.Input.Size || !t.OriginalReservation.HasValue || !t.TemporaryReservation.HasValue)
             throw PhotoErrors.Conflict("Upload is not complete.");
         var path = PhotoJournal.DataPath(dir,id);
-        await using (var file = new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None,65536,true))
-        {
-            if (file.Length < t.Offset) throw PhotoErrors.Conflict("Committed staged bytes are missing.");
-            file.SetLength(t.Offset);
-            if (await ImmichClient.HashAsync(file,t.Input.Size,ct) != t.Input.Sha256)
-                throw PhotoErrors.Conflict("Staged original checksum differs; do not delete the device original.");
-        }
         var mapping = await immich.OpenAsync(scope,t.ProviderUserId,"photos.upload",null,ct);
         if (!t.ProviderId.HasValue)
         {
-            // Persist intent before sending: a lost response may have committed the provider original.
-            RequireActive(t);
-            await ConfirmReservationsAsync(scope,t,ct);
-            if (!t.ProviderAttempted)
+            // A stage may contain an uncommitted tail; hash only the exact accepted length.
+            await using (var file = new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None,65536,true))
             {
-                t = t with { ProviderAttempted = true };
-                await Metadata.SaveAsync(scope,t,ct);
+                if(file.Length<t.Offset)throw PhotoErrors.Conflict("Committed staged bytes are missing.");
+                file.SetLength(t.Offset);
+                if(await ImmichClient.HashAsync(file,t.Input.Size,ct)!=t.Input.Sha256)
+                    throw PhotoErrors.Conflict("Staged original checksum differs; do not delete the device original.");
             }
-            // Immich deduplicates within its authenticated owner. A lost response can be retried.
-            var providerId = await immich.UploadAsync(mapping,t,path,ct);
-            t = t with { ProviderId = providerId };
+            Guid providerId;
+            if(t.Expiry<=DateTimeOffset.UtcNow)
+            {
+                // Never start/retry a provider write using an expired hold. A lost response
+                // may have committed; use owner-scoped read-only SHA1 lookup followed by SHA256.
+                if(!t.ProviderAttempted)throw PhotoErrors.Conflict("Upload lease expired.");
+                providerId=await immich.FindCommittedAsync(mapping,t,path,ct)??
+                    throw PhotoErrors.Conflict("Expired provider intent is unresolved; no reservation released.");
+            }
+            else
+            {
+                await ConfirmReservationsAsync(scope,t,ct);
+                if(!t.ProviderAttempted)
+                {
+                    t=t with{ProviderAttempted=true};
+                    await Metadata.SaveAsync(scope,t,ct);
+                }
+                RequireActive(t);
+                providerId=await immich.UploadAsync(mapping,t,path,ct);
+            }
+            t=t with{ProviderId=providerId};
             await Metadata.SaveAsync(scope,t,ct);
         }
         await immich.VerifyAsync(mapping,t.ProviderId!.Value,t.Input,ct);
-        if (!t.Charged)
+        if(!t.Charged)
         {
-            RequireActive(t);
-            var reservation = await quotas.CommitAsync(scope,t.OriginalReservation.Value,t.Input.Size,ct);
-            if (reservation.State != ReservationState.Committed) throw PhotoErrors.Conflict("Original quota commit not confirmed.");
-            t = t with { Charged = true };
+            Reservation reservation;
+            try
+            {
+                // Normal commit is replayable even if a previous commit response was lost.
+                reservation=await quotas.CommitAsync(scope,t.OriginalReservation.Value,t.Input.Size,ct);
+            }
+            catch(MarbException e)when(e.Status==409&&t.Expiry<=DateTimeOffset.UtcNow&&expiredRecovery is not null)
+            {
+                // The adapter only accepts an already verified immutable provider output.
+                reservation=await expiredRecovery.RecoverAsync(scope,t.OriginalReservation.Value,t.Input.Size,ct);
+            }
+            if(reservation.Id!=t.OriginalReservation||reservation.Scope!=scope||
+               reservation.Class!=StorageClass.Original||reservation.State!=ReservationState.Committed)
+                throw PhotoErrors.Conflict("Original quota commit not confirmed.");
+            t=t with{Charged=true};
             await Metadata.SaveAsync(scope,t,ct);
         }
         if (!t.CatalogId.HasValue)
@@ -220,53 +253,12 @@ internal sealed class PhotoService(PhotoOptions options, PhotoJournal journal, I
         }
         t = t with { Verified = true };
         await Metadata.SaveAsync(scope,t,ct);
-        return (await CleanupAsync(scope,dir,t,ct)).Public;
-    }
-    private async Task<Transfer> CleanupAsync(OwnerScope scope,string dir,Transfer t,CancellationToken ct)
-    {
-        if (!t.Verified || t.TemporaryReleased) return t;
-        File.Delete(PhotoJournal.DataPath(dir,t.Id)); // staging copy only, never an engine or device original
-        var r = await quotas.ReleaseAsync(scope,t.TemporaryReservation!.Value,ct);
-        if (r.State is not (ReservationState.Released or ReservationState.Expired))
-            throw PhotoErrors.Unavailable("Temporary reservation release not confirmed.");
-        t = t with { TemporaryReleased = true };
-        await Metadata.SaveAsync(scope,t,ct);
-        return t;
+        return (await Cleanup.VerifiedAsync(scope,t,ct)).Public;
     }
     public async Task<UploadState> AbortAsync(OwnerScope scope,Guid id,CancellationToken ct)
     {
-        using var guard = await journal.EnterAsync(scope,ct);
-        var dir = journal.Scope(scope);
-        var t = await RequireAsync(scope,id,ct);
-        if (t.Verified || t.ProviderAttempted || t.ProviderId.HasValue || t.Charged)
-            throw PhotoErrors.Conflict("Provider commit may exist; cancellation requires reconciliation.");
-        if (!t.Cancelled)
-        {
-            t = t with { Cancelled = true };
-            await Metadata.SaveAsync(scope,t,ct);
-        }
-        return (await AbortCleanupAsync(scope,dir,t,ct)).Public;
-    }
-    private async Task<Transfer> AbortCleanupAsync(OwnerScope scope,string dir,Transfer t,CancellationToken ct)
-    {
-        File.Delete(PhotoJournal.DataPath(dir,t.Id));
-        if (t.OriginalReservation.HasValue && !t.OriginalReleased)
-        {
-            var r = await quotas.ReleaseAsync(scope,t.OriginalReservation.Value,ct);
-            if (r.State is not (ReservationState.Released or ReservationState.Expired))
-                throw PhotoErrors.Unavailable("Original reservation release not confirmed.");
-            t = t with { OriginalReleased = true };
-            await Metadata.SaveAsync(scope,t,ct);
-        }
-        if (t.TemporaryReservation.HasValue && !t.TemporaryReleased)
-        {
-            var r = await quotas.ReleaseAsync(scope,t.TemporaryReservation.Value,ct);
-            if (r.State is not (ReservationState.Released or ReservationState.Expired))
-                throw PhotoErrors.Unavailable("Temporary reservation release not confirmed.");
-            t = t with { TemporaryReleased = true };
-            await Metadata.SaveAsync(scope,t,ct);
-        }
-        return t;
+        using var guard=await journal.EnterAsync(scope,ct);
+        return (await Cleanup.AbortAsync(scope,await RequireAsync(scope,id,ct),ct)).Public;
     }
     public async Task<Page<PhotoItem>> ListAsync(OwnerScope scope,string? cursor,int limit,string? query,bool? favorite,Guid? albumId,CancellationToken ct)
     {

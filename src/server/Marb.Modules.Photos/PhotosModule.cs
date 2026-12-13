@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Marb.Modules.Photos;
 
 public sealed class PhotosModule : IMarbModule
@@ -16,11 +17,16 @@ public sealed class PhotosModule : IMarbModule
         var options = configuration.GetSection("Photos").Get<PhotoOptions>() ?? new();
         services.AddSingleton(options);
         services.AddSingleton(PostgresPhotoMetadata.Migration());
+        services.AddSingleton(PostgresPhotoMetadata.CleanupMigration());
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddHostedService<PhotoCleanupWorker>();
+        services.AddScoped<IPhotoExpiredQuotaRecovery,ExpiredQuotaRecovery>();
         services.AddSingleton<IPhotoMetadata,PostgresPhotoMetadata>();
         services.AddSingleton<PhotoJournal>();
         services.AddScoped<IPhotoAccountResolver,ProtectedPhotoAccountResolver>();
         services.AddHttpClient<ImmichClient>(client => client.Timeout = TimeSpan.FromMinutes(10))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false })
+            .RemoveAllLoggers();
         services.AddScoped<PhotoService>();
         services.AddTransient<IProviderHealth,PhotoHealth>();
     }

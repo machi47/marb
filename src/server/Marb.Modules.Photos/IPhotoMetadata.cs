@@ -16,4 +16,7 @@ internal interface IPhotoMetadata
     Task<PhotoAlbum?> GetAlbumAsync(OwnerScope scope,Guid id,CancellationToken ct);
     Task SaveAlbumAsync(OwnerScope scope,PhotoAlbum album,CancellationToken ct);
     Task<PhotoAlbum[]> AlbumsAsync(OwnerScope scope,CancellationToken ct);
+    Task<IReadOnlyList<CleanupCandidate>> CleanupCandidatesAsync(DateTimeOffset now,int limit,CancellationToken ct);
+    Task DeferCleanupAsync(OwnerScope scope,Guid id,DateTimeOffset retryAt,CancellationToken ct);
 }
+internal sealed record CleanupCandidate(OwnerScope Scope,Guid Id);

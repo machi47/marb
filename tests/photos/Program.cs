@@ -206,6 +206,14 @@ sealed class ProviderHandler(Guid owner,byte[] fixture):HttpMessageHandler
         if(!request.Headers.TryGetValues("x-api-key",out var values) || values.Single()!="synthetic-key")
             return new(HttpStatusCode.Forbidden);
         if(path=="/api/users/me") return Json(new {id=owner,isAdmin=false});
+        if(path=="/api/assets/bulk-upload-check" && request.Method==HttpMethod.Post)
+        {
+            using var doc=System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var query=doc.RootElement.GetProperty("assets")[0];
+            if(query.GetProperty("checksum").GetString()!=Convert.ToHexStringLower(SHA1.HashData(fixture)))
+                return new(HttpStatusCode.BadRequest);
+            return Json(new {results=new[]{new{id=query.GetProperty("id").GetString(),action="reject",reason="duplicate",assetId=asset,isTrashed=false}}});
+        }
         if(path=="/api/assets" && request.Method==HttpMethod.Post)
         {
             var parts=(MultipartFormDataContent)request.Content!;
@@ -224,26 +232,37 @@ sealed class ProviderHandler(Guid owner,byte[] fixture):HttpMessageHandler
     }
     private static HttpResponseMessage Json(object value)=>new(HttpStatusCode.OK){Content=JsonContent.Create(value)};
 }
-sealed class TestQuotas:IQuotaReservations
+sealed class TestQuotas:IQuotaReservations,IPhotoExpiredQuotaRecovery
 {
     private readonly Dictionary<Guid,Reservation> rows=[];
     public int Commits;
+    public int Releases;
+    public bool FailNextReserveResponse;
+    public bool ExpireCommit;
+    public Task<Reservation> RecoverAsync(OwnerScope scope,Guid id,long bytes,CancellationToken ct)
+    {
+        ExpireCommit=false;return CommitAsync(scope,id,bytes,ct);
+    }
     public Task<Reservation> ReserveAsync(ReservationRequest r,CancellationToken ct)
     {
         var existing=rows.Values.SingleOrDefault(x=>x.Scope==r.Scope && x.IdempotencyKey==r.IdempotencyKey);
         if(existing is not null) return Task.FromResult(existing);
         var row=new Reservation(Guid.NewGuid(),r.Scope,r.Bytes,r.Class,DateTimeOffset.UtcNow+r.Lifetime,ReservationState.Pending,r.IdempotencyKey);
-        rows.Add(row.Id,row);return Task.FromResult(row);
+        rows.Add(row.Id,row);
+        if(FailNextReserveResponse){FailNextReserveResponse=false;throw new MarbException(503,"lost_reservation","Synthetic lost response.");}
+        return Task.FromResult(row);
     }
     public Task<Reservation> CommitAsync(OwnerScope scope,Guid id,long actualBytes,CancellationToken ct)
     {
         var row=rows[id]; if(row.Scope!=scope||row.Bytes!=actualBytes)throw new Exception("quota scope or length");
+        if(ExpireCommit)throw new MarbException(409,"expired","Synthetic expired reservation.");
         if(row.State==ReservationState.Pending){Commits++;row=row with {State=ReservationState.Committed};rows[id]=row;}
         return Task.FromResult(row);
     }
     public Task<Reservation> ReleaseAsync(OwnerScope scope,Guid id,CancellationToken ct)
     {
         var row=rows[id];if(row.Scope!=scope)throw new Exception("quota scope");
+        if(row.State!=ReservationState.Released)Releases++;
         row=row with {State=ReservationState.Released};rows[id]=row;return Task.FromResult(row);
     }
     public Task<StorageUsage> GetUsageAsync(OwnerScope scope,CancellationToken ct)=>

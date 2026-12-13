@@ -85,6 +85,32 @@ internal sealed class ImmichClient(HttpClient http, PhotoOptions options, IPhoto
             throw PhotoErrors.Unavailable("Immich account is not the expected non-admin user.");
         return mapping;
     }
+    // Immich's SHA1 bulk check is only an owner-scoped lookup, not an integrity proof.
+    // The caller must independently SHA256-verify the returned original before accounting.
+    public async Task<Guid?> FindCommittedAsync(PhotoMapping mapping,Transfer transfer,string path,CancellationToken ct)
+    {
+        await using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+        var sha1=Convert.ToHexStringLower(await SHA1.HashDataAsync(file,ct));
+        var requestId=transfer.Id.ToString("D");
+        using var response=await SendAsync(HttpMethod.Post,"api/assets/bulk-upload-check",mapping,
+            JsonContent.Create(new{assets=new[]{new{id=requestId,checksum=sha1}}}),ct);
+        var json=await JsonAsync(response,ct);
+        if(!json.TryGetProperty("results",out var results)||results.ValueKind!=JsonValueKind.Array||results.GetArrayLength()!=1)
+            throw PhotoErrors.Unavailable("Unexpected provider lookup response.");
+        var result=results[0];
+        if(result.ValueKind!=JsonValueKind.Object||!result.TryGetProperty("id",out var id)||
+           id.ValueKind!=JsonValueKind.String||id.GetString()!=requestId||
+           !result.TryGetProperty("action",out var action)||action.ValueKind!=JsonValueKind.String)
+            throw PhotoErrors.Unavailable("Unexpected provider lookup response.");
+        if(action.GetString()=="accept")return null;
+        if(action.GetString()!="reject"||!result.TryGetProperty("reason",out var reason)||
+           reason.ValueKind!=JsonValueKind.String||reason.GetString()!="duplicate"||
+           !result.TryGetProperty("isTrashed",out var trashed)||trashed.ValueKind!=JsonValueKind.False||
+           !result.TryGetProperty("assetId",out var asset)||asset.ValueKind!=JsonValueKind.String||
+           !asset.TryGetGuid(out var providerId)||providerId==Guid.Empty)
+            throw PhotoErrors.Conflict("Provider duplicate cannot be safely recovered.");
+        return providerId;
+    }
     public async Task<Guid> UploadAsync(PhotoMapping mapping, Transfer transfer, string path, CancellationToken ct)
     {
         await using var file = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);

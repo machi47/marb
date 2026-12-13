@@ -11,13 +11,15 @@ internal sealed class PostgresPhotoMetadata(NpgsqlDataSource db) : IPhotoMetadat
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private const string ScopeSql="household_id=@h AND user_id=@u";
     private const string TransferSelect="SELECT record FROM marb_photos.transfers WHERE "+ScopeSql;
-    public static DatabaseMigration Migration()
+    private static DatabaseMigration ReadMigration(string id,string name,string dependency)
     {
         using var stream=typeof(PostgresPhotoMetadata).Assembly.GetManifestResourceStream(
-            "Marb.Modules.Photos.Migrations.001_photos.sql") ?? throw new InvalidOperationException("Photo migration missing.");
+            "Marb.Modules.Photos.Migrations."+name)??throw new InvalidOperationException("Photo migration missing.");
         using var reader=new StreamReader(stream);
-        return new("photos.001",reader.ReadToEnd(),["core.001"]);
+        return new(id,reader.ReadToEnd(),[dependency]);
     }
+    public static DatabaseMigration Migration()=>ReadMigration("photos.001","001_photos.sql","core.001");
+    public static DatabaseMigration CleanupMigration()=>ReadMigration("photos.002","002_cleanup.sql","photos.001");
     private static T Parse<T>(string json) where T:class =>
         JsonSerializer.Deserialize<T>(json,Json) ?? throw PhotoErrors.Unavailable("Photo metadata is invalid.");
     private NpgsqlCommand Scoped(string sql,OwnerScope scope)
@@ -68,7 +70,7 @@ internal sealed class PostgresPhotoMetadata(NpgsqlDataSource db) : IPhotoMetadat
     public async Task SaveAsync(OwnerScope scope,Transfer t,CancellationToken ct)
     {
         await using var cmd=Scoped("""
-            INSERT INTO marb_photos.transfers AS current
+            INSERT INTO marb_photos.transfers AS prior
               (household_id,user_id,id,sha256,size_bytes,capture_ticks,name,provider_user_id,
                asset_id,verified,cancelled,favorite,expires_at,cleanup_pending,record)
             VALUES (@h,@u,@id,@hash,@size,@ticks,@name,@provider,@asset,@verified,@cancelled,
@@ -77,12 +79,12 @@ internal sealed class PostgresPhotoMetadata(NpgsqlDataSource db) : IPhotoMetadat
               asset_id=EXCLUDED.asset_id,verified=EXCLUDED.verified,cancelled=EXCLUDED.cancelled,
               favorite=EXCLUDED.favorite,expires_at=EXCLUDED.expires_at,
               cleanup_pending=EXCLUDED.cleanup_pending,record=EXCLUDED.record
-            WHERE current.sha256=EXCLUDED.sha256 AND current.size_bytes=EXCLUDED.size_bytes
-              AND current.capture_ticks=EXCLUDED.capture_ticks AND current.name=EXCLUDED.name
-              AND current.provider_user_id=EXCLUDED.provider_user_id
-              AND (NOT current.verified OR EXCLUDED.verified)
-              AND (NOT current.cancelled OR EXCLUDED.cancelled)
-              AND (current.asset_id IS NULL OR current.asset_id=EXCLUDED.asset_id)
+            WHERE prior.sha256=EXCLUDED.sha256 AND prior.size_bytes=EXCLUDED.size_bytes
+              AND prior.capture_ticks=EXCLUDED.capture_ticks AND prior.name=EXCLUDED.name
+              AND prior.provider_user_id=EXCLUDED.provider_user_id
+              AND (NOT prior.verified OR EXCLUDED.verified)
+              AND (NOT prior.cancelled OR EXCLUDED.cancelled)
+              AND (prior.asset_id IS NULL OR prior.asset_id=EXCLUDED.asset_id)
             """,scope);
         cmd.Parameters.AddWithValue("id",t.Id);
         cmd.Parameters.AddWithValue("hash",t.Input.Sha256);
@@ -94,9 +96,8 @@ internal sealed class PostgresPhotoMetadata(NpgsqlDataSource db) : IPhotoMetadat
         cmd.Parameters.AddWithValue("verified",t.Verified);
         cmd.Parameters.AddWithValue("cancelled",t.Cancelled);
         cmd.Parameters.AddWithValue("favorite",t.Favorite);
-        cmd.Parameters.AddWithValue("expiry",(t.LeaseExpiresAt??t.Created.AddHours(24)).ToUniversalTime());
-        cmd.Parameters.AddWithValue("cleanup",!(t.Verified&&t.TemporaryReleased) &&
-            !(t.Cancelled&&(!t.OriginalReservation.HasValue||t.OriginalReleased)&&(!t.TemporaryReservation.HasValue||t.TemporaryReleased)));
+        cmd.Parameters.AddWithValue("expiry",t.Expiry.ToUniversalTime());
+        cmd.Parameters.AddWithValue("cleanup",t.CleanupPending);
         Record(cmd,t);
         try
         {
@@ -172,5 +173,28 @@ internal sealed class PostgresPhotoMetadata(NpgsqlDataSource db) : IPhotoMetadat
             rows.Add(Parse<PhotoAlbum>(reader.GetString(0)));
         }
         return rows.ToArray();
+    }
+    public async Task<IReadOnlyList<CleanupCandidate>> CleanupCandidatesAsync(DateTimeOffset now,int limit,CancellationToken ct)
+    {
+        if(limit is <1 or >100)throw new ArgumentOutOfRangeException(nameof(limit));
+        await using var cmd=db.CreateCommand("""
+            SELECT household_id,user_id,id FROM marb_photos.transfers
+            WHERE cleanup_pending AND next_cleanup_at<=@now AND
+                (verified OR (NOT COALESCE((record->>'providerAttempted')::boolean,false)
+                 AND (record->>'providerId') IS NULL AND NOT COALESCE((record->>'charged')::boolean,false)
+                 AND asset_id IS NULL AND (cancelled OR expires_at<=@now)))
+            ORDER BY next_cleanup_at,expires_at,household_id,user_id,id LIMIT @limit
+            """);
+        cmd.Parameters.AddWithValue("now",now.ToUniversalTime());cmd.Parameters.AddWithValue("limit",limit);
+        var result=new List<CleanupCandidate>(limit);
+        await using var reader=await cmd.ExecuteReaderAsync(ct);
+        while(await reader.ReadAsync(ct))result.Add(new(new(reader.GetGuid(0),ScopeKind.PrivateUser,reader.GetGuid(1)),reader.GetGuid(2)));
+        return result;
+    }
+    public async Task DeferCleanupAsync(OwnerScope scope,Guid id,DateTimeOffset retryAt,CancellationToken ct)
+    {
+        await using var cmd=Scoped("UPDATE marb_photos.transfers SET next_cleanup_at=@retry WHERE "+ScopeSql+" AND id=@id",scope);
+        cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("retry",retryAt.ToUniversalTime());
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 }

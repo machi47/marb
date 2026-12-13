@@ -47,4 +47,25 @@ internal sealed class TestPhotoMetadata(string root):IPhotoMetadata
     public Task SaveAlbumAsync(OwnerScope s,PhotoAlbum a,CancellationToken ct)=>Write(PathFor(s,"album",a.Id),a,ct);
     public async Task<PhotoAlbum[]> AlbumsAsync(OwnerScope s,CancellationToken ct)=>
         (await All<PhotoAlbum>(s,"album",ct)).OrderBy(a=>a.Name,StringComparer.OrdinalIgnoreCase).ToArray();
+    public async Task<IReadOnlyList<CleanupCandidate>> CleanupCandidatesAsync(DateTimeOffset now,int limit,CancellationToken ct)
+    {
+        var result=new List<CleanupCandidate>();
+        var baseDir=Path.Combine(root,"test-metadata");
+        if(!Directory.Exists(baseDir))return result;
+        foreach(var household in Directory.EnumerateDirectories(baseDir))
+        foreach(var user in Directory.EnumerateDirectories(household))
+        {
+            var scope=new OwnerScope(Guid.ParseExact(Path.GetFileName(household),"N"),ScopeKind.PrivateUser,Guid.ParseExact(Path.GetFileName(user),"N"));
+            foreach(var tr in await All<Transfer>(scope,"transfer",ct))
+            {
+                var deferred=PathFor(scope,"defer",tr.Id);
+                if(File.Exists(deferred)&&DateTimeOffset.Parse(await File.ReadAllTextAsync(deferred,ct))>now)continue;
+                if(tr.CleanupPending&&(tr.Verified||tr.MayAbort&&(tr.Cancelled||tr.Expiry<=now)))result.Add(new(scope,tr.Id));
+                if(result.Count>=limit)return result;
+            }
+        }
+        return result;
+    }
+    public Task DeferCleanupAsync(OwnerScope scope,Guid id,DateTimeOffset retryAt,CancellationToken ct)=>
+        File.WriteAllTextAsync(PathFor(scope,"defer",id),retryAt.ToString("O"),ct);
 }

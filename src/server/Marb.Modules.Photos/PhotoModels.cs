@@ -32,10 +32,19 @@ internal sealed record Transfer(Guid Id, PhotoStart Input, Guid ProviderUserId, 
     Guid? ProviderId = null, Guid? CatalogId = null, bool Charged = false, bool Verified = false,
     bool Favorite = false, bool TemporaryReleased = false, bool ProviderAttempted = false,
     bool Cancelled = false, bool OriginalReleased = false, DateTimeOffset? LeaseExpiresAt = null,
-    Guid? MotionIntentAssetId = null, Guid? MotionVideoAssetId = null)
+    Guid? MotionIntentAssetId = null, Guid? MotionVideoAssetId = null,
+    bool OriginalReservationAttempted = false, bool TemporaryReservationAttempted = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public UploadState Public => new(Id, Offset, Input.Size, Verified, Verified ? CatalogId : null, Input.Sha256, Cancelled);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool MayAbort => !Verified && !ProviderAttempted && !ProviderId.HasValue && !Charged && !CatalogId.HasValue;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTimeOffset Expiry => LeaseExpiresAt ?? Created.AddHours(24);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool CleanupPending => Verified ? !TemporaryReleased : !Cancelled ||
+        ((OriginalReservationAttempted || OriginalReservation.HasValue) && !OriginalReleased) ||
+        ((TemporaryReservationAttempted || TemporaryReservation.HasValue) && !TemporaryReleased);
     [System.Text.Json.Serialization.JsonIgnore]
     public PhotoItem Item => new(CatalogId!.Value, Input.Name, Input.MimeType, Input.Size,
         Input.Sha256, Input.CapturedAt, Input.ModifiedAt, Favorite, MotionVideoAssetId);

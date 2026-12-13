@@ -20,7 +20,7 @@ public sealed class PostgresMetadataTests
         await using var db=NpgsqlDataSource.Create(connection);
         await using(var check=db.CreateCommand("SELECT to_regnamespace('marb_photos') IS NULL AND to_regnamespace('marb_core') IS NULL"))
             Assert.True((bool)(await check.ExecuteScalarAsync(ct))!,"Use a fresh disposable database.");
-        var migrations=new[]{MigrationRunner.CoreMigration(),PostgresPhotoMetadata.Migration()};
+        var migrations=new[]{MigrationRunner.CoreMigration(),PostgresPhotoMetadata.Migration(),PostgresPhotoMetadata.CleanupMigration()};
         await new MigrationRunner(db).ApplyAsync(migrations,ct);
         await new MigrationRunner(db).ApplyAsync(migrations,ct);
         var store=new PostgresPhotoMetadata(db);
