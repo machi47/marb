@@ -44,7 +44,7 @@ public sealed class DatabaseSecurityTests
         await using var source=NpgsqlDataSource.Create(connection);
         await using(var check=source.CreateCommand("SELECT to_regnamespace('marb_core') IS NULL AND to_regnamespace('marb_identity') IS NULL AND to_regnamespace('marb_quotas') IS NULL"))
             Assert.True((bool)(await check.ExecuteScalarAsync(ct))!,"Database must be fresh.");
-        var migrations=new[]{MigrationRunner.CoreMigration(),IdentityDb.Migration(),ResourceAuthorization.Migration(),ProviderCredentialStore.OwnershipMigration(),QuotaLedger.Migration()};
+        var migrations=new[]{MigrationRunner.CoreMigration(),IdentityDb.Migration(),ResourceAuthorization.Migration(),ProviderCredentialStore.OwnershipMigration(),ProviderCredentialStore.CanonicalAccountMigration(),QuotaLedger.Migration()};
         await Task.WhenAll(Enumerable.Range(0,3).Select(_=>new MigrationRunner(source).ApplyAsync(migrations,ct)));
         var clock=new ManualClock();
         var db=new IdentityDb(source);
@@ -118,7 +118,13 @@ public sealed class DatabaseSecurityTests
         Assert.Equal(secret,resolved.Secret);
         await Fails(403,()=>bindings.ResolveAsync(memberP,a,"immich","files.read",asset.Id,ct));
         await Fails(409,()=>bindings.StoreAsync(ownerP,b,"nextcloud","synthetic-provider-owner",secret,ct));
-        await using(var cmd=source.CreateCommand("SELECT protected_credential FROM marb_authorization.provider_bindings"))
+        await Fails(409,()=>bindings.StoreAsync(ownerP,b,"nextcloud","SYNTHETIC-PROVIDER-OWNER",secret,ct));
+        var engineAccount=Guid.NewGuid();
+        await bindings.StoreAsync(ownerP,a,"immich",engineAccount.ToString("D"),secret,ct);
+        await Fails(409,()=>bindings.StoreAsync(ownerP,b,"immich",engineAccount.ToString("N").ToUpperInvariant(),secret,ct));
+        await Fails(400,()=>bindings.StoreAsync(ownerP,b,"jellyfin","not-a-guid",secret,ct));
+        await bindings.RevokeAsync(ownerP,a,"immich",ct);
+        await using(var cmd=source.CreateCommand("SELECT protected_credential FROM marb_authorization.provider_bindings WHERE provider='nextcloud'"))
             Assert.DoesNotContain(secret,(string)(await cmd.ExecuteScalarAsync(ct))!);
         await auth.RevokeGrantAsync(ownerP,grant.Id,ct);
         Assert.False(await auth.AuthorizeAsync(memberP,a,"files.read",asset.Id,ct));

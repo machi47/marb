@@ -47,6 +47,11 @@ public sealed class ProviderCredentialStore(IdentityDb db,IdentityService identi
     IServiceProvider services,TimeProvider clock)
 {
     private static bool ValidProvider(string? value)=>value is "immich" or "nextcloud" or "jellyfin";
+    private static bool ValidReference(string provider,string? reference)=>
+        provider=="nextcloud"
+        ?reference is {Length:>=1 and <=128}&&reference is not ("." or "..")&&
+            reference.All(c=>char.IsAsciiLetterOrDigit(c)||c is '-' or '_' or '.')
+        :Guid.TryParse(reference,out var id)&&id!=Guid.Empty;
     private static bool MatchesOperation(string provider,string operation)=>
         (Operations.IsRead(operation)||Operations.IsWrite(operation))&&
         operation.StartsWith(provider switch
@@ -66,6 +71,13 @@ public sealed class ProviderCredentialStore(IdentityDb db,IdentityService identi
     }
     private sealed record Binding(string Reference,string Ciphertext);
     private sealed record Existing(Guid Id);
+    public static Marb.Persistence.DatabaseMigration CanonicalAccountMigration()
+    {
+        using var stream=typeof(ProviderCredentialStore).Assembly.GetManifestResourceStream(
+            "Marb.Modules.Authorization.Migrations.003_canonical_accounts.sql")??throw new InvalidOperationException("Missing canonical account migration.");
+        using var reader=new StreamReader(stream);
+        return new("identity.004-canonical-accounts",reader.ReadToEnd(),["identity.003-provider-ownership"]);
+    }
     public static Marb.Persistence.DatabaseMigration OwnershipMigration()
     {
         using var stream=typeof(ProviderCredentialStore).Assembly.GetManifestResourceStream(
@@ -77,8 +89,8 @@ public sealed class ProviderCredentialStore(IdentityDb db,IdentityService identi
     public async Task StoreAsync(Principal admin,OwnerScope scope,string provider,string accountReference,string secret,CancellationToken ct)
     {
         if(!ValidScope(scope)||scope.HouseholdId!=admin.HouseholdId||!ValidProvider(provider)||
-           string.IsNullOrWhiteSpace(accountReference)||accountReference.Length>256||accountReference.Any(char.IsControl)||
-           string.IsNullOrEmpty(secret)||secret.Length>8192)throw IdentityRules.Bad();
+           !ValidReference(provider,accountReference)||
+           string.IsNullOrEmpty(secret)||secret.Length>8192||secret.Any(char.IsControl))throw IdentityRules.Bad();
         await db.WriteAsync(async(c,tx)=>
         {
             await identity.RequireCurrentAsync(c,tx,admin,true,ct);
