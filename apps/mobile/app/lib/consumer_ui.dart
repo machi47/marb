@@ -15,11 +15,6 @@ extension MarbSpaceCopy on MarbSpace {
     MarbSpace.drive => Icons.folder_outlined, MarbSpace.media => Icons.play_circle_outline,
     MarbSpace.transfers => Icons.swap_vert_rounded,
   };
-  Color get accent => switch(this) {
-    MarbSpace.home => const Color(0xff6569dc), MarbSpace.photos => const Color(0xffc67b94),
-    MarbSpace.drive => const Color(0xff6999df), MarbSpace.media => const Color(0xffd8a36f),
-    MarbSpace.transfers => const Color(0xff8e8bcb),
-  };
   String get headline => switch(this) {
     MarbSpace.home => 'Your digital life, at home.',
     MarbSpace.photos => 'All your memories, together.',
@@ -43,105 +38,224 @@ extension MarbSpaceCopy on MarbSpace {
   };
 }
 
-/// Original, code-rendered editorial illustration; deliberately not a
-/// screenshot, sample album, fabricated storage report, or live provider data.
+/// Marb's library glyphs: one visual grid, consistent rounded strokes,
+/// no rainbow palette or upstream logo. Artwork and navigation share them.
+class MarbSpaceIcon extends StatelessWidget {
+  const MarbSpaceIcon(this.space,{super.key,this.size=24,this.selected=false,this.color});
+  final MarbSpace space;
+  final double size;
+  final bool selected;
+  final Color? color;
+  @override Widget build(BuildContext context)=>ExcludeSemantics(child:SizedBox.square(
+    dimension:size,child:CustomPaint(painter:_SpaceGlyphPainter(space,
+      color??IconTheme.of(context).color??Theme.of(context).colorScheme.onSurface,selected))));
+}
+class _SpaceGlyphPainter extends CustomPainter {
+  const _SpaceGlyphPainter(this.space,this.color,this.selected);
+  final MarbSpace space;
+  final Color color;
+  final bool selected;
+  @override void paint(Canvas canvas,Size size){
+    canvas.save();canvas.scale(size.width/24,size.height/24);
+    _paintGlyph(canvas,space,color,selected?2.05:1.65);canvas.restore();
+  }
+  @override bool shouldRepaint(covariant _SpaceGlyphPainter oldDelegate)=>
+    oldDelegate.space!=space||oldDelegate.color!=color||oldDelegate.selected!=selected;
+}
+void _paintGlyph(Canvas c,MarbSpace space,Color color,double weight){
+  final p=Paint()..color=color..style=PaintingStyle.stroke..strokeWidth=weight
+    ..strokeCap=StrokeCap.round..strokeJoin=StrokeJoin.round;
+  void rect(double x,double y,double w,double h,double r)=>c.drawRRect(
+    RRect.fromRectAndRadius(Rect.fromLTWH(x,y,w,h),Radius.circular(r)),p);
+  switch(space){
+    case MarbSpace.home:
+      c.drawPath(Path()..moveTo(3,10)..lineTo(12,3)..lineTo(21,10)
+        ..moveTo(5,9)..lineTo(5,20)..lineTo(10,20)..lineTo(10,14)
+        ..lineTo(14,14)..lineTo(14,20)..lineTo(19,20)..lineTo(19,9),p);
+      break;
+    case MarbSpace.photos:
+      c.drawPath(Path()..moveTo(5,17)..lineTo(3,17)..lineTo(3,4)
+        ..quadraticBezierTo(3,3,4,3)..lineTo(17,3),p);
+      rect(6,6,15,15,2.5);
+      c.drawCircle(const Offset(16.7,10.2),1.35,p);
+      c.drawPath(Path()..moveTo(7,18)..lineTo(11.6,13)..lineTo(15,16.5)
+        ..lineTo(17.4,14.3)..lineTo(20,17),p);
+      break;
+    case MarbSpace.drive:
+      c.drawPath(Path()..moveTo(3,7)..quadraticBezierTo(3,5,5,5)
+        ..lineTo(10,5)..lineTo(12.5,8)..lineTo(19,8)..quadraticBezierTo(21,8,21,10)
+        ..lineTo(21,18)..quadraticBezierTo(21,20,19,20)..lineTo(5,20)
+        ..quadraticBezierTo(3,20,3,18)..close(),p);
+      c.drawLine(const Offset(3,10.5),const Offset(21,10.5),p);
+      break;
+    case MarbSpace.media:
+      rect(3,4.5,18,15,3.2);
+      c.drawPath(Path()..moveTo(10,8.3)..lineTo(15.7,12)..lineTo(10,15.7)..close(),p);
+      break;
+    case MarbSpace.transfers:
+      c.drawPath(Path()..moveTo(7,20)..lineTo(7,4)..moveTo(3,8)
+        ..lineTo(7,4)..lineTo(11,8)..moveTo(17,4)..lineTo(17,20)
+        ..moveTo(13,16)..lineTo(17,20)..lineTo(21,16),p);
+      break;
+  }
+}
+
+/// Small editorial diagrams of actual product concepts. Each composition
+/// has the same material, stroke and scale. No stock pictures, arbitrary
+/// color blocks, fictitious storage metrics or simulated library content.
 class MarbIllustration extends StatelessWidget {
   const MarbIllustration(this.space,{super.key,this.height=172});
   final MarbSpace space;
   final double height;
-  @override Widget build(BuildContext context) {
-    final dark=Theme.of(context).brightness==Brightness.dark;
-    return ExcludeSemantics(child:ClipRRect(
-      borderRadius:BorderRadius.circular(24),
-      child:ColoredBox(
-        color:dark?Color.lerp(const Color(0xff0b0b0b),space.accent,.12)!:
-          Color.lerp(const Color(0xfffafafa),space.accent,.13)!,
-        child:SizedBox(height:height,width:double.infinity,
-          child:CustomPaint(painter:_SpaceArt(space,dark))),
-      ),
-    ));
+  @override Widget build(BuildContext context){
+    final colors=Theme.of(context).colorScheme;
+    return ExcludeSemantics(child:Container(
+      height:height,width:double.infinity,
+      decoration:BoxDecoration(color:colors.surfaceContainer,
+        border:Border.all(color:colors.outlineVariant),
+        borderRadius:BorderRadius.circular(22)),
+      clipBehavior:Clip.antiAlias,
+      child:RepaintBoundary(child:CustomPaint(painter:_SpaceArt(space,colors)))));
+  }
+}
+class _ArtBoard {
+  _ArtBoard(this.canvas,this.colors);
+  final Canvas canvas;
+  final ColorScheme colors;
+  Color get ink=>colors.onSurface;
+  Color get paper=>colors.surface;
+  Color get muted=>colors.onSurfaceVariant;
+  Color get edge=>colors.outlineVariant;
+  Color get shade=>colors.surfaceContainerHigh;
+  Color get soft=>colors.surfaceContainer;
+  Paint fill(Color color)=>Paint()..color=color;
+  Paint stroke(Color color,[double width=1.8])=>Paint()..color=color
+    ..style=PaintingStyle.stroke..strokeWidth=width
+    ..strokeCap=StrokeCap.round..strokeJoin=StrokeJoin.round;
+  RRect rounded(double x,double y,double w,double h,[double radius=10])=>
+    RRect.fromRectAndRadius(Rect.fromLTWH(x,y,w,h),Radius.circular(radius));
+  void rect(double x,double y,double w,double h,Color color,[double radius=10])=>
+    canvas.drawRRect(rounded(x,y,w,h,radius),fill(color));
+  void outline(double x,double y,double w,double h,[double radius=10,Color? color])=>
+    canvas.drawRRect(rounded(x,y,w,h,radius),stroke(color??ink));
+  void card(double x,double y,double w,double h,{double radius=12,Color? color}){
+    rect(x+3,y+5,w,h,edge,radius);rect(x,y,w,h,color??paper,radius);
+    outline(x,y,w,h,radius);
+  }
+  void line(double x1,double y1,double x2,double y2,[Color? color,double width=1.8])=>
+    canvas.drawLine(Offset(x1,y1),Offset(x2,y2),stroke(color??ink,width));
+  void dot(double x,double y,double r,[Color? color])=>
+    canvas.drawCircle(Offset(x,y),r,fill(color??ink));
+  void path(Path path,{Color? color,bool filled=false,double width=1.8})=>
+    canvas.drawPath(path,filled?fill(color??ink):stroke(color??ink,width));
+  void glyph(MarbSpace space,double x,double y,double size,[Color? color]){
+    canvas.save();canvas.translate(x,y);canvas.scale(size/24,size/24);
+    _paintGlyph(canvas,space,color??ink,1.65);canvas.restore();
+  }
+  void dotted(double x,double y,double end){
+    for(var n=x;n<=end;n+=8){dot(n,y,1.45,muted);}
+  }
+  void photo(double x,double y,double w,double h){
+    // Abstract contours indicate an image, not an invented personal photo.
+    final bounds=rounded(x,y,w,h,7);
+    canvas.drawRRect(bounds,fill(shade));canvas.save();canvas.clipRRect(bounds);
+    dot(x+w*.72,y+h*.24,h*.085,muted);
+    path(Path()..moveTo(x,y+h)..lineTo(x,y+h*.7)
+      ..quadraticBezierTo(x+w*.23,y+h*.21,x+w*.43,y+h*.58)
+      ..quadraticBezierTo(x+w*.63,y+h*.86,x+w*.83,y+h*.47)
+      ..lineTo(x+w,y+h*.65)..lineTo(x+w,y+h)..close(),
+      color:muted,filled:true);
+    path(Path()..moveTo(x,y+h*.85)..quadraticBezierTo(x+w*.42,y+h*.52,x+w,y+h*.92)
+      ..lineTo(x+w,y+h)..lineTo(x,y+h)..close(),color:ink,filled:true);
+    canvas.restore();
   }
 }
 class _SpaceArt extends CustomPainter {
-  const _SpaceArt(this.space,this.dark);
+  const _SpaceArt(this.space,this.colors);
   final MarbSpace space;
-  final bool dark;
-  @override void paint(Canvas c,Size size){
-    final scale=math.min(size.width/400,size.height/200);
-    c.save();c.translate((size.width-400*scale)/2,(size.height-200*scale)/2);c.scale(scale);
-    final accent=space.accent;
-    final ink=dark?const Color(0xffededfa):const Color(0xff222222);
-    final paper=dark?const Color(0xff272727):const Color(0xfffefeff);
-    final muted=Color.lerp(paper,accent,.38)!;
-    final paint=Paint()..isAntiAlias=true;
-    void rect(double x,double y,double w,double h,double r,Color color){
-      paint.color=color;paint.style=PaintingStyle.fill;
-      c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x,y,w,h),Radius.circular(r)),paint);
-    }
-    void line(Offset a,Offset b,Color color,{double width=2.5}){
-      paint.color=color;paint.strokeWidth=width;paint.strokeCap=StrokeCap.round;paint.style=PaintingStyle.stroke;
-      c.drawLine(a,b,paint);paint.style=PaintingStyle.fill;
-    }
-    void dot(double x,double y,double radius,Color color){
-      paint.color=color;paint.style=PaintingStyle.fill;c.drawCircle(Offset(x,y),radius,paint);
-    }
-    void path(Path p,Color color,{bool stroke=false}){
-      paint.color=color;paint.strokeWidth=2.5;paint.strokeJoin=StrokeJoin.round;
-      paint.strokeCap=StrokeCap.round;paint.style=stroke?PaintingStyle.stroke:PaintingStyle.fill;
-      c.drawPath(p,paint);paint.style=PaintingStyle.fill;
-    }
-    void picture(double x,double y,double w,double h){
-      rect(x,y,w,h,12,paper);rect(x+7,y+7,w-14,h-14,8,muted);
-      dot(x+w*.72,y+h*.29,h*.095,Color.lerp(accent,Colors.white,.6)!);
-      path(Path()..moveTo(x+9,y+h-11)..lineTo(x+w*.39,y+h*.36)
-        ..lineTo(x+w*.62,y+h*.68)..lineTo(x+w*.78,y+h*.48)
-        ..lineTo(x+w-9,y+h-11)..close(),accent);
-    }
-    void folder(double x,double y,double w,double h,Color color){
-      rect(x,y+4,w*.48,24,9,color);rect(x,y+18,w,h-18,11,color);
-      rect(x+6,y+30,w-12,h-36,8,Color.lerp(color,paper,.23)!);
-    }
-    dot(200,100,84,Color.lerp(paper,accent,.28)!);
-    dot(57,48,5,accent);dot(340,151,4,accent);
-    line(const Offset(51,143),const Offset(63,143),accent);
-    line(const Offset(57,137),const Offset(57,149),accent);
+  final ColorScheme colors;
+  @override void paint(Canvas canvas,Size size){
+    if(size.isEmpty)return;
+    final scale=math.min(size.width/400,size.height/190);
+    canvas.save();canvas.translate((size.width-400*scale)/2,(size.height-190*scale)/2);canvas.scale(scale);
+    final a=_ArtBoard(canvas,colors);
+    // One common grounding line, rather than floating colored decorations.
+    a.line(42,166,358,166,a.edge,1);
     switch(space){
       case MarbSpace.home:
-        // House outline around a computer and a linked phone.
-        path(Path()..moveTo(82,87)..lineTo(199,19)..lineTo(316,87)
-          ..moveTo(100,78)..lineTo(100,157)..lineTo(300,157)..lineTo(300,78),accent,stroke:true);
-        rect(124,64,134,84,12,ink);rect(130,70,122,69,8,paper);
-        rect(145,85,92,40,8,muted);line(const Offset(191,148),const Offset(191,163),ink,width:5);
-        line(const Offset(170,165),const Offset(212,165),ink,width:5);
-        rect(270,103,46,73,10,ink);rect(275,109,36,59,6,paper);
-        dot(293,138,12,accent);path(Path()..moveTo(286,138)..lineTo(291,143)..lineTo(301,132),Colors.white,stroke:true);
-        line(const Offset(257,120),const Offset(270,120),accent);break;
+        // Home computer and phone, joined by a private connection.
+        a.card(66,51,157,52,radius:13);
+        a.card(66,110,157,43,radius:13);
+        paintMarbMark(canvas,const Rect.fromLTWH(79,59,36,36),colors.brightness);
+        a.line(132,73,193,73,a.muted,2.4);a.line(132,85,174,85,a.edge,2.4);
+        a.line(81,129,165,129,a.muted,2.4);a.dot(198,132,3.1);
+        a.dotted(231,104,271);
+        a.card(279,24,69,140,radius:15);
+        a.rect(302,31,23,3,a.muted,2);
+        a.rect(287,45,53,110,a.soft,8);
+        a.photo(292,51,43,32);
+        a.glyph(MarbSpace.drive,292,91,18);
+        a.line(315,96,332,96,a.muted,2);a.line(315,103,326,103,a.edge,2);
+        a.glyph(MarbSpace.media,292,119,18);
+        a.line(315,124,332,124,a.muted,2);a.line(315,131,326,131,a.edge,2);
+        break;
       case MarbSpace.photos:
-        c.save();c.translate(200,100);c.rotate(-.16);picture(-112,-51,133,103);c.restore();
-        c.save();c.translate(200,100);c.rotate(.13);picture(-5,-68,126,104);c.restore();
-        picture(139,80,124,88);break;
+        // Contact sheet and a single image viewer.
+        a.card(49,35,197,121,radius:13);
+        a.rect(59,45,177,13,a.soft,5);a.line(66,51,112,51,a.muted,2);
+        a.photo(59,65,84,42);a.photo(151,65,85,42);
+        a.photo(59,113,84,32);a.photo(151,113,85,32);
+        a.card(259,18,86,145,radius:15);
+        a.rect(287,25,30,3,a.muted,2);a.photo(268,42,68,84);
+        a.glyph(MarbSpace.photos,294,134,18);
+        break;
       case MarbSpace.drive:
-        folder(93,58,131,95,muted);rect(205,27,89,109,10,paper);
-        line(const Offset(220,52),const Offset(277,52),accent);
-        for(var i=0;i<3;i++){line(Offset(220,69.0+i*13),Offset(269.0-i*4,69.0+i*13),muted);}
-        folder(147,83,153,87,accent);break;
+        // Two documents emerging from a substantial folder.
+        a.card(213,24,89,121,radius:9);
+        a.path(Path()..moveTo(283,24)..lineTo(283,43)..lineTo(302,43),color:a.muted);
+        for(var i=0;i<4;i++){a.line(224,57.0+i*13,285.0-i*6,57.0+i*13,a.muted,2);}
+        a.card(131,37,89,109,radius:9);
+        a.line(144,51,199,51,a.muted,2);a.line(144,62,191,62,a.edge,2);
+        a.path(Path()..moveTo(78,89)..quadraticBezierTo(78,80,88,80)
+          ..lineTo(146,80)..lineTo(159,91)..lineTo(288,91)
+          ..quadraticBezierTo(302,91,302,103)..lineTo(302,146)
+          ..quadraticBezierTo(302,158,290,158)..lineTo(89,158)
+          ..quadraticBezierTo(78,158,78,146)..close(),color:a.shade,filled:true);
+        a.path(Path()..moveTo(78,89)..quadraticBezierTo(78,80,88,80)
+          ..lineTo(146,80)..lineTo(159,91)..lineTo(288,91)
+          ..quadraticBezierTo(302,91,302,103)..lineTo(302,146)
+          ..quadraticBezierTo(302,158,290,158)..lineTo(89,158)
+          ..quadraticBezierTo(78,158,78,146)..close());
+        a.line(79,104,301,104);a.glyph(MarbSpace.drive,176,112,29);
+        break;
       case MarbSpace.media:
-        rect(73,48,92,117,11,muted);rect(237,36,90,125,11,muted);
-        rect(117,25,166,144,16,ink);rect(123,31,154,132,11,paper);
-        rect(134,43,132,96,8,accent);
-        dot(200,91,25,Color.lerp(accent,paper,.56)!);
-        path(Path()..moveTo(193,77)..lineTo(193,105)..lineTo(215,91)..close(),ink);
-        line(const Offset(146,152),const Offset(231,152),muted);break;
+        // A living-room display and compact audio controls.
+        a.card(47,32,235,123,radius:13);
+        a.rect(55,40,219,93,a.shade,8);
+        a.rect(64,49,201,75,a.ink,6);
+        canvas.drawCircle(const Offset(164,87),21,a.stroke(a.paper,1.8));
+        a.path(Path()..moveTo(157,76)..lineTo(174,87)..lineTo(157,98)..close(),
+          color:a.paper,filled:true);
+        a.line(66,143,202,143,a.edge,3);a.line(66,143,133,143,a.ink,3);a.dot(133,143,3.8);
+        a.line(164,155,164,164);a.line(145,165,183,165);
+        a.card(294,56,52,99,radius:12);
+        a.glyph(MarbSpace.media,307,68,26);
+        for(var i=0;i<5;i++){final h=[9.0,20.0,29.0,16.0,10.0][i];a.line(305.0+i*7,126-h/2,305.0+i*7,126+h/2,a.muted,2);}
+        break;
       case MarbSpace.transfers:
-        rect(119,35,72,129,15,paper);rect(209,35,72,129,15,paper);
-        line(const Offset(155,131),const Offset(155,63),accent,width:8);
-        path(Path()..moveTo(139,80)..lineTo(155,63)..lineTo(171,80),accent,stroke:true);
-        line(const Offset(245,65),const Offset(245,132),accent,width:8);
-        path(Path()..moveTo(229,115)..lineTo(245,132)..lineTo(261,115),accent,stroke:true);break;
+        // Transfer direction is shown by the same glyph used in navigation.
+        a.card(59,49,100,105,radius:13);a.card(241,49,100,105,radius:13);
+        a.glyph(MarbSpace.drive,95,60,29);a.glyph(MarbSpace.photos,277,60,29);
+        for(final x in [71.0,253.0]){
+          a.rect(x,109,76,6,a.shade,3);a.rect(x,109,43,6,a.muted,3);
+          a.line(x,128,x+61,128,a.edge,2);a.line(x,138,x+43,138,a.edge,2);
+        }
+        a.glyph(MarbSpace.transfers,180,77,40);break;
     }
-    c.restore();
+    canvas.restore();
   }
-  @override bool shouldRepaint(covariant _SpaceArt oldDelegate)=>space!=oldDelegate.space||dark!=oldDelegate.dark;
+  @override bool shouldRepaint(covariant _SpaceArt oldDelegate)=>
+    oldDelegate.space!=space||oldDelegate.colors!=colors;
 }
 
 class MarbBrand extends StatelessWidget {
@@ -189,8 +303,8 @@ class MarbSpaceTile extends StatelessWidget {
     final colors=Theme.of(context).colorScheme;
     return Card(child:InkWell(borderRadius:BorderRadius.circular(20),onTap:onTap,
       child:Padding(padding:const EdgeInsets.all(16),child:Row(children:[
-        Container(width:48,height:48,decoration:BoxDecoration(color:Color.lerp(colors.surfaceContainer,space.accent,.27),borderRadius:BorderRadius.circular(14)),
-          child:Icon(space.icon,color:colors.onSurface)),
+        Container(width:48,height:48,decoration:BoxDecoration(color:colors.surfaceContainerHigh,borderRadius:BorderRadius.circular(13)),
+          child:Center(child:MarbSpaceIcon(space,color:colors.onSurface,size:25))),
         const SizedBox(width:14),
         Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text(space.title,style:Theme.of(context).textTheme.titleMedium),const SizedBox(height:3),
@@ -201,55 +315,11 @@ class MarbSpaceTile extends StatelessWidget {
   }
 }
 
-/// A single visual story: the three kinds of content are part of one home,
-/// not separate providers the user needs to understand. The cat is the
-/// original brand mark; the artwork contains no real or synthetic user files.
+/// One composition for the home hero and the setup guide.
 class MarbWelcomeArtwork extends StatelessWidget {
   const MarbWelcomeArtwork({super.key});
-  @override Widget build(BuildContext context){
-    final c=Theme.of(context).colorScheme;
-    return ExcludeSemantics(child:AspectRatio(aspectRatio:1.82,child:LayoutBuilder(builder:(context,bounds){
-      final scale=math.min(bounds.maxWidth/340,bounds.maxHeight/185);
-      return Center(child:SizedBox(width:340*scale,height:185*scale,child:Stack(children:[
-        Positioned.fill(child:CustomPaint(painter:_WelcomeLines(c))),
-        Positioned(left:136*scale,top:55*scale,child:MarbMark(size:68*scale)),
-        _artTile(MarbSpace.photos,26*scale,27*scale,scale,-.12,c),
-        _artTile(MarbSpace.drive,244*scale,24*scale,scale,.10,c),
-        _artTile(MarbSpace.media,226*scale,126*scale,scale,-.08,c),
-        Positioned(left:65*scale,top:138*scale,child:Transform.rotate(angle:.12,
-          child:Container(width:48*scale,height:24*scale,decoration:BoxDecoration(
-            color:c.surfaceContainerHigh,borderRadius:BorderRadius.circular(9*scale)),
-            child:Icon(Icons.devices_outlined,size:18*scale,color:c.onSurfaceVariant)))),
-      ])));
-    })));
-  }
-  Widget _artTile(MarbSpace space,double x,double y,double scale,double angle,ColorScheme c)=>
-    Positioned(left:x,top:y,child:Transform.rotate(angle:angle,child:Container(
-      width:66*scale,height:47*scale,alignment:Alignment.center,
-      decoration:BoxDecoration(color:Color.lerp(c.surfaceContainer,space.accent,.26),
-        borderRadius:BorderRadius.circular(13*scale),border:Border.all(color:c.outlineVariant)),
-      child:Icon(space.icon,color:c.onSurface,size:28*scale))));
-}
-class _WelcomeLines extends CustomPainter {
-  const _WelcomeLines(this.colors);
-  final ColorScheme colors;
-  @override void paint(Canvas canvas,Size size){
-    canvas.save();canvas.scale(size.width/340,size.height/185);
-    final fill=Paint()..color=colors.surfaceContainer;
-    canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(100,22,140,132),const Radius.circular(34)),fill);
-    final outline=Paint()..color=colors.outlineVariant..style=PaintingStyle.stroke
-      ..strokeWidth=1.6..strokeCap=StrokeCap.round..strokeJoin=StrokeJoin.round;
-    final home=Path()..moveTo(110,65)..lineTo(170,17)..lineTo(230,65)
-      ..moveTo(123,57)..lineTo(123,142)..lineTo(217,142)..lineTo(217,57);
-    canvas.drawPath(home,outline);
-    final threads=Path()..moveTo(92,50)..cubicTo(120,50,119,83,136,83)
-      ..moveTo(204,81)..cubicTo(222,81,225,48,244,48)
-      ..moveTo(204,109)..cubicTo(230,109,209,149,226,149)
-      ..moveTo(113,149)..cubicTo(130,149,118,109,136,109);
-    canvas.drawPath(threads,outline);
-    canvas.restore();
-  }
-  @override bool shouldRepaint(covariant _WelcomeLines old)=>colors!=old.colors;
+  @override Widget build(BuildContext context)=>const AspectRatio(
+    aspectRatio:2.12,child:MarbIllustration(MarbSpace.home));
 }
 class _ExploreTile extends StatelessWidget {
   const _ExploreTile({required this.space,required this.onTap,required this.compact});
@@ -265,10 +335,10 @@ class _ExploreTile extends StatelessWidget {
         padding:const EdgeInsets.fromLTRB(12,14,12,12),child:Column(
           crossAxisAlignment:CrossAxisAlignment.start,children:[
             Container(width:42,height:42,decoration:BoxDecoration(
-              color:Color.lerp(c.surfaceContainer,space.accent,.27),
+              color:c.surfaceContainer,
               borderRadius:BorderRadius.circular(13)),
-              child:Icon(space.icon,color:c.onSurface,size:24)),
-            const SizedBox(height:12),
+              child:Center(child:MarbSpaceIcon(space,color:c.onSurface,size:24))),
+            const SizedBox(height:10),
             Text(space.title,style:t.textTheme.titleMedium),
             const SizedBox(height:4),
             Text(switch(space){MarbSpace.photos=>'Memories',MarbSpace.drive=>'Your files',

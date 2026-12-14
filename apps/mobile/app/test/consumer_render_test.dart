@@ -24,6 +24,8 @@ void main(){
         await tester.runAsync(()async{
           await (FontLoader('packages/marb_ui/Manrope')
             ..addFont(rootBundle.load('packages/marb_ui/assets/fonts/Manrope-Variable.ttf'))).load();
+          await (FontLoader('MaterialIcons')
+            ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
         });
         final key=GlobalKey();
         await tester.pumpWidget(RepaintBoundary(key:key,child:const MarbApp()));

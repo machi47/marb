@@ -3,8 +3,7 @@ import 'package:flutter/material.dart';
 export 'src/motion.dart';
 export 'src/range_selection.dart';
 
-/// Paper-white and OLED-black surfaces. The original cat mark
-/// retains its own colors; it is not the palette for every screen.
+/// Paper-white and OLED-black surfaces, with a single monochrome brand.
 ThemeData marbTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final scheme = ColorScheme.fromSeed(
@@ -14,7 +13,7 @@ ThemeData marbTheme(Brightness brightness) {
     onPrimary: dark ? Colors.black : Colors.white,
     primaryContainer: dark ? const Color(0xff262626) : const Color(0xffededed),
     onPrimaryContainer: dark ? Colors.white : const Color(0xff161616),
-    secondary: dark ? const Color(0xffb2b7cf) : const Color(0xff505670),
+    secondary: dark ? const Color(0xffcccccc) : const Color(0xff515151),
     onSecondary: dark ? Colors.black : Colors.white,
     surface: dark ? Colors.black : Colors.white,
     onSurface: dark ? const Color(0xfff5f5f5) : const Color(0xff161616),
@@ -26,8 +25,12 @@ ThemeData marbTheme(Brightness brightness) {
     surfaceContainerHighest: dark ? const Color(0xff292929) : const Color(0xffe4e4e4),
     outline: dark ? const Color(0xff828282) : const Color(0xff757575),
     outlineVariant: dark ? const Color(0xff303030) : const Color(0xffe5e5e5),
-    secondaryContainer: dark ? const Color(0xff1b1c23) : const Color(0xffeff0f4),
-    onSecondaryContainer: dark ? const Color(0xffefeff4) : const Color(0xff292b36),
+    secondaryContainer: dark ? const Color(0xff1c1c1c) : const Color(0xfff0f0f0),
+    onSecondaryContainer: dark ? const Color(0xffefefef) : const Color(0xff292929),
+    tertiary: dark ? const Color(0xffcccccc) : const Color(0xff515151),
+    onTertiary: dark ? Colors.black : Colors.white,
+    tertiaryContainer: dark ? const Color(0xff242424) : const Color(0xffeeeeee),
+    onTertiaryContainer: dark ? Colors.white : const Color(0xff242424),
     surfaceTint: Colors.transparent,
   );
   final base = ThemeData(useMaterial3: true, colorScheme: scheme,
@@ -49,6 +52,11 @@ ThemeData marbTheme(Brightness brightness) {
       titleMedium: weighted(text.titleMedium!.copyWith(fontWeight: FontWeight.w600), 620),
       bodyLarge: weighted(text.bodyLarge!.copyWith(height: 1.46), 430),
       bodyMedium: weighted(text.bodyMedium!.copyWith(height: 1.44), 430),
+      bodySmall: weighted(text.bodySmall!.copyWith(height: 1.35,fontWeight:FontWeight.w400), 440),
+      titleSmall: weighted(text.titleSmall!.copyWith(fontWeight:FontWeight.w600), 620),
+      labelLarge: weighted(text.labelLarge!.copyWith(fontWeight:FontWeight.w600), 620),
+      labelMedium: weighted(text.labelMedium!.copyWith(fontWeight:FontWeight.w500), 520),
+      labelSmall: weighted(text.labelSmall!.copyWith(fontWeight:FontWeight.w600), 580),
     ),
     appBarTheme: AppBarTheme(backgroundColor: scheme.surface, foregroundColor: scheme.onSurface,
       elevation: 0, scrolledUnderElevation: 0, surfaceTintColor: Colors.transparent,
@@ -73,7 +81,8 @@ ThemeData marbTheme(Brightness brightness) {
       height: 72, indicatorShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       labelTextStyle: WidgetStateProperty.resolveWith((states)=>TextStyle(
         fontSize: 11, fontWeight: states.contains(WidgetState.selected)?FontWeight.w700:FontWeight.w500,
-        color: states.contains(WidgetState.selected)?scheme.onSurface:scheme.onSurfaceVariant))),
+        color: states.contains(WidgetState.selected)?scheme.onSurface:scheme.onSurfaceVariant,
+        fontVariations:[FontVariation('wght',states.contains(WidgetState.selected)?700:540)]))),
     navigationRailTheme: NavigationRailThemeData(backgroundColor: scheme.surfaceContainerLow,
       indicatorColor: scheme.primaryContainer),
     dividerTheme: DividerThemeData(color: scheme.outlineVariant, space: 1),
@@ -82,30 +91,38 @@ ThemeData marbTheme(Brightness brightness) {
   );
 }
 
-/// Exact geometry/colors of the original Marb cat SVG, rendered natively.
-/// No cloud-logo substitution or raster dependency.
+/// The original cat silhouette, now in monochrome. The in-app mark
+/// reverses in dark mode, remaining visible even against an OLED-black page.
 class MarbMark extends StatelessWidget {
   const MarbMark({super.key, this.size = 36});
   final double size;
   @override Widget build(BuildContext context) => ExcludeSemantics(
-    child: SizedBox.square(dimension: size, child: CustomPaint(painter: _CatMark())));
+    child: SizedBox.square(dimension:size,child:CustomPaint(
+      painter:_CatMark(Theme.of(context).brightness))));
+}
+/// Shared geometry for the wordmark, illustrations and loading animation.
+void paintMarbMark(Canvas canvas,Rect rect,Brightness brightness){
+  final dark=brightness==Brightness.dark;
+  final base=dark?Colors.white:const Color(0xff161616);
+  final catColor=dark?const Color(0xff161616):Colors.white;
+  final ink=Paint()..color=base;
+  final fur=Paint()..color=catColor;
+  canvas.save();canvas.translate(rect.left,rect.top);canvas.scale(rect.width/64,rect.height/64);
+  canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(0,0,64,64),const Radius.circular(19)),ink);
+  final cat=Path()..moveTo(12,37)..lineTo(12,22)..lineTo(23,31)
+    ..lineTo(32,18)..lineTo(41,31)..lineTo(52,22)..lineTo(52,37)
+    ..cubicTo(52,47,43,54,32,54)..cubicTo(21,54,12,47,12,37)..close();
+  canvas.drawPath(cat,fur);
+  canvas.drawCircle(const Offset(24,38),2.5,ink);
+  canvas.drawCircle(const Offset(40,38),2.5,ink);
+  canvas.drawPath(Path()..moveTo(29,45)..lineTo(35,45)..lineTo(32,48)..close(),ink);
+  canvas.restore();
 }
 class _CatMark extends CustomPainter {
-  @override void paint(Canvas canvas, Size size) {
-    canvas.save(); canvas.scale(size.width / 64, size.height / 64);
-    final ink = Paint()..color = const Color(0xff173e38);
-    final fur = Paint()..color = const Color(0xffb9e5c3);
-    canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(0, 0, 64, 64), const Radius.circular(19)), ink);
-    final cat = Path()..moveTo(12,37)..lineTo(12,22)..lineTo(23,31)
-      ..lineTo(32,18)..lineTo(41,31)..lineTo(52,22)..lineTo(52,37)
-      ..cubicTo(52,47,43,54,32,54)..cubicTo(21,54,12,47,12,37)..close();
-    canvas.drawPath(cat, fur);
-    canvas.drawCircle(const Offset(24,38),2.5,ink);
-    canvas.drawCircle(const Offset(40,38),2.5,ink);
-    canvas.drawPath(Path()..moveTo(29,45)..lineTo(35,45)..lineTo(32,48)..close(),ink);
-    canvas.restore();
-  }
-  @override bool shouldRepaint(covariant _CatMark oldDelegate) => false;
+  const _CatMark(this.brightness);
+  final Brightness brightness;
+  @override void paint(Canvas canvas,Size size)=>paintMarbMark(canvas,Offset.zero&size,brightness);
+  @override bool shouldRepaint(covariant _CatMark oldDelegate)=>brightness!=oldDelegate.brightness;
 }
 
 class MarbPanel extends StatelessWidget {

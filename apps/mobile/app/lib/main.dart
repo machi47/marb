@@ -401,13 +401,13 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
         ]),
         body:SafeArea(child:wide?Row(children:[
           NavigationRail(selectedIndex:_route,onDestinationSelected:_navigate,labelType:NavigationRailLabelType.all,
-            destinations:List.generate(_labels.length,(i)=>NavigationRailDestination(icon:Icon(_icons[i]),label:Text(_labels[i])))),
+            destinations:List.generate(_labels.length,(i)=>NavigationRailDestination(icon:i<5?MarbSpaceIcon(MarbSpace.values[i]):Icon(_icons[i]),selectedIcon:i<5?MarbSpaceIcon(MarbSpace.values[i],selected:true):Icon(_icons[i]),label:Text(_labels[i])))),
           const VerticalDivider(width:1),Expanded(child:body),
         ]):body),
         bottomNavigationBar:wide||_route==5?null:NavigationBar(
           selectedIndex:_route,onDestinationSelected:_navigate,
           labelBehavior:largeText||constraints.maxWidth<350?NavigationDestinationLabelBehavior.alwaysHide:NavigationDestinationLabelBehavior.alwaysShow,
-          destinations:List.generate(5,(i)=>NavigationDestination(key:ValueKey('nav-$i'),icon:Icon(_icons[i]),label:_labels[i])),
+          destinations:List.generate(5,(i)=>NavigationDestination(key:ValueKey('nav-$i'),icon:MarbSpaceIcon(MarbSpace.values[i]),selectedIcon:MarbSpaceIcon(MarbSpace.values[i],selected:true),label:_labels[i])),
         ));
     });
   });
