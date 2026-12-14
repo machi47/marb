@@ -273,7 +273,7 @@ class _ExploreTile extends StatelessWidget {
             const SizedBox(height:4),
             Text(switch(space){MarbSpace.photos=>'Memories',MarbSpace.drive=>'Your files',
               MarbSpace.media=>'Entertainment',_=>space.detail},style:t.textTheme.bodySmall),
-          ])))));
+          ]))));
   }
 }
 class MarbWelcome extends StatelessWidget {
