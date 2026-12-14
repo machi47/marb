@@ -1,13 +1,17 @@
 name: Marb development package evidence
 on:
   push:
-    branches: ['lane/12-integration']
+    branches: ['main']
     paths:
+      - 'src/server/**'
+      - 'src/host/**'
+      - 'deployment/**'
       - 'build/dev_package.py'
       - 'build/release_inventory.py'
       - 'build/artifact_bundle.py'
       - 'engineering/integration/gateway-candidate.json'
       - '.github/workflows/marb-development-package.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

@@ -1,13 +1,16 @@
 name: Marb actual files gateway qualification
 on:
   push:
-    branches: ['lane/12-integration']
+    branches: ['main']
     paths:
+      - 'src/server/**'
+      - 'deployment/services/**'
       - 'tests/e2e/nextcloud_gateway.py'
       - 'tests/e2e/Marb.FixtureBaseline/**'
       - 'build/files_candidate.py'
       - 'engineering/integration/gateway-candidate.json'
       - '.github/workflows/marb-files-fixture.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

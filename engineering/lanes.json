@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "Marb",
-  "integrationBranch": "integration/v0.1",
+  "integrationBranch": "main",
   "stableBranch": "main",
   "lanes": [
     {
@@ -298,5 +298,7 @@
         "11"
       ]
     }
-  ]
+  ],
+  "canonicalBranch": "main",
+  "legacyIntegrationBranch": "integration/v0.1"
 }

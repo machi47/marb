@@ -1,19 +1,5 @@
 {
   "schemaVersion": 1,
-  "baseSha": "596f24b2e8dedf80025a05803c098b92860b90a2",
-  "heads": [
-    {
-      "branch": "lane/02-windows",
-      "sha": "2912a394a9a69627a8a702834054ba1fa39b5fd2"
-    },
-    {
-      "branch": "lane/03-linux",
-      "sha": "274ca0ca887773d982d01fc63a551fc4295887a7"
-    },
-    {
-      "branch": "lane/10-backup",
-      "sha": "c11fb0847ec14e644be66b1573ad8efaeec6329a"
-    }
-  ],
-  "purpose": "Independent Windows host, Linux service manifests and Go/Restic backup snapshot; no production merge authorization."
+  "mode": "canonical",
+  "heads": []
 }

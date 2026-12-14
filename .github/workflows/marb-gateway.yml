@@ -1,13 +1,17 @@
 name: Marb explicit gateway composition
 on:
   push:
-    branches: ['lane/12-integration']
+    branches: ['main']
     paths:
+      - 'src/server/**'
+      - 'src/host/**'
+      - 'deployment/**'
       - 'build/gateway/**'
       - 'build/gateway_candidate.py'
       - 'tests/e2e/assembled_gateway.py'
       - 'engineering/integration/gateway-candidate.json'
       - '.github/workflows/marb-gateway.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

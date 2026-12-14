@@ -1,57 +1,5 @@
 {
   "schemaVersion": 1,
-  "baseSha": "3fa2ac98786baea81436961702493117f99a9ae9",
-  "heads": [
-    {
-      "branch": "lane/08-identity",
-      "sha": "6b2edd9d5c8e59af936aba5c080c90732e79c076",
-      "pr": 8
-    },
-    {
-      "branch": "lane/09-networking",
-      "sha": "048d28bff75b8fb6b2120419c5c7ca8e1713c0aa",
-      "pr": 18
-    },
-    {
-      "branch": "lane/02-windows",
-      "sha": "43a5d9d9f3fdc799dc59adbfb70607723803bf9c",
-      "pr": 4
-    },
-    {
-      "branch": "lane/03-linux",
-      "sha": "1f27b03680c8294c7a1b17c0e6351afb08ddb295",
-      "pr": 22
-    },
-    {
-      "branch": "lane/04-photos",
-      "sha": "c3fc4c4f063dfb0bde03aae4740211ca5339e16c",
-      "pr": 7
-    },
-    {
-      "branch": "lane/05-files",
-      "sha": "ab7b4b13dda1538a1da14e5c64de17e5fb01c80e",
-      "pr": 13
-    },
-    {
-      "branch": "lane/06-media",
-      "sha": "518808cb0f6b45b24820bd6059908555e55c073e",
-      "pr": 11
-    },
-    {
-      "branch": "lane/07-compression",
-      "sha": "2a529fb9865e09e2723f8b36c265d027604f1977",
-      "pr": 14
-    },
-    {
-      "branch": "lane/10-backup",
-      "sha": "365d5ae54b4bc59aa39399c014a7870939fa6f1b",
-      "pr": 17
-    },
-    {
-      "branch": "lane/11-experience",
-      "sha": "e71c9222c811d1ef771b6ea8cea49c33ce63afe1",
-      "pr": 5
-    }
-  ],
-  "purpose": "Full cross-lane diagnostic assembly after isolated core acceptance; never a release or automatic merge authorization."
+  "mode": "canonical",
+  "heads": []
 }

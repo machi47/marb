@@ -38,6 +38,17 @@ def commit_exists(sha):
 def candidate(lock, output):
     if lock.get("schemaVersion") != 1:
         raise ValueError("Unsupported candidate lock")
+    if lock.get("mode") == "canonical":
+        if set(lock) != {"schemaVersion", "mode", "heads"} or lock["heads"] != []:
+            raise ValueError("Canonical qualification cannot assemble peer branches")
+        base = git("rev-parse", "HEAD").decode().strip()
+        commit_exists(base)
+        report = {"schemaVersion": 1, "baseSha": base, "heads": [], "checks": [],
+                  "candidateSha": base, "candidateTree": git("rev-parse", base + "^{tree}").decode().strip(),
+                  "runId": os.getenv("GITHUB_RUN_ID"), "runnerOs": os.getenv("RUNNER_OS"),
+                  "sourceMode": "canonical-checkout"}
+        write_json(output / "candidate.json", report)
+        return report
     base = lock["baseSha"]
     commit_exists(base)
     manifest = json.loads(git("show", base + ":engineering/lanes.json"))

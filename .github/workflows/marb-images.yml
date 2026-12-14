@@ -1,11 +1,13 @@
 name: Marb pinned provider image qualification
 on:
   push:
-    branches: ['lane/12-integration']
+    branches: ['main']
     paths:
+      - 'deployment/services/**'
       - 'build/verify_provider_image.py'
       - 'engineering/integration/gateway-candidate.json'
       - '.github/workflows/marb-images.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

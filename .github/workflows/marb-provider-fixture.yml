@@ -1,12 +1,17 @@
 name: Marb real provider fixture
 on:
   push:
-    branches: ['lane/12-integration']
+    branches: ['main']
     paths:
+      - 'src/server/Marb.Modules.Media/**'
+      - 'src/server/Marb.Modules.Imports/**'
+      - 'tests/media/**'
+      - 'deployment/services/**'
       - 'build/provider_fixture_setup.py'
       - 'build/provider_diagnostics.py'
       - 'engineering/integration/focused-candidates.json'
       - '.github/workflows/marb-provider-fixture.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

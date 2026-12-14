@@ -1,9 +1,9 @@
 name: Marb development CI
 on:
   push:
-    branches: ['lane/**', 'integration/v0.1', 'main']
+    branches: ['main']
   pull_request:
-    branches: ['integration/v0.1', 'main']
+    branches: ['main']
   workflow_dispatch:
 permissions:
   contents: read
@@ -50,7 +50,7 @@ jobs:
       - name: Restore, build and test actual projects
         env:
           MARB_CI_EPHEMERAL_DB: ${{ runner.os == 'Linux' && '1' || '0' }}
-        run: python build/marb_ci.py dotnet --output "${{ runner.temp }}/marb-dotnet"
+        run: python build/canonical_qualify.py --group dotnet --output "${{ runner.temp }}/marb-dotnet"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -69,7 +69,7 @@ jobs:
         if: hashFiles('apps/web/package.json') != ''
         with:
           node-version: '22.16.0'
-      - run: python build/marb_ci.py web --output "${{ runner.temp }}/marb-web"
+      - run: python build/canonical_qualify.py --group web --output "${{ runner.temp }}/marb-web"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -99,7 +99,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   postgres-fixture:
-    if: github.ref == 'refs/heads/lane/12-integration' || github.head_ref == 'lane/12-integration'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
