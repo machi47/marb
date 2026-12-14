@@ -69,7 +69,11 @@ ThemeData marbTheme(Brightness brightness) {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)))),
     textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(minimumSize: const Size(48,48))),
     navigationBarTheme: NavigationBarThemeData(backgroundColor: scheme.surface,
-      indicatorColor: scheme.primaryContainer, elevation: 0, surfaceTintColor: Colors.transparent),
+      indicatorColor: scheme.primaryContainer, elevation: 0, surfaceTintColor: Colors.transparent,
+      height: 72, indicatorShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      labelTextStyle: WidgetStateProperty.resolveWith((states)=>TextStyle(
+        fontSize: 11, fontWeight: states.contains(WidgetState.selected)?FontWeight.w700:FontWeight.w500,
+        color: states.contains(WidgetState.selected)?scheme.onSurface:scheme.onSurfaceVariant))),
     navigationRailTheme: NavigationRailThemeData(backgroundColor: scheme.surfaceContainerLow,
       indicatorColor: scheme.primaryContainer),
     dividerTheme: DividerThemeData(color: scheme.outlineVariant, space: 1),

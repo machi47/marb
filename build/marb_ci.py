@@ -378,7 +378,21 @@ def android(evidence, paths):
     if not evidence.command("flutter-pub-get", ["flutter", "pub", "get"], cwd):
         return
     evidence.command("flutter-analyze", ["flutter", "analyze"], cwd)
-    evidence.command("flutter-test", ["flutter", "test"], cwd)
+    previews = evidence.output / "rendered-screens"
+    evidence.command("flutter-test", ["flutter", "test"], cwd,
+                     extra_env={"MARB_RENDER_OUTPUT": str(previews)})
+    if (cwd / "pubspec.lock").is_file():
+        evidence.artifact(cwd / "pubspec.lock", "resolved-app-pubspec.lock")
+    if (cwd / "test/consumer_render_test.dart").is_file():
+        expected = {f"phone-{mode}-{page}.png"
+                    for mode in ("light", "dark")
+                    for page in ("home", "photos", "drive", "media", "activity")}
+        expected |= {f"unfolded-{mode}-home.png" for mode in ("light", "dark")}
+        actual = {p.name for p in previews.glob("*.png")}
+        evidence.record("rendered-consumer-screens", "PASS" if expected == actual else "FAIL",
+                        f"{len(actual)} of {len(expected)} expected rendered QA screenshots")
+        for name in sorted(actual):
+            evidence.artifact(previews / name, "screens/" + name)
     if not any(p.startswith("apps/mobile/app/android/") for p in paths):
         evidence.record("android-platform", "BLOCKED", "Android platform project not committed")
         return
