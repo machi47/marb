@@ -231,13 +231,14 @@ def main():
         run_operator(dll,["db-migrate","--fresh"],private,env,out/"migration-repeat.log",expect_success=False)
         run_operator(dll,["db-grants","--server-id",expected,"--runtime-role","marb_runtime"],private,env,out/"grants.log")
         password="Synthetic-"+secrets.token_hex(16)
-        bootstrap_operator(operator,expected,password,{**env,"ConnectionStrings__Marb":runtime.read_text()},private)
-        print("PASS: canonical migration operator, fresh replay refusal, runtime grants and local interactive bootstrap",flush=True)
-        # The serving process never receives migration credentials.
+        # Both the actual operator and serving process read the same protected
+        # canonical configuration. Do not supply legacy inline DB overrides.
         settings["Marb"]["Database"]={"RuntimeConnectionFile":str(runtime),"RuntimeOnly":True,"ExpectedServerId":expected}
         settings["Marb"]["Ingress"]["ExpectedServerId"]=expected
         config.write_text(json.dumps(settings))
         migration.unlink()
+        bootstrap_operator(operator,expected,password,env,private)
+        print("PASS: canonical migration operator, fresh replay refusal, runtime grants and local interactive bootstrap using protected config",flush=True)
         client=Client(port,pem)
         with serve(dll,private,out,"initial",env) as proc:
             until_ready(client,proc,200)

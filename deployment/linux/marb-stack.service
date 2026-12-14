@@ -1,0 +1,27 @@
+[Unit]
+Description=Marb private engine services
+Requires=docker.service
+After=docker.service network-online.target local-fs.target
+Wants=network-online.target marb-health.timer marb-files-cron.timer
+PartOf=docker.service
+StartLimitIntervalSec=1800
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /opt/marb-host/host.py start
+# Also runs after a failed start, to quiesce partially created services.
+ExecStopPost=/usr/bin/python3 /opt/marb-host/host.py stop
+Restart=on-failure
+RestartSec=30s
+TimeoutStartSec=780s
+TimeoutStopSec=330s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/marb-linux
+
+[Install]
+WantedBy=multi-user.target

@@ -24,15 +24,33 @@ internal sealed class HostBindings : IDisposable
             !string.IsNullOrWhiteSpace(section["LocatorKeyRingPath"]) &&
             !string.IsNullOrWhiteSpace(section["KeyEncryptionCertificatePath"]);
     }
-    public static HostBindings Configure(WebApplicationBuilder builder,IReadOnlyList<Marb.Core.IMarbModule> modules)
+    public static HostBindings Configure(WebApplicationBuilder builder,IReadOnlyList<Marb.Core.IMarbModule> modules,
+        WindowsGatewayService? windowsService=null)
     {
         var binding=new HostBindings();
         try
         {
-            binding.ConfigureKeys(builder);
-            if(modules.Any(m=>m.Id=="networking")) binding.ConfigureIngress(builder);
-            else if(builder.Configuration.GetSection("Marb:Ingress").GetChildren().Any())
-                throw new InvalidOperationException("Ingress configuration requires the networking module.");
+            if(windowsService is not null)
+            {
+#if MARB_HOST_MODULE && MARB_NETWORKING_MODULE
+                if(!modules.Any(m=>m.Id=="host")||!modules.Any(m=>m.Id=="networking"))
+                    throw new InvalidOperationException("Windows service requires the host and networking modules.");
+                var certs=windowsService.LoadCertificates();
+                binding.certificates.Add(certs.Ingress);
+                binding.certificates.Add(certs.Encryption);
+                binding.ConfigureKeys(builder,certs.Encryption);
+                builder.ConfigurePrivateMarbIngress(certs.Origin,certs.Addresses,certs.Ingress,certs.ExpectedId);
+#else
+                throw new InvalidOperationException("Windows service composition is not compiled.");
+#endif
+            }
+            else
+            {
+                binding.ConfigureKeys(builder);
+                if(modules.Any(m=>m.Id=="networking")) binding.ConfigureIngress(builder);
+                else if(builder.Configuration.GetSection("Marb:Ingress").GetChildren().Any())
+                    throw new InvalidOperationException("Ingress configuration requires the networking module.");
+            }
             if(modules.Any(m=>m.Id=="host")) binding.ConfigureHost(builder);
             else if(builder.Configuration.GetValue<bool>("Marb:Host:WindowsPipeEnabled"))
                 throw new InvalidOperationException("Windows pipe configuration requires the host module.");
@@ -40,7 +58,7 @@ internal sealed class HostBindings : IDisposable
         }
         catch { binding.Dispose(); throw; }
     }
-    private void ConfigureKeys(WebApplicationBuilder builder)
+    private void ConfigureKeys(WebApplicationBuilder builder,X509Certificate2? approvedServiceKey=null)
     {
         var section=builder.Configuration.GetSection("Marb:Security");
         if(!section.GetChildren().Any()) return;
@@ -64,7 +82,7 @@ internal sealed class HostBindings : IDisposable
         }
         if(ContainsDirectory(provider,locator,comparer) || ContainsDirectory(locator,provider,comparer))
             throw new InvalidOperationException("Provider and locator key rings must be separate.");
-        var cert=LoadCertificate(section["KeyEncryptionCertificatePath"],section["KeyEncryptionPasswordFile"]);
+        var cert=approvedServiceKey??LoadCertificate(section["KeyEncryptionCertificatePath"],section["KeyEncryptionPasswordFile"]);
         var now=DateTime.UtcNow;
         if(cert.NotBefore.ToUniversalTime()>now || cert.NotAfter.ToUniversalTime()<=now || cert.GetRSAPrivateKey() is not { } key)
             throw new InvalidOperationException("A current RSA key-encryption certificate is required.");
@@ -125,7 +143,7 @@ internal sealed class HostBindings : IDisposable
             new Dictionary<string,WorkloadKind>(StringComparer.Ordinal)
             {
                 ["marb.jobs"]=WorkloadKind.CpuBackground,
-                ["compression"]=WorkloadKind.CpuBackground,
+                ["compression"]=WorkloadKind.Transcode,
                 ["media.url_import"]=WorkloadKind.DiskBackground,
                 ["media.playback.transcode"]=WorkloadKind.Transcode
             }));

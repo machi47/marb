@@ -24,7 +24,7 @@ public static class CoreDatabasePrivileges
             SELECT 1 FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
             JOIN pg_catalog.pg_roles r ON r.rolname=@role
-            WHERE n.nspname='marb_core' AND c.relkind IN ('r','p')
+            WHERE n.nspname='marb_core' AND c.relkind IN ('r','p','v','m','f')
               AND (c.relowner=r.oid
                 OR pg_catalog.has_table_privilege(r.oid,c.oid,'DELETE')
                 OR pg_catalog.has_table_privilege(r.oid,c.oid,'TRUNCATE')
@@ -33,11 +33,15 @@ public static class CoreDatabasePrivileges
                 OR pg_catalog.has_table_privilege(r.oid,c.oid,'SELECT WITH GRANT OPTION')
                 OR pg_catalog.has_table_privilege(r.oid,c.oid,'INSERT WITH GRANT OPTION')
                 OR pg_catalog.has_table_privilege(r.oid,c.oid,'UPDATE WITH GRANT OPTION')
+                OR pg_catalog.has_any_column_privilege(r.oid,c.oid,'SELECT WITH GRANT OPTION')
+                OR pg_catalog.has_any_column_privilege(r.oid,c.oid,'INSERT WITH GRANT OPTION')
+                OR pg_catalog.has_any_column_privilege(r.oid,c.oid,'UPDATE WITH GRANT OPTION')
+                OR pg_catalog.has_any_column_privilege(r.oid,c.oid,'REFERENCES')
                 OR (c.relname NOT IN ('jobs','assets','outbox','idempotency')
-                    AND (pg_catalog.has_table_privilege(r.oid,c.oid,'INSERT')
-                      OR pg_catalog.has_table_privilege(r.oid,c.oid,'UPDATE')))
+                    AND (pg_catalog.has_any_column_privilege(r.oid,c.oid,'INSERT')
+                      OR pg_catalog.has_any_column_privilege(r.oid,c.oid,'UPDATE')))
                 OR (c.relname NOT IN ('jobs','assets','outbox','idempotency','server_identity','schema_migrations')
-                    AND pg_catalog.has_table_privilege(r.oid,c.oid,'SELECT')))
+                    AND pg_catalog.has_any_column_privilege(r.oid,c.oid,'SELECT')))
         )
         """;
     private const string RequiredCheck="""

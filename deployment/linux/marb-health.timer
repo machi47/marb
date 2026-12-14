@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic Marb engine health diagnostics
+PartOf=marb-stack.service
+After=marb-stack.service
+
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+Unit=marb-health.service

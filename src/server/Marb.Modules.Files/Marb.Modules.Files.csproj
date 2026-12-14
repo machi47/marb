@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../Marb.Contracts/Marb.Contracts.csproj" />
+    <ProjectReference Include="../Marb.Core/Marb.Core.csproj" />
+    <ProjectReference Include="../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj" />
+    <ProjectReference Include="../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj" />
+  </ItemGroup>
+</Project>

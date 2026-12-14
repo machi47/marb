@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "core": {
+    "schemaVersion": 1,
+    "baseSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
+    "heads": [
+      {
+        "branch": "lane/01-core",
+        "sha": "8b20f8ea94c18ea030cbde9db179b4aae54622a0",
+        "pr": 27
+      }
+    ]
+  },
+  "identity": {
+    "schemaVersion": 1,
+    "baseSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
+    "heads": [
+      {
+        "branch": "lane/01-core",
+        "sha": "8b20f8ea94c18ea030cbde9db179b4aae54622a0",
+        "pr": 27
+      },
+      {
+        "branch": "lane/08-identity",
+        "sha": "e26b0ba45a714326c53547c2e0463d7f1d4fd971",
+        "pr": 26
+      }
+    ]
+  },
+  "security": {
+    "schemaVersion": 1,
+    "baseSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
+    "heads": [
+      {
+        "branch": "lane/01-core",
+        "sha": "8b20f8ea94c18ea030cbde9db179b4aae54622a0",
+        "pr": 27
+      },
+      {
+        "branch": "lane/08-identity",
+        "sha": "e26b0ba45a714326c53547c2e0463d7f1d4fd971",
+        "pr": 26
+      },
+      {
+        "branch": "lane/09-networking",
+        "sha": "381efa915b0eb37021e4b1a0e3e3f5deb264138c",
+        "pr": 18
+      }
+    ]
+  },
+  "provider": {
+    "schemaVersion": 1,
+    "baseSha": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
+    "heads": [
+      {
+        "branch": "lane/01-core",
+        "sha": "8b20f8ea94c18ea030cbde9db179b4aae54622a0",
+        "pr": 27
+      },
+      {
+        "branch": "lane/08-identity",
+        "sha": "e26b0ba45a714326c53547c2e0463d7f1d4fd971",
+        "pr": 26
+      },
+      {
+        "branch": "lane/09-networking",
+        "sha": "381efa915b0eb37021e4b1a0e3e3f5deb264138c",
+        "pr": 18
+      },
+      {
+        "branch": "lane/02-windows",
+        "sha": "e93596881ed0f372fc4755842cfbac37d3671832",
+        "pr": 4
+      },
+      {
+        "branch": "lane/03-linux",
+        "sha": "bd6a4ac3f26859fa41dc30aeb7031bbf9fb7615d",
+        "pr": 22
+      },
+      {
+        "branch": "lane/04-photos",
+        "sha": "9b72c1b48f7eb8cec52bcb87a609f90135f17498",
+        "pr": 7
+      },
+      {
+        "branch": "lane/05-files",
+        "sha": "da3073b7384a434c8a220ed5e6ffd2d0747e2365",
+        "pr": 13
+      },
+      {
+        "branch": "lane/06-media",
+        "sha": "4e9b2c70f93eabf8e2332b8d620bfd0ff96a499f",
+        "pr": 11
+      },
+      {
+        "branch": "lane/07-compression",
+        "sha": "a0207a803d46de2bfc5e713738abc026e47d0e8a",
+        "pr": 14
+      },
+      {
+        "branch": "lane/10-backup",
+        "sha": "577b3334815f5f7b0d0b7d33708e1eadb4cc5d7c",
+        "pr": 17
+      },
+      {
+        "branch": "lane/11-experience",
+        "sha": "551a2db98ea9e93fd775d80544c6a6c04b4d552d",
+        "pr": 5
+      }
+    ]
+  }
+}

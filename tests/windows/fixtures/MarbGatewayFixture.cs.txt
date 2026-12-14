@@ -1,0 +1,124 @@
+// Synthetic SCM identity fixture only, compiled explicitly by Test-MarbScmLifecycle
+// on a disposable hosted Windows VM. This is NOT the canonical Marb.Api executable.
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Threading;
+
+internal sealed class GatewayFixture : ServiceBase
+{
+    private Thread worker;
+    private readonly string stateRoot = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Marb");
+    private string RuntimeRoot { get { return Path.Combine(stateRoot, "gateway"); } }
+    private string ProbeExecutable { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "host-probe", "Marb.Host.Windows.exe"); } }
+
+    private GatewayFixture() { ServiceName = "MarbGateway"; AutoLog = false; CanStop = true; }
+
+    public static void Main(string[] args)
+    {
+        if (args.Length != 2 || args[0] != "--Marb:Host:WindowsServiceEnabled=true" ||
+            args[1] != "--Marb:Host:WindowsConfigurationPath=" + Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Marb", "gateway", "runtime.json"))
+        { Environment.ExitCode = 2; return; }
+        ServiceBase.Run(new GatewayFixture());
+    }
+
+    protected override void OnStart(string[] args)
+    {
+        worker = new Thread(CheckIdentityAndFiles);
+        worker.IsBackground = true;
+        worker.Start();
+    }
+
+    protected override void OnStop()
+    {
+        if (worker != null && !worker.Join(TimeSpan.FromSeconds(40)))
+            throw new InvalidOperationException("Fixture worker has not quiesced.");
+    }
+
+    private static void Require(bool condition)
+    { if (!condition) throw new InvalidOperationException("Fixture assertion failed."); }
+
+    private static bool AccessDenied(string path, FileAccess access)
+    {
+        try
+        {
+            using (var file = new FileStream(path, FileMode.Open, access, FileShare.ReadWrite)) { }
+            return false;
+        }
+        catch (UnauthorizedAccessException) { return true; }
+    }
+
+    private string RunProbe(string operation)
+    {
+        // Only two hardcoded read-only commands against the exact staged host binary.
+        Require(operation == "status" || operation == "validate-gateway-runtime-service");
+        using (var process = new Process())
+        {
+            process.StartInfo = new ProcessStartInfo(ProbeExecutable, operation)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            Require(process.Start());
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(20000))
+            {
+                process.Kill();
+                throw new System.TimeoutException();
+            }
+            if (!output.Wait(2000) || !error.Wait(2000)) throw new System.TimeoutException();
+            if (process.ExitCode != 0)
+            {
+                var type = error.Result.Trim();
+                const string prefix = "Marb host failed: ";
+                if (type.StartsWith(prefix, StringComparison.Ordinal) && type.Length <= 120)
+                    throw new InvalidOperationException(type.Substring(prefix.Length));
+                throw new InvalidOperationException("ProbeExitFailure");
+            }
+            return output.Result;
+        }
+    }
+
+    private void CheckIdentityAndFiles()
+    {
+        string result = Path.Combine(RuntimeRoot, "provider-keys", "gateway-ci-result.txt");
+        string step = "identity";
+        try
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                var expected = (SecurityIdentifier)new NTAccount(@"NT SERVICE\MarbGateway").Translate(typeof(SecurityIdentifier));
+                Require(identity.User != null && identity.User.Equals(expected));
+                Require(!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator));
+            }
+            step = "protected-files";
+            Require(AccessDenied(Path.Combine(stateRoot, "host.json"), FileAccess.Read));
+            Require(AccessDenied(Path.Combine(RuntimeRoot, "runtime.json"), FileAccess.Write));
+            Require(AccessDenied(ProbeExecutable, FileAccess.Write));
+            using (var credential = File.OpenRead(Path.Combine(RuntimeRoot, "secrets", "runtime-connection.txt")))
+                Require(credential.Length > 0);
+            step = "gateway-pipe";
+            Require(RunProbe("status").Contains("\"initialized\":true"));
+            step = "machine-tls-and-encryption-key";
+            Require(RunProbe("validate-gateway-runtime-service").Contains("Gateway service runtime identity valid."));
+            step = "key-ring-access";
+            string locator = Path.Combine(RuntimeRoot, "locator-keys", "gateway-ci-probe.txt");
+            File.WriteAllText(locator, "synthetic fixture");
+            File.Delete(locator);
+            File.WriteAllText(result, "PASS");
+        }
+        catch (Exception ex)
+        {
+            // No credentials, paths or raw child output in the fixture report.
+            string code = ex.GetType().Name;
+            if (ex is InvalidOperationException && System.Text.RegularExpressions.Regex.IsMatch(ex.Message, @"^[A-Za-z0-9_]{1,80}$"))
+                code = ex.Message;
+            File.WriteAllText(result, "FAIL:" + step + ":" + code);
+        }
+    }
+}

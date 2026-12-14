@@ -26,7 +26,7 @@ jobs:
           - {os: windows-2025, stage: full, group: dotnet}
           - {os: ubuntu-24.04, stage: full, group: web}
           - {os: ubuntu-24.04, stage: full, group: android}
-          - {os: ubuntu-24.04, stage: full, group: provider}
+          - {os: ubuntu-24.04, stage: full, group: client-packages}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -35,7 +35,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
-        if: matrix.group == 'dotnet' || matrix.group == 'provider'
+        if: matrix.group == 'dotnet'
         with:
           dotnet-version: '10.0.405'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -43,7 +43,7 @@ jobs:
         with:
           node-version: '22.16.0'
       - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e
-        if: matrix.group == 'android'
+        if: matrix.group == 'android' || matrix.group == 'client-packages'
         with:
           flutter-version: '3.38.5'
           channel: stable
@@ -55,7 +55,6 @@ jobs:
           cache: false
       - name: Qualify dependency stage with generated locks and explicit overlays
         env:
-          MARB_MEDIA_TEST_DISPOSABLE: ${{ matrix.group == 'provider' && '1' || '0' }}
           MARB_CI_EPHEMERAL_DB: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: python build/stage_candidate.py --stage ${{ matrix.stage }} --group ${{ matrix.group }} --output "${{ runner.temp }}/marb-stage"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

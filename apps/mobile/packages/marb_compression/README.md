@@ -1,0 +1,7 @@
+# Compression mobile feature
+
+Mount `MarbCompressionPage(context: context)` through lane 11's authenticated feature seam. It reads current gateway capabilities, never assumes hardware availability, and previews only; no job is submitted or setting persisted by the generic page. A source feature can embed `CompressionSettings` with `onPolicySelected` and `CompressionAssetPanel` for a canonical selected asset.
+
+`CompressionClient` consumes lane 11's published `MarbApi.jsonRequest` / `MarbTransferTransport` (610480c2562e1c82c05ebdcc09daa6caf4a19538). It uses the existing verified session, checks the current user/scope and response identities, passes the caller's stable Idempotency-Key, polls typed job/receipt, uses the shared job cancel route, and supports bounded derivative streaming with strong receipt ETag. The download consumer MUST hash and compare bytes to the receipt before publishing a local file; this API does not delete originals or claim device backup. It requires a source feature to persist the stable request/cancellation keys and returned job ID across app restarts; do not create a new key on retry. The asset panel has explicit submit/refresh/cancel, no automatic submission. Generic settings remain preview only. No independent router, credentials, or original replacement.
+
+Run flutter test from this package with the lane 11 marb_api package present. Flutter unavailable locally; candidate qualification must verify actual package and pinned transport.

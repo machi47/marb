@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Compression is a separate optional product module. A photos-only assembly
+         must compile with real authorization/quota services but no compression stub.
+         Full assembly compiles and registers the real provider bridge automatically. -->
+    <MarbEnablePhotoCompressionSource Condition="'$(MarbEnablePhotoCompressionSource)' == '' and Exists('../Marb.Modules.Compression/Marb.Modules.Compression.csproj')">true</MarbEnablePhotoCompressionSource>
+    <MarbEnablePhotoCompressionSource Condition="'$(MarbEnablePhotoCompressionSource)' == ''">false</MarbEnablePhotoCompressionSource>
+    <DefineConstants Condition="'$(MarbEnablePhotoCompressionSource)' == 'true'">$(DefineConstants);MARB_PHOTO_COMPRESSION_SOURCE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../Marb.Contracts/Marb.Contracts.csproj" />
+    <ProjectReference Include="../Marb.Core/Marb.Core.csproj" />
+    <ProjectReference Include="../Marb.Persistence/Marb.Persistence.csproj" />
+    <EmbeddedResource Include="Migrations/*.sql" />
+    <ProjectReference Include="../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj" />
+    <ProjectReference Include="../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnablePhotoCompressionSource)' == 'true'">
+    <ProjectReference Include="../Marb.Modules.Compression/Marb.Modules.Compression.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MarbEnablePhotoCompressionSource)' != 'true'">
+    <Compile Remove="PhotoCompressionSource.cs" />
+  </ItemGroup>
+  <Target Name="ValidatePhotoModuleDependencies" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('../Marb.Modules.Authorization/Marb.Modules.Authorization.csproj') or !Exists('../Marb.Modules.Quotas/Marb.Modules.Quotas.csproj')" Text="Photos requires the real integrated authorization and quota modules." />
+    <Error Condition="'$(MarbEnablePhotoCompressionSource)' == 'true' and !Exists('../Marb.Modules.Compression/Marb.Modules.Compression.csproj')" Text="Photo compression source requested but the real compression module is absent." />
+  </Target>
+</Project>

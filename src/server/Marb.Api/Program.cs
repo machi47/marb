@@ -10,9 +10,18 @@ using Npgsql;
 
 if(args.Length>0 && args[0] is "db-migrate" or "db-grants")
     return await CoreDatabaseOperator.RunAsync(args);
-var app = Program.Build(args);
-await app.RunAsync();
-return 0;
+try
+{
+    var app = Program.Build(args);
+    await app.RunAsync();
+    return 0;
+}
+catch(Exception ex) when(WindowsGatewayService.Requested(args))
+{
+    // Service start failure must not print credentials, paths or certificate material.
+    Console.Error.WriteLine("Marb gateway service startup failed ("+ex.GetType().Name+").");
+    return 1;
+}
 
 public partial class Program
 {
@@ -21,7 +30,8 @@ public partial class Program
     public static WebApplication Build(string[] args, IReadOnlyList<IMarbModule>? modules = null,
         Action<WebApplicationBuilder>? configure = null)
     {
-        var builder = WebApplication.CreateBuilder(args);
+        var windowsService=WindowsGatewayService.Select(args,modules is not null || configure is not null);
+        var builder=windowsService is null?WebApplication.CreateBuilder(args):windowsService.CreateBuilder();
         builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
         builder.Logging.AddFilter("Microsoft.AspNetCore.HttpLogging", LogLevel.None);
         builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.None);
@@ -35,12 +45,14 @@ public partial class Program
             o.Limits.MaxRequestBodySize = 1024L * 1024;
         });
         configure?.Invoke(builder);
+        if(windowsService is null) WindowsGatewayService.RejectAmbient(builder.Configuration);
         var databaseMode=DatabaseRuntimeMode.Read(builder.Configuration);
         var connection=DatabaseConfiguration.ReadRuntime(builder.Configuration);
         builder.Services.AddSingleton(databaseMode);
         builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connection));
         builder.Services.AddSingleton<CoreRuntime>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<CoreRuntime>());
+        builder.Services.AddSingleton<IJobExecutionGate,GatewayJobExecutionGate>();
         builder.Services.AddSingleton<PostgresJobQueue>();
         builder.Services.AddSingleton<IJobQueue>(sp => sp.GetRequiredService<PostgresJobQueue>());
         builder.Services.AddSingleton<IJobRequestLookup>(sp => sp.GetRequiredService<PostgresJobQueue>());
@@ -89,8 +101,9 @@ public partial class Program
         {
             // The default executable uses the actual host-owned bindings. Explicit module lists
             // are test or embedding seams; the caller then owns all host configuration.
-            if(modules is null) hostBindings=HostBindings.Configure(builder,registered);
+            if(modules is null) hostBindings=HostBindings.Configure(builder,registered,windowsService);
             builder.Services.RegisterMarbModules(builder.Configuration, registered);
+            RuntimePrivilegeComposition.Register(builder.Services,registered);
             app=builder.Build();
         }
         catch { hostBindings?.Dispose(); throw; }

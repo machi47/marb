@@ -7,6 +7,9 @@ using static Marb.Modules.Identity.IdentityDb;
 
 namespace Marb.Modules.Quotas;
 
+/// <summary>A noncreating observation, not a write authorization. ActualBytes
+/// is populated only for a committed reservation.</summary>
+public sealed record ReservationReceipt(Reservation Reservation,long? ActualBytes);
 /// Single-volume conservative quota ledger. The ledger-wide PostgreSQL transaction
 /// lock serializes capacity decisions across all scopes and across gateway processes.
 /// No in-memory quota accounting or check-then-reserve race.
@@ -125,19 +128,67 @@ public sealed class QuotaLedger(IdentityDb db,IdentityService identity,IPhysical
         _=>throw Bad()
     };
 
-    public Task<Reservation> ReserveAsync(ReservationRequest request,CancellationToken ct)
+    private static void ValidateRequest(ReservationRequest request)
     {
         Validate(request.Scope);Key(request.IdempotencyKey);_ = Column(request.Class);
         if(request.Bytes<0||request.Lifetime<TimeSpan.FromSeconds(1)||request.Lifetime>TimeSpan.FromDays(7))throw Bad();
+    }
+    private static void RequireMatch(Row row,ReservationRequest request)
+    {
+        if(row.Reservation.Scope!=request.Scope||row.Reservation.IdempotencyKey!=request.IdempotencyKey||
+           row.Reservation.Bytes!=request.Bytes||row.Reservation.Class!=request.Class||
+           row.LifetimeTicks!=request.Lifetime.Ticks)throw Conflict();
+    }
+    private ReservationReceipt Observe(Row row)
+    {
+        // Read-only recovery does not allocate, renew, release, or even persist
+        // expiry. Project elapsed pending leases as Expired in the receipt.
+        var r=row.Reservation;
+        if(r.State==ReservationState.Pending&&r.ExpiresAt<=Now)r=r with{State=ReservationState.Expired};
+        return new(r,row.Actual);
+    }
+    private static Task<Row?> ByKeyAsync(NpgsqlConnection c,NpgsqlTransaction? tx,OwnerScope s,string key,CancellationToken ct)=>
+        OneAsync(c,tx,$"SELECT {ReservationColumns} FROM marb_quotas.reservations WHERE {ScopeSql} AND idempotency_key=@key",
+            ReadReservation,ct,Args(s,("key",key)));
+
+    /// Internal recovery only: exact scope/key, no writes even when quota is disabled.
+    /// Never interpret a null receipt as proof that an external writer is quiescent.
+    public async Task<Reservation?> FindAsync(OwnerScope scope,string idempotencyKey,CancellationToken ct)
+    {
+        Validate(scope);Key(idempotencyKey);
+        await using var c=await db.OpenAsync(ct);
+        var row=await ByKeyAsync(c,null,scope,idempotencyKey,ct);
+        return row is null?null:Observe(row).Reservation;
+    }
+    /// Compare the original immutable reservation request to the stored receipt.
+    public async Task<ReservationReceipt?> FindAsync(ReservationRequest request,CancellationToken ct)
+    {
+        ValidateRequest(request);
+        await using var c=await db.OpenAsync(ct);
+        var row=await ByKeyAsync(c,null,request.Scope,request.IdempotencyKey,ct);
+        if(row is null)return null;
+        RequireMatch(row,request);
+        return Observe(row);
+    }
+    public async Task<ReservationReceipt?> GetReceiptAsync(OwnerScope scope,Guid reservationId,CancellationToken ct)
+    {
+        Validate(scope);if(reservationId==Guid.Empty)throw Bad();
+        await using var c=await db.OpenAsync(ct);
+        var row=await OneAsync(c,null,$"SELECT {ReservationColumns} FROM marb_quotas.reservations WHERE {ScopeSql} AND id=@id",
+            ReadReservation,ct,Args(scope,("id",reservationId)));
+        return row is null?null:Observe(row);
+    }
+
+    public Task<Reservation> ReserveAsync(ReservationRequest request,CancellationToken ct)
+    {
+        ValidateRequest(request);
         return LedgerAsync(async(c,tx)=>
         {
             var s=request.Scope;
-            var existing=await OneAsync(c,tx,$"SELECT {ReservationColumns} FROM marb_quotas.reservations WHERE {ScopeSql} AND idempotency_key=@key",
-                ReadReservation,ct,Args(s,("key",request.IdempotencyKey)));
+            var existing=await ByKeyAsync(c,tx,s,request.IdempotencyKey,ct);
             if(existing is not null)
             {
-                if(existing.Reservation.Bytes!=request.Bytes||existing.Reservation.Class!=request.Class||
-                   existing.LifetimeTicks!=request.Lifetime.Ticks)throw Conflict();
+                RequireMatch(existing,request);
                 if(existing.Reservation.State==ReservationState.Pending)
                 {
                     var oldAccount=await AccountAsync(c,tx,s,ct);
@@ -184,15 +235,52 @@ public sealed class QuotaLedger(IdentityDb db,IdentityService identity,IPhysical
                 return r;
             }
             if(actual>r.Bytes||r.State!=ReservationState.Pending&&!(recover&&r.State==ReservationState.Expired))throw Conflict();
-            // Reserved bytes are removed and actual accounted in the same transaction.
-            // A later floor breach or admin reduction may block future reservations,
-            // but does not falsify already-created provider usage.
-            var column=Column(r.Class);
-            await ExecAsync(c,tx,$"UPDATE marb_quotas.accounts SET {column}={column}+@actual WHERE {ScopeSql}",ct,Args(s,("actual",actual)));
-            await ExecAsync(c,tx,"UPDATE marb_quotas.reservations SET state='Committed',actual_bytes=@actual,updated_at=@now WHERE id=@id",
-                ct,("actual",actual),("now",Now),("id",id));
-            return r with{State=ReservationState.Committed};
+            return await ConvertWithinAsync(c,tx,r,actual,ct);
         },ct);
+    }
+
+    private async Task<Reservation> ConvertWithinAsync(NpgsqlConnection c,NpgsqlTransaction tx,Reservation r,long actual,CancellationToken ct)
+    {
+        // The existing ledger-wide lock protects both totals and reservations.
+        var column=Column(r.Class);
+        var account=await ExecAsync(c,tx,$"UPDATE marb_quotas.accounts SET {column}={column}+@actual WHERE {ScopeSql}",
+            ct,Args(r.Scope,("actual",actual)));
+        if(account!=1)throw Conflict();
+        var changed=await ExecAsync(c,tx,$"""
+            UPDATE marb_quotas.reservations SET state='Committed',actual_bytes=@actual,updated_at=@now
+            WHERE {ScopeSql} AND id=@id AND state IN ('Pending','Expired')
+            """,ct,Args(r.Scope,("actual",actual),("now",Now),("id",r.Id)));
+        if(changed!=1)throw Conflict();
+        return r with{State=ReservationState.Committed};
+    }
+
+    /// Strict conversion for a NEW atomically published output. The caller has
+    /// already locked its journal/job, reauthorized the actor, verified the
+    /// source and sealed the external output. All subsequent writes and terminal
+    /// job success must use this same transaction. Roll back on any exception.
+    /// Existing committed receipts deliberately conflict: only the caller's
+    /// immutable publication journal can prove a complete replay, not a charge.
+    public async Task<Reservation> CommitForPublicationAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+        Reservation expected,long actualBytes,CancellationToken ct)
+    {
+        RequirePublicationTransaction(c,tx);
+        Validate(expected.Scope);Key(expected.IdempotencyKey);_=Column(expected.Class);
+        if(expected.Id==Guid.Empty||expected.State!=ReservationState.Pending||
+           expected.Bytes<0||actualBytes<0||actualBytes>expected.Bytes)throw Conflict();
+        await LockAsync(c,tx,ct);
+        // Do not scan/update unrelated expired rows in the publication transaction.
+        // The receipt's actual persisted expiry is the fence; state may lag expiry.
+        var row=await ByIdAsync(c,tx,expected.Scope,expected.Id,ct)??throw Missing();
+        var actual=row.Reservation;
+        if(actual.State!=ReservationState.Pending||actual.ExpiresAt<=Now||
+           actual.Bytes!=expected.Bytes||actual.Class!=expected.Class||
+           actual.IdempotencyKey!=expected.IdempotencyKey)throw Conflict();
+        var account=await AccountAsync(c,tx,expected.Scope,ct);
+        if(!options.Value.Enabled||account?.Verified!=true)throw Unavailable();
+        // No external disk/provider I/O under shared DB locks. Actual bytes were
+        // pre-reserved and sealed; physical probe was required before writes.
+        // A later floor breach/limit reduction cannot erase consumed bytes.
+        return await ConvertWithinAsync(c,tx,actual,actualBytes,ct);
     }
 
     /// Trusted caller must confirm staged/provider output does not remain before releasing.

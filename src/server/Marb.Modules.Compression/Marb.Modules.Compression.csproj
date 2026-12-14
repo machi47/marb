@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Core's additive versioned participant is optional until its follow-up
+         integrates. No runtime reflection or duplicate grant composition. -->
+    <DefineConstants Condition="Exists('../Marb.Persistence/RuntimePrivilegeParticipant.cs')">$(DefineConstants);MARB_RUNTIME_PRIVILEGE_PARTICIPANT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../Marb.Contracts/Marb.Contracts.csproj" />
+    <ProjectReference Include="../Marb.Core/Marb.Core.csproj" />
+    <ProjectReference Include="../Marb.Persistence/Marb.Persistence.csproj" />
+    <EmbeddedResource Include="Migrations/*.sql" />
+    <ProjectReference Include="../Marb.Workers.Media/Marb.Workers.Media.csproj" />
+  </ItemGroup>
+</Project>

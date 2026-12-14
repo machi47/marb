@@ -1,0 +1,50 @@
+{
+  "purpose": "Mobile-only development qualification; not release or integration authority.",
+  "base": "1cdfc59918359a8ca47eb63851f9d778cd4ebcc2",
+  "sourceShell": "fa3c10e92a7ddaeb453f34c55179bbe6a125ff1b",
+  "sourcePackages": {
+    "marb_api": {
+      "commit": "fa3c10e92a7ddaeb453f34c55179bbe6a125ff1b",
+      "tree": "975a35673f8319dbc5c37b908bb7c7c36b4e086a"
+    },
+    "marb_ui": {
+      "commit": "fa3c10e92a7ddaeb453f34c55179bbe6a125ff1b",
+      "tree": "34bc4f987561f2dfbaa085891e2d604cfa6828c9"
+    },
+    "marb_photos": {
+      "commit": "2bbb1f6adf7d942da1d4b5a96cbdcfa08eec22e5",
+      "tree": "af5e683ecaf76d818aaa442dd478a1aae17990cc"
+    },
+    "marb_files": {
+      "commit": "9f1e21a27d8aaee09bb22886e1fccb0cd16b4190",
+      "tree": "2f482b3dc6b3087cd5ebed7dbcd3d33c67a16e37"
+    },
+    "marb_media": {
+      "commit": "efbbd3e39226d43e18298b4e9dd1fa58189ff595",
+      "tree": "684b5db2fee7ce5cf9613fdbb266aa9875df2cc8"
+    },
+    "marb_connection": {
+      "commit": "381efa915b0eb37021e4b1a0e3e3f5deb264138c",
+      "tree": "52528b614fe255d243482362d15ad9eb706d766d"
+    },
+    "marb_compression": {
+      "commit": "572069114a3ea53881f6cf92adc033d4cdf1d87f",
+      "tree": "5428b04d456be8c894c3568b1962d38b75139b18"
+    },
+    "marb_protection": {
+      "commit": "577b3334815f5f7b0d0b7d33708e1eadb4cc5d7c",
+      "tree": "d77b9d37149455dca372a32140d8ea8ec789d769"
+    }
+  },
+  "generated": [
+    "apps/mobile/app/pubspec.yaml",
+    "apps/mobile/app/lib/feature_registry.dart"
+  ],
+  "lock": "Standalone lock removed only in this disposable candidate; actual full graph lock must be resolved and independently qualified. No production lock bypass.",
+  "limitations": [
+    "Existing integrated backend only; other server lane heads not included",
+    "No production signing",
+    "No claim of passing tests until actual CI evidence",
+    "Run owner platform bootstrap if standard Flutter build lacks runner files"
+  ]
+}

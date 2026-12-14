@@ -1,0 +1,15 @@
+[Unit]
+Description=Check Marb private engine health and bounded recovery
+Requisite=marb-stack.service
+After=marb-stack.service
+PartOf=marb-stack.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/marb-host/host.py reconcile
+TimeoutStartSec=180s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/marb-linux

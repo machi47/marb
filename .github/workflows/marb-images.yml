@@ -1,0 +1,35 @@
+name: Marb pinned provider image qualification
+on:
+  push:
+    branches: ['lane/12-integration']
+    paths:
+      - 'build/verify_provider_image.py'
+      - 'engineering/integration/gateway-candidate.json'
+      - '.github/workflows/marb-images.yml'
+permissions:
+  contents: read
+concurrency:
+  group: marb-images-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [MEDIA, FILES, PHOTO, PHOTO_DB, CACHE, PG, CORE_PG]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Actual pinned image pull
+        run: python build/verify_provider_image.py --image ${{ matrix.image }} --output "${{ runner.temp }}/marb-image"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: image-${{ matrix.image }}-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-image
+          if-no-files-found: warn
+          retention-days: 14

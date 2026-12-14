@@ -1,0 +1,8 @@
+.gradle/
+local.properties
+gradlew
+gradlew.bat
+gradle/wrapper/gradle-wrapper.jar
+app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+app/*.jks
+key.properties

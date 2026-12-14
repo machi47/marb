@@ -165,7 +165,7 @@ def linux_host(work, output):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--stage", choices=("security", "host", "full"), required=True)
-    p.add_argument("--group", choices=("dotnet", "web", "android", "linux-host", "provider"), required=True)
+    p.add_argument("--group", choices=("dotnet", "web", "android", "linux-host", "client-packages"), required=True)
     p.add_argument("--output", type=Path, required=True)
     a = p.parse_args()
     output = a.output.resolve()
@@ -194,11 +194,10 @@ def main():
             if a.group == "linux-host":
                 linux_host(work, output)
                 child = json.loads((output / "host/report.json").read_text())
-            elif a.group == "provider":
-                execute([sys.executable, "-B", "tests/media/provider_fixture.py"], work, output, "actual-jellyfin-provider", 1500)
-                child = {"sourceSha": tested, "result": "PASS"}
-                write_json(output / "provider/report.json", {"sourceSha": tested, "result": "PASS",
-                           "scope": "Real pinned Jellyfin adapter, synthetic test-only Marb identity; not full gateway/provider qualification"})
+            elif a.group == "client-packages":
+                execute([sys.executable, str(ROOT / "build/client_packages.py"), "--root", str(work),
+                         "--output", str(output / "client-packages")], work, output, "client-packages", 1800)
+                child = json.loads((output / "client-packages/report.json").read_text())
             else:
                 execute([sys.executable, str(ROOT / "build/marb_ci.py"), a.group, "--root", str(work),
                          "--output", str(output / a.group)], work, output, "qualification", 1800)

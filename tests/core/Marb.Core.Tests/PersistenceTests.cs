@@ -25,6 +25,15 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
         Assert.Equal(1,await cmd.ExecuteNonQueryAsync(ct));
     }
 
+#if MARB_TEST_SECURITY
+    [Fact]
+    public async Task Real_security_runtime_privileges_gate_gateway_and_worker_admission()
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await RealRuntimeCompositionTests.RunAsync(fixture,timeout.Token);
+    }
+#endif
+
     [Fact]
     public async Task Publication_transaction_serializes_cancellation_and_rolls_back_catalog_on_lease_loss()
     {
@@ -138,6 +147,19 @@ public sealed class PersistenceTests(DatabaseFixture fixture) : IClassFixture<Da
             var config=new Npgsql.NpgsqlConnectionStringBuilder(fixture.Connection){Username=role,Password=password,Pooling=false};
             await using(var runtime=Npgsql.NpgsqlDataSource.Create(config.ConnectionString))
             {
+                await CoreDatabasePrivileges.VerifyRuntimeAsync(runtime,id,ct);
+                // Table-level inspection alone misses column-specific immutable writes.
+                await using(var excess=fixture.Db.CreateCommand("GRANT UPDATE(id) ON marb_core.server_identity TO "+role))
+                    await excess.ExecuteNonQueryAsync(ct);
+                try
+                {
+                    await Assert.ThrowsAsync<InvalidOperationException>(()=>CoreDatabasePrivileges.VerifyRuntimeAsync(runtime,id,ct));
+                }
+                finally
+                {
+                    await using var revoke=fixture.Db.CreateCommand("REVOKE UPDATE(id) ON marb_core.server_identity FROM "+role);
+                    await revoke.ExecuteNonQueryAsync(ct);
+                }
                 await CoreDatabasePrivileges.VerifyRuntimeAsync(runtime,id,ct);
                 Assert.Equal(id,await new MigrationRunner(runtime).VerifyRuntimeAsync(manifest,id,ct));
                 var scope=Scope();

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "marb.modules.networking": {
+        "type": "Project"
+      },
+      "marb.networking": {
+        "type": "Project",
+        "dependencies": {
+          "Marb.Modules.Networking": "[1.0.0, )"
+        }
+      }
+    }
+  }
+}

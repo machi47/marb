@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Nextcloud background jobs
+PartOf=marb-stack.service
+After=marb-stack.service
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+Unit=marb-files-cron.service

@@ -1,0 +1,39 @@
+name: Marb real provider fixture
+on:
+  push:
+    branches: ['lane/12-integration']
+    paths:
+      - 'build/provider_fixture_setup.py'
+      - 'build/provider_diagnostics.py'
+      - 'engineering/integration/focused-candidates.json'
+      - '.github/workflows/marb-provider-fixture.yml'
+permissions:
+  contents: read
+concurrency:
+  group: marb-real-provider-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  jellyfin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.405'
+      - name: Install authenticated distro fixture codecs
+        run: python build/provider_fixture_setup.py --output "${{ runner.temp }}/marb-provider/toolchain"
+      - name: Test synthetic media generation and actual Jellyfin adapter
+        env:
+          MARB_MEDIA_TEST_DISPOSABLE: '1'
+        run: python build/focused_candidate.py --focus provider --output "${{ runner.temp }}/marb-provider/qualification"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: real-provider-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/marb-provider
+          if-no-files-found: warn
+          retention-days: 14
