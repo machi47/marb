@@ -148,8 +148,28 @@ class MarbBrand extends StatelessWidget {
   const MarbBrand({super.key});
   @override Widget build(BuildContext context)=>Row(mainAxisSize:MainAxisSize.min,children:[
     const MarbMark(size:34),const SizedBox(width:10),
-    Text('Marb',style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800,letterSpacing:-.7)),
+    Flexible(child:Text('Marb',maxLines:1,overflow:TextOverflow.ellipsis,
+      style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800,letterSpacing:-.7))),
   ]);
+}
+
+/// Wrapping action label: narrow phones and large system type must never
+/// clip the action or reduce the user's chosen text scale.
+class MarbAction extends StatelessWidget {
+  const MarbAction({super.key,required this.label,required this.onPressed,
+    this.icon,this.primary=true});
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final bool primary;
+  @override Widget build(BuildContext context){
+    final content=Row(mainAxisSize:MainAxisSize.min,mainAxisAlignment:MainAxisAlignment.center,children:[
+      if(icon!=null)...[Icon(icon,size:21),const SizedBox(width:10)],
+      Flexible(child:Text(label,textAlign:TextAlign.center,softWrap:true)),
+    ]);
+    return primary?FilledButton(onPressed:onPressed,child:content):
+      OutlinedButton(onPressed:onPressed,child:content);
+  }
 }
 class MarbSectionTitle extends StatelessWidget {
   const MarbSectionTitle(this.title,{super.key,this.subtitle});
@@ -181,25 +201,129 @@ class MarbSpaceTile extends StatelessWidget {
   }
 }
 
+/// A single visual story: the three kinds of content are part of one home,
+/// not separate providers the user needs to understand. The cat is the
+/// original brand mark; the artwork contains no real or synthetic user files.
+class MarbWelcomeArtwork extends StatelessWidget {
+  const MarbWelcomeArtwork({super.key});
+  @override Widget build(BuildContext context){
+    final c=Theme.of(context).colorScheme;
+    return ExcludeSemantics(child:AspectRatio(aspectRatio:1.82,child:LayoutBuilder(builder:(context,bounds){
+      final scale=math.min(bounds.maxWidth/340,bounds.maxHeight/185);
+      return Center(child:SizedBox(width:340*scale,height:185*scale,child:Stack(children:[
+        Positioned.fill(child:CustomPaint(painter:_WelcomeLines(c))),
+        Positioned(left:136*scale,top:55*scale,child:MarbMark(size:68*scale)),
+        _artTile(MarbSpace.photos,26*scale,27*scale,scale,-.12,c),
+        _artTile(MarbSpace.drive,244*scale,24*scale,scale,.10,c),
+        _artTile(MarbSpace.media,226*scale,126*scale,scale,-.08,c),
+        Positioned(left:65*scale,top:138*scale,child:Transform.rotate(angle:.12,
+          child:Container(width:48*scale,height:24*scale,decoration:BoxDecoration(
+            color:c.surfaceContainerHigh,borderRadius:BorderRadius.circular(9*scale)),
+            child:Icon(Icons.devices_outlined,size:18*scale,color:c.onSurfaceVariant)))),
+      ])));
+    })));
+  }
+  Widget _artTile(MarbSpace space,double x,double y,double scale,double angle,ColorScheme c)=>
+    Positioned(left:x,top:y,child:Transform.rotate(angle:angle,child:Container(
+      width:66*scale,height:47*scale,alignment:Alignment.center,
+      decoration:BoxDecoration(color:Color.lerp(c.surfaceContainer,space.accent,.26),
+        borderRadius:BorderRadius.circular(13*scale),border:Border.all(color:c.outlineVariant)),
+      child:Icon(space.icon,color:c.onSurface,size:28*scale))));
+}
+class _WelcomeLines extends CustomPainter {
+  const _WelcomeLines(this.colors);
+  final ColorScheme colors;
+  @override void paint(Canvas canvas,Size size){
+    canvas.save();canvas.scale(size.width/340,size.height/185);
+    final fill=Paint()..color=colors.surfaceContainer;
+    canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(100,22,140,132),const Radius.circular(34)),fill);
+    final outline=Paint()..color=colors.outlineVariant..style=PaintingStyle.stroke
+      ..strokeWidth=1.6..strokeCap=StrokeCap.round..strokeJoin=StrokeJoin.round;
+    final home=Path()..moveTo(110,65)..lineTo(170,17)..lineTo(230,65)
+      ..moveTo(123,57)..lineTo(123,142)..lineTo(217,142)..lineTo(217,57);
+    canvas.drawPath(home,outline);
+    final threads=Path()..moveTo(92,50)..cubicTo(120,50,119,83,136,83)
+      ..moveTo(204,81)..cubicTo(222,81,225,48,244,48)
+      ..moveTo(204,109)..cubicTo(230,109,209,149,226,149)
+      ..moveTo(113,149)..cubicTo(130,149,118,109,136,109);
+    canvas.drawPath(threads,outline);
+    canvas.restore();
+  }
+  @override bool shouldRepaint(covariant _WelcomeLines old)=>colors!=old.colors;
+}
+class _ExploreTile extends StatelessWidget {
+  const _ExploreTile({required this.space,required this.onTap,required this.compact});
+  final MarbSpace space;
+  final VoidCallback onTap;
+  final bool compact;
+  @override Widget build(BuildContext context){
+    if(compact)return MarbSpaceTile(space,onTap:onTap);
+    final t=Theme.of(context),c=t.colorScheme;
+    return Material(color:c.surface,shape:RoundedRectangleBorder(
+      borderRadius:BorderRadius.circular(17),side:BorderSide(color:c.outlineVariant)),
+      clipBehavior:Clip.antiAlias,child:InkWell(onTap:onTap,child:Padding(
+        padding:const EdgeInsets.fromLTRB(12,14,12,12),child:Column(
+          crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Container(width:42,height:42,decoration:BoxDecoration(
+              color:Color.lerp(c.surfaceContainer,space.accent,.27),
+              borderRadius:BorderRadius.circular(13)),
+              child:Icon(space.icon,color:c.onSurface,size:24)),
+            const SizedBox(height:12),
+            Text(space.title,style:t.textTheme.titleMedium),
+            const SizedBox(height:4),
+            Text(switch(space){MarbSpace.photos=>'Memories',MarbSpace.drive=>'Your files',
+              MarbSpace.media=>'Entertainment',_=>space.detail},style:t.textTheme.bodySmall),
+          ])))));
+  }
+}
 class MarbWelcome extends StatelessWidget {
   const MarbWelcome({super.key,required this.onConnect,required this.onSetup,required this.onExplore});
   final VoidCallback onConnect,onSetup;
   final ValueChanged<int> onExplore;
-  @override Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    const MarbIllustration(MarbSpace.home,height:196),
-    const SizedBox(height:24),
-    const MarbSectionTitle('Your digital life, at home.',subtitle:'A private place for your photos, files and entertainment, on a computer you own.'),
-    const SizedBox(height:24),
-    FilledButton.icon(key:const ValueKey('welcome-connect'),onPressed:onConnect,icon:const Icon(Icons.qr_code_scanner),label:const Text('Connect my phone')),
-    const SizedBox(height:10),
-    OutlinedButton.icon(key:const ValueKey('welcome-setup'),onPressed:onSetup,icon:const Icon(Icons.computer_outlined),label:const Text('Set up a home computer')),
-    const SizedBox(height:28),
-    Semantics(header:true,child:Text('Explore your cloud',style:Theme.of(context).textTheme.titleLarge)),
-    const SizedBox(height:12),
-    for(final entry in [(MarbSpace.photos,1),(MarbSpace.drive,2),(MarbSpace.media,3)])...[
-      MarbSpaceTile(entry.$1,onTap:()=>onExplore(entry.$2)),const SizedBox(height:10),
-    ],
-  ]);
+  @override Widget build(BuildContext context){
+    final t=Theme.of(context),c=t.colorScheme;
+    final largeText=MediaQuery.textScalerOf(context).scale(1)>=1.35;
+    final intro=Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Text('YOUR PRIVATE CLOUD',style:t.textTheme.labelSmall?.copyWith(
+        color:c.onSurfaceVariant,letterSpacing:1.6,fontWeight:FontWeight.w700)),
+      const SizedBox(height:8),
+      Semantics(header:true,child:Text('Your digital life, at home.',
+        style:t.textTheme.headlineLarge?.copyWith(fontSize:36,letterSpacing:-1.5))),
+      const SizedBox(height:12),
+      Text('Photos, files and entertainment. All in one place, on a computer you own.',
+        style:t.textTheme.bodyLarge?.copyWith(color:c.onSurfaceVariant)),
+    ]);
+    return LayoutBuilder(builder:(context,limits){
+      final wide=limits.maxWidth>=620&&!largeText;
+      final compact=limits.maxWidth<310||largeText;
+      return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        if(wide)Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
+          Expanded(child:intro),const SizedBox(width:24),
+          const Expanded(child:MarbWelcomeArtwork()),
+        ])else...[intro,const SizedBox(height:6),const MarbWelcomeArtwork()],
+        const SizedBox(height:16),
+        MarbAction(key:const ValueKey('welcome-connect'),onPressed:onConnect,
+          icon:Icons.qr_code_scanner,label:'Connect my phone'),
+        const SizedBox(height:10),
+        MarbAction(key:const ValueKey('welcome-setup'),onPressed:onSetup,primary:false,
+          icon:Icons.computer_outlined,label:'Set up a home computer'),
+        const SizedBox(height:14),
+        Text('No server yet? The setup guide explains what you need.',
+          textAlign:TextAlign.center,style:t.textTheme.bodySmall?.copyWith(color:c.onSurfaceVariant)),
+        const SizedBox(height:28),
+        Semantics(header:true,child:Text('Explore your cloud',style:t.textTheme.titleLarge)),
+        const SizedBox(height:12),
+        if(compact)for(final entry in [(MarbSpace.photos,1),(MarbSpace.drive,2),(MarbSpace.media,3)])...[
+          _ExploreTile(space:entry.$1,compact:true,onTap:()=>onExplore(entry.$2)),const SizedBox(height:8),
+        ]else Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          for(final entry in [(MarbSpace.photos,1),(MarbSpace.drive,2),(MarbSpace.media,3)])...[
+            if(entry.$2!=1)const SizedBox(width:9),
+            Expanded(child:_ExploreTile(space:entry.$1,compact:false,onTap:()=>onExplore(entry.$2))),
+          ],
+        ]),
+      ]);
+    });
+  }
 }
 
 class MarbSpaceLanding extends StatelessWidget {
@@ -212,11 +336,14 @@ class MarbSpaceLanding extends StatelessWidget {
     MarbIllustration(space),const SizedBox(height:24),
     MarbSectionTitle(space.headline,subtitle:space.description),
     const SizedBox(height:24),
-    MarbPanel(title:'What to do next',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Text(reason),const SizedBox(height:14),
-      if(onAction!=null)FilledButton(onPressed:onAction,child:Text(actionLabel)),
-      if(secondaryLabel!=null&&onSecondary!=null)TextButton(onPressed:onSecondary,child:Text(secondaryLabel!)),
-    ])),
+    Text(reason,style:Theme.of(context).textTheme.bodyLarge?.copyWith(
+      color:Theme.of(context).colorScheme.onSurfaceVariant)),
+    const SizedBox(height:18),
+    if(onAction!=null)MarbAction(label:actionLabel,onPressed:onAction),
+    if(secondaryLabel!=null&&onSecondary!=null)...[
+      const SizedBox(height:10),
+      MarbAction(label:secondaryLabel!,onPressed:onSecondary,primary:false),
+    ],
   ]);
 }
 
@@ -245,7 +372,7 @@ class MarbSetupGuide extends StatelessWidget {
     ],
     const MarbNotice('Development preview: a released computer installer is not bundled with this mobile app. Use a compatible test server and nonessential files.'),
     const SizedBox(height:18),
-    if(pairingAvailable)FilledButton.icon(onPressed:onInvitation,icon:const Icon(Icons.qr_code_scanner),label:const Text('I have an invitation'))
+    if(pairingAvailable)MarbAction(onPressed:onInvitation,icon:Icons.qr_code_scanner,label:'I have an invitation')
     else const MarbNotice('Device pairing is not included in this build. Install a complete Marb build to connect.'),
   ]);
 }

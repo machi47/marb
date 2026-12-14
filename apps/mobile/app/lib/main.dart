@@ -317,13 +317,19 @@ class _MarbShellState extends State<MarbShell> with WidgetsBindingObserver{
         const SizedBox(height:8),
       ]),
       if(controller.selected!=null)TextButton(onPressed:(){drive.clear();controller.lock();},child:const Text('Lock private view')),
-      FilledButton.icon(onPressed:controller.busy||_initializing?null:_openPairing,icon:const Icon(Icons.add_link),label:const Text('Connect a computer')),
+      MarbAction(onPressed:controller.busy||_initializing?null:_openPairing,icon:Icons.add_link,label:'Connect a computer'),
       TextButton(onPressed:_setupGuide,child:const Text('How to set up Marb')),
     ])),
-    MarbPanel(title:'Appearance',child:DropdownButtonFormField<ThemeMode>(
-      key:ValueKey(widget.themeMode),initialValue:widget.themeMode,decoration:const InputDecoration(labelText:'Theme'),
-      items:ThemeMode.values.map((v)=>DropdownMenuItem(value:v,child:Text(switch(v){ThemeMode.system=>'Match my device',ThemeMode.light=>'Light',ThemeMode.dark=>'Dark'}))).toList(),
-      onChanged:(v){if(v!=null)widget.onThemeChanged(v);})),
+    MarbPanel(title:'Appearance',child:Column(children:[
+      for(final option in [
+        (ThemeMode.system,'Match my device',Icons.brightness_auto_outlined),
+        (ThemeMode.light,'Light',Icons.light_mode_outlined),
+        (ThemeMode.dark,'Dark',Icons.dark_mode_outlined),
+      ])Semantics(selected:widget.themeMode==option.$1,child:ListTile(
+        contentPadding:EdgeInsets.zero,leading:Icon(option.$3),
+        title:Text(option.$2),trailing:widget.themeMode==option.$1?const Icon(Icons.check_circle_outline):null,
+        onTap:()=>widget.onThemeChanged(option.$1))),
+    ])),
     if(controller.context!=null)...[
       if(controller.user?.role=='admin')MarbPanel(title:'Family',child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         _feature('identity','Manage household'),
