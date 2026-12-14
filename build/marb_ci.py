@@ -382,9 +382,38 @@ def android(evidence, paths):
     if not any(p.startswith("apps/mobile/app/android/") for p in paths):
         evidence.record("android-platform", "BLOCKED", "Android platform project not committed")
         return
-    if evidence.command("android-debug-apk", ["flutter", "build", "apk", "--debug"], cwd, 1200):
-        apk = cwd / "build/app/outputs/flutter-apk/app-debug.apk"
-        evidence.artifact(apk, "marb-development-debug.apk")
+    # Flutter 3.38.5's included Gradle build only declares dependency
+    # repositories, not plugin-management repositories. Its Kotlin classpath
+    # therefore depends on plugin-portal redirects. Add the official Maven
+    # Central repository in this disposable SDK only, with an exact preimage
+    # check. Never disable HTTPS, pin checking, or substitute a mirror.
+    sdk = Path(shutil.which("flutter")).resolve().parents[1]
+    settings = sdk / "packages/flutter_tools/gradle/settings.gradle.kts"
+    original = settings.read_bytes()
+    expected = (
+        b"dependencyResolutionManagement {\n"
+        b"    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)\n"
+        b"    repositories {\n"
+        b"        google()\n"
+        b"        mavenCentral()\n"
+        b"    }\n"
+        b"}\n"
+    )
+    if original != expected:
+        evidence.record("flutter-gradle-plugin-repositories", "FAIL",
+                        "Unexpected Flutter SDK settings; review rather than patch arbitrary source")
+        return
+    prefix = b"pluginManagement {\n    repositories {\n        mavenCentral()\n        gradlePluginPortal()\n        google()\n    }\n}\n\n"
+    try:
+        settings.write_bytes(prefix + original)
+        evidence.record("flutter-gradle-plugin-repositories", "PASS",
+                        "Exact Flutter 3.38.5 settings preimage; official repositories only",
+                        originalSha256=hashlib.sha256(original).hexdigest())
+        if evidence.command("android-debug-apk", ["flutter", "build", "apk", "--debug"], cwd, 1200):
+            apk = cwd / "build/app/outputs/flutter-apk/app-debug.apk"
+            evidence.artifact(apk, "marb-development-debug.apk")
+    finally:
+        settings.write_bytes(original)
 
 
 def main():
